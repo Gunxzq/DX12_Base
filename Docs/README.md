@@ -23,6 +23,7 @@
 | **ProjectConfigSystem** | 项目配置系统 | ✅ 活跃 |
 | **config** | JSON/INI 格式策略讨论 | ✅ 活跃 |
 | **InputSystem** | 输入系统（声明式推送模式） | ✅ 活跃 |
+| **SingleFrameStep** | **单帧步进调试（2026-08-11）：暂停/步进一帧 + ImGui 控制 + 错误帧转储 + 无输入步进（相机命令记录/回放，命令序列与录制功能紧密联系——SnapshotSystem L3 同模式）。原目标（拿错误帧定案移动闪烁根因）已达成（L2c 已修复）、实现已回退，保留为通用调试工具设计储备** | 📁 设计储备 |
 
 > - **重要**：Snapshot System L1 `FileSnapshot` 已提供文件级变更监听能力，任何需要热重载的模块（如 ConfigManager）应订阅其事件，不要重新设计文件监听器。
 > - 配置系统相关模块：**ConfigManager**（配置加载器）、**ErrorReporter**（错误报告器）。完整架构见 `Docs/notes/configSystem.md`。
@@ -34,26 +35,37 @@
 | **RendererDataDriven** | **渲染器数据驱动与绑定架构：PSO 集合描述（几何条件共享+变体各一）、静态描述/动态绑定分离、BeginFrame(pass)/Draw(item) 拆分、渲染项统一（全可能大渲染项 + bindings 模式 §4.2a1）、槽位全声明（§2.2，含 Constants32/CBV 数据源判别）、RenderContext 外观（get 透传+占位兜底）、几何/材质条件校验、特殊渲染器保留管理器、大型引擎（UE FMeshDrawCommand/Unity SRP）比对** | 📋 新设计 |
 | **pass** | 渲染 Pass 组织方式 | ✅ 活跃 |
 | **shadow** | 阴影贴图演进方向 | ✅ 活跃 |
-| **GPU-Drive** | **GPU Driven 剔除分层蓝图（2026-08-06 定稿）：L1 CPU 块级粗筛（✅）+ L2 GPU 实例级剔除（📋 待建，块内实例矩阵 + Compute 视锥 + 间接绘制）+ L3 遮挡（🔭）；集群 = 纯剔除豁免器；块配置化 blockConfig（阶段 0 ✅ 已落地）** | 📋 分层蓝图 |
+| **BlockBaking** | **区块烘焙方案（2026-08-16 / 2026-08-27 更新）：FrameSync 每帧重复计算（桶编号/DrawArgs/bucketMap/桶偏移/阴影派生）场景加载时烘焙固化。⚠️ 烘焙必要性大幅降低——2026-08-18 无桶流程定案后回调同步只需拼接、两张段表运行时生成、实例数据独立，各 Phase「已实施」的桶相关优化已随无桶流程回退/移出；无界描述符表基础设施（纹理侧 UINT_MAX range）早于 GPU 驱动剔除已存在、仍保留。区块现行定位 = CPU 空间划分粗筛单元（非烘焙数据）。BlockBaker 未实施，全文保留为设计储备** | 📁 设计储备 |
 | **LOD** | LOD 系统 | ✅ 活跃 |
 | **AmbientOcclusion** | 环境光遮蔽 | ✅ 活跃 |
 | **Reflection** | 反射探针系统 | ✅ 活跃 |
-| **AdaptiveFarPlane** | 自适应远平面 | ✅ 活跃 |
+| **AdaptiveFarPlane** | 自适应远平面（双视锥体已落地；空间哈希自适应未启动，当前 FarPlane 固定 2500 上限；含 HZB 俯仰误剔 P0/P1 移除归档） | ✅ 部分实现 |
 | **FormatConsistency** | DXGI 格式一致性 | ✅ 活跃 |
 | **FrameResourceManager** | 帧资源分配器职责与配置化方向 | ✅ 活跃 |
 | **RenderDataAccess** | 渲染管线数据访问规则 | ✅ 活跃 |
+| **RenderPipelineSpecification** | **渲染管线规范（5 层模型：ECS → 材质槽桶 → Builder → Renderer → FrameDriver；材质槽机制/水实体规范/扩展 5 步/铁律）。2026-08-27 更新：5 层模型主体活跃（标准构建器/管线属早期模式）；§10.6 桶编号/偏移铁律**整节失效**（2026-08-18 无桶流程取代，保留为历史）；RenderPhase 以 Engine/Scheduler/RenderPhase.h 为准（新增 Dispatch/DerivedCollect）；合批键 = 5 字段 BatchKey（CullData 不合批、间接命令按 key 合批）；公告牌环境管线废弃、Billboard 阶段保留；§11 #2/#5 已修复、#1/#3/#4/#6 未修复** | 📋 规范 |
 | **SubMeshMaterialSlots** | 子网格材质槽模式（#22/#23/#24） | ✅ 活跃 |
 | **EngineCoreFixedOverhead** | **引擎 CORE 固定开销记录（2026-08-10 存档）：TaskFlow 调度（dispatch ~10ms/每 Phase 重建+8 次 run+wait）、EditorBuilderUpload 执行体（块展开已引用化）、空场景 60 帧 = DWM/Vsync 同步锁、偶发 ~100ms 尖峰（资源 Purge）、Builder getComp 结论修正——下次排查帧率跳过指南** | ✅ 存档 |
-| **BillboardSystemArchitecture** | 公告牌系统架构 | ✅ 活跃 |
+| **BillboardSystemArchitecture** | **公告牌系统架构（2026-08-15 定案 / 2026-08-26 更新）：二分法（LOD 代理 vs 环境装饰——City 树=环境装饰公告牌，视为资源非实体）；材质槽模式 + GS 扩展（XCross 双交叉平面不旋转，场景树免 mesh）；公告牌管理器编辑器模式。⚠️ 方案四（XCross+City 树接入）曾实施内容**已全部回退**（2026-08-26）：帧率下降根因误判（实为 CPU 侧 FrameSync 间接参数预备——逐实体/逐桶 SetBucketDrawArgs Map/memcpy + Allocate，线性 CPU 开销；剔除系统已重构至最高效模式），EnvironmentBillboardRenderer 废弃待重新调整设计；**4 行矩阵位置纹理（数据纹理→着色器实时解码）判错误方向**（正确方向：灰度图/高度图→CPU/离线工具→标准几何数据（实例缓冲区）→着色器直接使用），资产确定要调整。详见 BillboardAsset_Snapshot_20260815.md** | 📁 设计储备 |
 | **WaterSystemArchitecture** | 水体系统架构 | ✅ 活跃 |
 | **WindowFrameResources** | 窗口帧资源（G-buffer/SceneColor/DepthStencil） | ✅ 活跃 |
 
 ### 🎯 culling/ — 剔除系统
 
-| 文档 | 内容 | 状态 |
-|------|------|------|
-| **InstanceCullingSystem** | **实例剔除系统架构定案（2026-08-10）：剔除系统 = 管道/生产者（空间哈希粗筛 → 预测视锥粗块候选 → 统一上传 → 剔除 CS → 剔除结果），渲染管线 = 消费者（块展开/ExecuteIndirect/材质槽/LOD）；中间层接口解耦；LOD 选择归属构建器（不跟随 CS 输出，Nanite cluster 虚拟化为未来方向记录）；动态实体 <50 CPU 视锥 + GPU 化预留；三层抽象规划（数据/资源/执行层）** | 📋 架构定案 |
-| **OctreeCullingAndRaycaster** | **八叉树空间划分 + 剔除管线 + Raycaster 统一架构（原 cull.md/Raycaster.md 已合并入本文并删除，要点见 §8）** | 📋 设计方案 |
+> 2026-08-27 整理：各文件已加**阶段定位**头（现行无桶流程阶段模型 S1~S7，基于
+> `Editor/EditorLib/Core/Systems` 实证）；目录内 `README.md` 为总览（链路阶段图 + 文件→阶段映射）。
+> 注：`GPU-Drive` 原误列于 rendering/ 簇（文件物理在 `culling/`），已移入本簇。
+> 文件已按阶段重命名（2026-08-27）：总览类不编号（`CullingBlueprint`/`CullingPipeline`）、
+> 具体阶段文档编号（`S1_SpatialCulling`/`S5_HZBOcclusion`/`S7_ShadowCulling`）；各文件内部按阶段重排（阶段索引）进行中。
+
+| 文档 | 阶段 | 内容 | 状态 |
+|------|:--:|------|------|
+| **README**（目录总览） | — | **剔除链路阶段图（S0 蓝图 → S1 粗筛 → S2 材质分桶 → S3 CPU 构建器 → S4 拼接上传 → S5 GPU 剔除 CS → S6 间接绘制 → S7 阴影剔除）+ 文件→阶段映射表** | ✅ 活跃 |
+| **CullingBlueprint** | S0 | **GPU Driven 剔除分层蓝图（总览/历史蓝图）：L1/L2/L3 三层模型（2026-08-06 定稿，2026-08-11 §4.3 终版）：L1 CPU 块级粗筛（✅）+ L2 GPU 实例级剔除（蓝图期数据流已被 2026-08-18 无桶流程取代，标历史）+ L3 遮挡（✅ TwoPassHZB）；集群（BlockComponent）= 纯剔除豁免器（暂缓）；区块 = 块 ECS 组件；不预展开（CulledSet 简洁引用）；块配置化 blockConfig（阶段 0 ✅）——日志实证 City 53-60 / City4 39-51 FPS** | 📋 历史蓝图 |
+| **CullingPipeline** | S1~S5 总览 | **实例剔除管线总架构（2026-08-10，2026-08-11 修订）：剔除系统 = 管道/生产者（空间哈希粗筛 → 预测视锥粗块候选 → 统一上传 → 剔除 CS → 剔除结果），渲染管线 = 消费者（块展开/ExecuteIndirect/材质槽/LOD）；中间层接口解耦；LOD 选择归属构建器（不跟随 CS 输出）；动态实体 <50 CPU 视锥 + GPU 化预留；三层抽象规划。⚠️ 桶接口（GetBucketMapSRV/GetBucketOffsets）已随 2026-08-18 无桶流程废弃（→ SetCullData + SetSegmentTables 两张段表），正文桶流程标注过时** | ⚠️ 部分过时 |
+| **S5_HZBOcclusion** | S5 | **两趟 HZB 遮挡剔除（L3 遮挡层）：确认当前架构即标准两趟（早期/晚期 HZB）形态、无需 PrePassDepth；2026-08-13 朴素化（P0/P1/fovea/三档联动移除，仅 kHZBNearPlane=0.5 写死 + 4 采样比较 + 首帧/场景切换远值 1.0 兜底 + NDC→UV Y 翻转/角点守卫/空数据防御修复）。2026-08-27 验证：✅ 剔除能力完全正常化（运行时无异常，City 稳定 60 FPS / City4 未做块分割稳定 50 FPS），帧率复测关闭；⏸ SSR 当前不可用（HZB 消费端 SSR 暂不活跃，收尾项 + SSR_Todo P3 挂起待恢复）** | ✅ 活跃 |
+| **S7_ShadowCulling** | S7 | **✅ 2026-08-27 改造定案：gViewMask 统一 32 位掩码（mainViewMask/shadowViewMask 合并，一个 CullData 结果以掩码位表达多视口可见性）+ ViewFrustumData 每视口数组（视锥/ViewProj/lightPosRange/hzbIndex/hzbMipCount/viewBit）+ CullParams 瘦身（移除 gViewPlanes[6]/gPlanes[6]，仅传数组大小，单次 dispatch 逐实例全视口循环）+ HZB 改 Texture2DArray（Slice=视口索引）+ 掩码随 gVisibleList(u2) 三元组（groupId,srcSlot,viewBit，uint2→uint3）承载——待实施**； **GPU 驱动阴影剔除方案（2026-08-13）：三阶段剔除架构（主视口/阴影/光源）+ 大一统候选集（GTA 合并，输入一份共享）+ 每光源独立输出 + 阴影剔除输入=全量实例（相机背后投影物不缺失）+ 多光源多次 dispatch（行业标准）+ Editor 接入路径。⏸ 2026-08-27：尚未回归——2026-08-18 无桶流程重构后 dispatch 循环 + 阴影渲染整块注释停用（CS 阴影分支保留）；文中"材质桶段"等桶相关内容已标历史** | ⏸ 尚未回归 |
+| **S1_SpatialCulling** | S1 | **八叉树空间划分 + 剔除管线 + Raycaster 统一架构（原 cull.md/Raycaster.md 已合并入本文并删除，要点见 §8）。⚠️ 历史设计方案（2026-07-25 实施前设计）——核心思路已落地：空间哈希 = `SpatialHashGrid`（原 OctreeSystem 改名）、双轨制 Build/AddEntity、粗筛候选集、Raycaster 可见集驱动** | ⚠️ 历史设计 |
 
 ### 📦 assets/ — 资产体系
 
@@ -117,8 +129,10 @@
 | **BugFix_SSAO_AmbientResourceStateMismatch** | SSAO 资源状态不匹配修复 |
 | **BugFix_CityRender_UVWindingTintClamp** | City 渲染视觉异常四连修复（UV 镜像/绕序/baseColor 黑 tint/平铺 clamp） |
 | **BugFix_TextureSRV_HeapTag_CrossHeap** | 纹理 SRV 跨堆错配（Default vs EditorViewport）导致 gTextureMaps 越界修复 |
+| **BugFix_HZB_NDC_UV_YFlip** | **HZB 遮挡剔除 NDC→UV Y 轴翻转缺失（2026-08-13）：上半/下半恒定被剔 + 远处散落块——D3D NDC Y 向上 vs 纹理 V 向下未翻转；修复后 HZB 剔除绝对稳定（含同批：相机背后角点守卫 + 空数据/极端值防御）** |
 | **terrain_debug** | 地形调试记录 + CBV 256 对齐说明 |
 | **BugFix_Editor_StaticDirtyState_And_OutlinerIssues** | 编辑器问题清单（静态实体编辑无视觉变化 worldDirty 修复 + Outliner 虚拟列表 + 未解决的首次 Tab 大纲异常） |
+| **BugFix_Refactor_CullingRegression_20261102** | **剔除系统重构后重大回归五连（2026-11-02）：视锥体生命周期悬垂指针（闪烁根因）/ 阶段一分发线程组数用 segmentCount（只跑 64 线程，大场景 99% 实例未剔除）/ CullData 跨界限布局 HLSL 数组填充错位 / 视锥平面按行提取退化 / 偏移双通道** |
 
 ---
 
@@ -153,10 +167,13 @@
 
 | 文档 | 内容 |
 |------|------|
-| **remaining_issues** | 全局待办清单（当前所有活跃 TODO 集中于此，含 ANI 解析器；**§四 GPU Driven 分层剔除：阶段 0~L2b 已落地（✅ 2026-08-06~07，含 L2c readback 验证链路），阶段 5 完整间接绘制 ⏸️ 延后 GS 阶段、L3 遮挡 🔭 远期**；**§4.2 InstanceCulling RingBuffer 内存增长 + GPU TDR：✅ fmt/句柄池/扩容多段修复已落地，⚠️ 问题仍存待查**——快照见 `snapshots/GPUDriven_Snapshot_20260806.md`、`snapshots/InstanceCulling_MemoryGrowth_TDR_Snapshot_20260808.md`） |
+| **remaining_issues** | 全局待办清单（当前所有活跃 TODO 集中于此，含 ANI 解析器；**§四 GPU Driven 分层剔除：阶段 0~L2b 已落地（✅ 2026-08-06~07，含 L2c readback 验证链路），阶段 5 完整间接绘制 ⏸️ 延后 GS 阶段、L3 遮挡 🔭 远期**；**§4.2 InstanceCulling RingBuffer 内存增长 + GPU TDR：✅ fmt/句柄池/扩容多段修复已落地，⚠️ 问题仍存待查**——快照见 `snapshots/GPUDriven_Snapshot_20260806.md`、`snapshots/InstanceCulling_MemoryGrowth_TDR_Snapshot_20260808.md`；**2026-08-11 追加：块展开缓存终版落地 + 单帧步进调试功能**——快照见 `snapshots/BlockECS_FrameStep_Snapshot_20260811.md`；**2026-08-17 追加：bindless 合并（几何-PSO 桶完整化）——桶键 {geometry,shaderType} + mergedArgs + 方案 D（每桶固定段区）已实施，⚠️ 主视口仍异常 + 阴影暂缓，后续需重新规划**——快照见 `snapshots/BindlessMerge_Snapshot_20260817.md`；**2026-08-27 追加：waterBlocks[] 已废弃（旧二进制 .scene 格式极落后、不考虑兼容性）+ 水实体按 JSON 标准实体模式落地；Editor 端 waterBlocks 遗留循环非标准行为已清理（N11 ✅，含 JSON 解析/序列化删除），二进制格式退役无限延期（N12 ⏸）**） |
+| **BlockExpandCache_Replan** | 块展开缓存重新规划（2026-08-11 终版已实施：块 = ECS 组件 + 展开缓存归渲染管线侧 + 不预展开 + 查询 O(命中格)；日志实证 City 53-60 / City4 39-51 FPS；待人工编译最终确认） |
+| **ViewportAggregator_Replan** | 视口聚合器 / FrameViews 重新规划（📋 待办，2026-11-01 讨论定案）：预测相机 = **主相机的衍生视图**（不再放 `GameContext`，改为纯函数即时取用）；目标形态 `Camera` → `FrameViews`（Main / Cull / Prev / Light）+ 聚合器统一分配 `viewBit`/`hzbIndex`；必须分清"剔除延迟补偿"（CullView 保守外扩）与"历史重投影"（PrevView），预测值**只进剔除不进渲染**。**已知缺口**：①FOV/角点外扩随重构丢失 ②旋转零补偿（只补位移） ③预测因子未配置化（已收敛为 `kDefaultPredictionFactor=2.0`） ④**`viewBit`/`hzbIndex` 全链路无分配者——阻断剔除链路，须优先解决** ⑤主视口 HZB 遮挡未启用。短期四步已于 2026-11-01 落地（改名 `GetPredictedCamera`、消费方即时取用、`SetFrustum` 包装方法化、主视锥 key=0 注册恢复、删除 `EditorCullingCameraUpdate` 系统） |
 | **todo** | 历史待办（遗留条目） |
 | **todo6** | 历史待办（遗留条目） |
 | **todo-10** | 渲染构建器并行化与多缓冲 |
+| **archived/water_entity_analysis** | 水实体重构阶段 1-2 分析清单（2026-08-04，✅ 已投入/归档）：水实体现行主路径 = **JSON 标准实体模式**（`procedural://` URI + `water` 组件，Engine SceneConstructor 标准构建流，非 MeshDesc.procedural 字段方案）；**`waterBlocks[]` 已废弃**（2026-08-27 定案：旧二进制 .scene 格式极其落后、不考虑使用、不考虑兼容性），Editor 端 waterBlocks 消费循环 = 不走标准构建流的非标准遗留路径、清理候选（remaining_issues N11）；schema 缺口（water 组件/waterBlocks/cullDistance 定义）未补 |
 
 ---
 

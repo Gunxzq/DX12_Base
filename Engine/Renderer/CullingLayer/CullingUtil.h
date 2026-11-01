@@ -3,10 +3,11 @@
 #include "ECS/Core/Components.h"
 #include "Math/BoundingVolume.h"
 #include "Renderer/Core/LODConfig.h"
-#include "Renderer/Scene/Struct/Frustum.h"
 #include "Renderer/Core/LODMesh.h"
+#include "Renderer/Scene/Struct/Frustum.h"
 #include "Resource/Struct/LODMeshHandle.h"
 #include <DirectXMath.h>
+#include <cmath>
 
 namespace DX12Engine::Renderer {
 
@@ -16,7 +17,7 @@ namespace DX12Engine::Renderer {
 
 /// 测试 AABB vs 视锥体（6 平面法），扩展 15% 保护带
 inline bool FrustumCullAABB(const Math::BoundingAABB &bounds, const Frustum &frustum) {
-    const auto &planes = frustum.GetPlanes();
+    const auto &planes = frustum.planes;
     DirectX::XMFLOAT3 centerF3 = bounds.GetCenter();
     DirectX::XMFLOAT3 extentsF3 = bounds.GetExtents();
     DirectX::XMVECTOR center = DirectX::XMLoadFloat3(&centerF3);
@@ -28,7 +29,7 @@ inline bool FrustumCullAABB(const Math::BoundingAABB &bounds, const Frustum &fru
     DirectX::XMVECTOR aabbMax = DirectX::XMVectorAdd(center, extents);
 
     for (int i = 0; i < 6; ++i) {
-        DirectX::XMVECTOR plane = planes[i];
+        DirectX::XMVECTOR plane = DirectX::XMLoadFloat4(&planes[i]);
         DirectX::XMVECTOR planeNormal = DirectX::XMVectorSet(DirectX::XMVectorGetX(plane), DirectX::XMVectorGetY(plane),
                                                              DirectX::XMVectorGetZ(plane), 0.0f);
         DirectX::XMVECTOR pVertex =
@@ -43,11 +44,11 @@ inline bool FrustumCullAABB(const Math::BoundingAABB &bounds, const Frustum &fru
 
 /// 测试球体 vs 视锥体，扩展 15% 保护带
 inline bool FrustumCullSphere(const Math::BoundingSphere &bounds, const Frustum &frustum) {
-    const auto &planes = frustum.GetPlanes();
+    const auto &planes = frustum.planes;
     float expandedRadius = bounds.radius * 1.15f;
     DirectX::XMVECTOR sphereCenter = DirectX::XMLoadFloat3(&bounds.center);
     for (int i = 0; i < 6; ++i) {
-        DirectX::XMVECTOR plane = planes[i];
+        DirectX::XMVECTOR plane = DirectX::XMLoadFloat4(&planes[i]);
         DirectX::XMVECTOR center4 = DirectX::XMVectorSetW(sphereCenter, 1.0f);
         float distance = DirectX::XMVectorGetX(DirectX::XMPlaneDotCoord(plane, center4));
         if (distance < -expandedRadius)
@@ -154,5 +155,48 @@ inline Resource::GeometryHandle PickLOD(const Resource::LODMesh &lodMesh, const 
 
     return Resource::GeometryHandle::Invalid();
 }
+
+// 获取视锥体中心线方向
+inline DirectX::XMFLOAT3 GetCenterLine(const Frustum &frustum) {
+    DirectX::XMFLOAT3 result;
+    result.x = frustum.farCenter.x - frustum.nearCenter.x;
+    result.y = frustum.farCenter.y - frustum.nearCenter.y;
+    result.z = frustum.farCenter.z - frustum.nearCenter.z;
+    return result;
+}
+
+inline bool Intersects(const Frustum &frustum, const Math::BoundingAABB &aabb) {
+
+    // 提取 AABB 的 8 个角点
+    DirectX::XMFLOAT3 corners[8];
+    corners[0] = {aabb.min.x, aabb.min.y, aabb.min.z};
+    corners[1] = {aabb.min.x, aabb.min.y, aabb.max.z};
+    corners[2] = {aabb.min.x, aabb.max.y, aabb.min.z};
+    corners[3] = {aabb.min.x, aabb.max.y, aabb.max.z};
+    corners[4] = {aabb.max.x, aabb.min.y, aabb.min.z};
+    corners[5] = {aabb.max.x, aabb.min.y, aabb.max.z};
+    corners[6] = {aabb.max.x, aabb.max.y, aabb.min.z};
+    corners[7] = {aabb.max.x, aabb.max.y, aabb.max.z};
+
+    for (const auto &planeF4 : frustum.planes) {
+        // frustum.planes 是 XMFLOAT4（GPU 布局），必须显式 load 才能做 XMVECTOR 运算
+        DirectX::XMVECTOR plane = DirectX::XMLoadFloat4(&planeF4);
+        DirectX::XMVECTOR planeNormal = DirectX::XMVectorSet(
+            DirectX::XMVectorGetX(plane), DirectX::XMVectorGetY(plane), DirectX::XMVectorGetZ(plane), 0.0f);
+        float planeD = DirectX::XMVectorGetW(plane);
+
+        // p-vertex: AABB 在平面法线方向上最远的角点
+        int px = (DirectX::XMVectorGetX(planeNormal) >= 0.0f) ? 1 : 0;
+        int py = (DirectX::XMVectorGetY(planeNormal) >= 0.0f) ? 1 : 0;
+        int pz = (DirectX::XMVectorGetZ(planeNormal) >= 0.0f) ? 1 : 0;
+        int pIdx = px * 4 + py * 2 + pz;
+
+        DirectX::XMVECTOR pVertex = DirectX::XMLoadFloat3(&corners[pIdx]);
+        float dot = DirectX::XMVectorGetX(DirectX::XMVector3Dot(pVertex, planeNormal));
+        if (dot + planeD < 0.0f)
+            return false;
+    }
+    return true;
+};
 
 } // namespace DX12Engine::Renderer

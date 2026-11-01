@@ -1,151 +1,306 @@
 // ============================================================================
-// InstanceCulling.cs.hlsl — L2b GPU 实例剔除（GPU-Drive.md §三/§五 阶段 4）
+// InstanceCulling.cs.hlsl — L2b GPU 实例剔除【阶段一：剔除 + 计数 + 写可见列表】
+//
+// 三阶段 GPU 流式压缩（2026-08-23 用户定案，ThreePassCompact.md）：
+//   阶段一（本文件）：逐实例剔除 → 可见 → 累计组计数 groupCounts + 写可见列表
+//                     visibleList（(groupId, 源槽位) 对）。
+//                     ——2026-08-23 精简：间接绘制参数（instanceCount）处理已迁移到阶段三
+//                     （合并阶段统一回填 InstanceCount/StartInstanceLocation/startInst），
+//                     阶段一不再访问 gDrawCommands（u0 移除），纯剔除+计数+写列表。
+//   阶段二（InstanceCullPrefixSum.cs.hlsl）：groupCounts 前缀和 → groupOffsets[groupId]
+//   阶段三（InstanceCullCompact.cs.hlsl）：遍历 visibleList → 按 groupOffsets[groupId] +
+//                     组内原子计数器 → 将源实例数据直接拷贝到紧凑列表 compactList 连续位置；
+//                     回填命令 instanceCount=groupCounts / startInst/StartInstanceLocation=
+//                     groupOffsets[groupId]。
+//   VS（color.hlsl）改读 gCompactInstanceList[gStartInstance + instanceID]（紧凑列表直接存
+//   实例数据，无间接寻址）——解决"剔除后批内可见实例不连续 → 连续读取错位"。
 //
 // 输入：
-//   t0: StructuredBuffer<GPUInstanceData> gInstances（L2a 静态一次上传）
-//        实例数据：row_major float4x4 world（平移在 _41.._43）+ float radius + uint bucketOffset + uint bucketCount
-//   t1: StructuredBuffer<uint> gBucketMap（方案 B 扁平实体→桶映射表，长度 = Σ 实体材质段桶；
-//       每实体 [bucketOffset, bucketOffset+bucketCount) 为其材质段桶列表，无固定上限）
-//   b0: CullParams（视锥 6 平面 + 实例总数）
+//   t0: StructuredBuffer<CullData> gCullData（剔除输入——worldPos/boundingRadius/AABB/
+//       groupId/srcSlot，80B；groupId = 合批命令索引，srcSlot = 合并段源槽位）
+//   t1: Texture2D<float> gHzb（L3 HZB 遮挡测试输入，上一帧深度 mip 链；gHzbMipCount==0 禁用）
+//   b0: CullParams（视锥 6 平面 + 实例总数 + 任务标记）
 // 输出：
-//   u0: RWStructuredBuffer<uint> gAppend（存活实例索引，Append 语义手写 InterlockedAdd，按桶分段）
-//   u1: RWStructuredBuffer<uint> gIndirectArgs（D3D12_DRAW_INDEXED_ARGUMENTS 5 字段 × kMaxCullBuckets，
-//       每桶 [1] = InstanceCount 由原子计数递增；尾部 kMaxCullBuckets+1 个 uint = 桶偏移表前缀和，
-//       CPU 每帧 COPY 写入，CS 读取作为 gAppend 分段基址）
-//
-// 每实例一个 thread：包围球（center + radius）vs 视锥 6 平面（保守不误删——
-// 球心到平面距离 < -radius 才判外，与 CPU FrustumCullSphere 同语义）
+//   u1: RWStructuredBuffer<uint> gGroupCounts（每批可见计数——阶段二前缀和输入）
+//   u2: RWStructuredBuffer<uint2> gVisibleList（可见 (groupId, srcSlot) 对——阶段三输入）
+//   u3: RWBuffer<uint> gVisibleCount（可见实例总数——原子计数器，阶段三遍历上限）
 // ============================================================================
 
-// L2c 材质槽桶数上限（与 C++ InstanceCullingBuffer::kMaxCullBuckets 同步，超出归入桶 0；
-// 2026-08-08：64 → 1024，City 场景 Builder 批次 ~250 个，64 过小致超限批次聚合桶 0 绘制错乱）
-#define kMaxCullBuckets 1024
-
-// 单桶最大子网格段数（与 C++ RenderItemCommon::kMaxSubMeshRanges 同步，定案 7.2a：
-// 同材质多段聚合一桶，ExecuteIndirect MaxCommandCount=段数 一次提交；CS 对每段 InstanceCount 同步递增）
-#define kMaxSubMeshRanges 8
-
-// 非零桶区起始地址（空桶跳过 2026-08-09，与 C++ indirectArgUints 布局同步）：
-// gIndirectArgs 前部 = kMaxCullBuckets×kMaxSubMeshRanges×5 uint（DRAW_INDEXED_ARGUMENTS 段区），
-// 尾部 = 桶偏移表 (kMaxCullBuckets+1) uint，再后 = 非零桶区：
-//   [kNonZeroCountAddr]                        = 非零桶计数
-//   [kNonZeroCountAddr+1 .. +kMaxCullBuckets]  = 非零桶索引列表
-//   [kNonZeroTotalAddr]                        = 总可见实例数（存活实例总数，Verify 用）
-#define kNonZeroCountAddr (kMaxCullBuckets * 5u * kMaxSubMeshRanges + (kMaxCullBuckets + 1u))
-#define kNonZeroTotalAddr (kNonZeroCountAddr + kMaxCullBuckets + 1u)
-
-// 方案 B（2026-08-08，见 GPU-Drive.md §五 / L2c_Todo.md §六）：实例 = 实体（1 实体 = 1 包围球 = 1 剔除票）。
-// bucketIndices[4]（固定上限 4，5 槽实体第 5 桶截断 → 空桶错乱）废弃——
-// CullData 拆分（2026-08-10 定案，关注点分离 + 一对多 CullResult 准备）：
-//   CS 剔除只读精简 CullData（worldPos/boundingRadius + 桶段），与全量 InstanceData（矩阵/材质/探针）
-//   分离——FrameSync 只需复制精简 CullData（带宽友好），CS 读取紧凑结构（Cache 友好）。
-//   mainViewMask/shadowViewMask 为多视角可见性预留（主相机/CSM/反射探针/多光源各一份 CullResult，
-//   复用同一 CullData，无数据依赖，多 dispatch 并行）；globalInstanceIndex 回指 InstanceData 矩阵索引。
-//   CullData 上传能力在剔除层（CullingDataStore），对齐原 GPUInstanceData 模式。
 struct CullData
 {
-    float4 worldPos;          // 世界坐标 xyz（0-15B，w 预留——float4 与 C++ XMFLOAT4 对齐，避免 float3 stride 错位）
-    float boundingRadius;     // 包围球半径（16-19B）
-    uint mainViewMask;        // 主相机可见性（1 = 可见；预留多视角写回）
-    uint shadowViewMask;      // 预留 16 位给 CSM，16 位给点光/聚光等（多视角剔除结果）
-    uint globalInstanceIndex; // 回指到真正渲染用的 InstanceData 矩阵索引
-    uint bucketOffset;        // 实体桶段起点（CS mapStart）
-    uint bucketCount;         // 实体桶段长度（CS mapEnd）
-    uint pad0;                // 16B 对齐补齐（40B → 48B，与 C++ 完全一致）
-    uint pad1;
-};
+    float4 worldPos;  // 0-15B 世界坐标 xyz（w 预留）
+    uint viewMask;    // 16-19B 全局可见性位掩码（Bit0=主视口，Bit1-15=CSM，Bit16-31=光源）
+    uint castsShadow; // 20-23B 是否投射阴影（阴影剔除过滤，地形等不投射）
+    uint groupId;     // 24-27B 合批命令段内索引（CS 经 批次段表[seg] + groupId 定位命令）
+    uint srcSlot;     // 28-31B 合并段源槽位（阶段三按此从源实例段拷贝到紧凑列表）
 
-StructuredBuffer<CullData> gCullData : register(t0);
-StructuredBuffer<uint> gBucketMap : register(t1);
-RWStructuredBuffer<uint> gAppend : register(u0);
-RWStructuredBuffer<uint> gIndirectArgs : register(u1);
+    float4 aabbMin; // 32-47B 世界空间 AABB 最小角（HZB 遮挡测试 8 角点投影）
+    float4 aabbMax; // 48-63B 世界空间 AABB 最大角（w 复用为 boundingRadius）
+}; // 64B（与 C++ CullData 逐字节一致；两个 float4 天然 16B 对齐，无需填充字段）
+
+struct ViewFrustumData
+{
+    float4 planes[6];            // 当前视口的视锥平面
+    row_major float4x4 viewProj; // 当前视口矩阵（用于 HZB 投影和光源锥体）
+    float4 lightPosRange;        // 光源位置 xyz + 范围 w（可选，供点光剔除优化）
+    uint hzbIndex;               // 对应 HZB 的 Slice 索引；0xFFFFFFFF = 无HZB（如阴影）
+    uint hzbMipCount;            // 该 HZB 的 Mip 层级数；0 = 禁用
+    uint viewBit;                // 该视口对应的位掩码（如 1u << 5）
+    uint ViewFrustumDataPad0;    // Padding 补齐（4B）
+};
 
 cbuffer CullParams : register(b0)
 {
-    float4 gPlanes[6]; // 视锥 6 平面（A,B,C,D；平面法线指向内部）
-    uint gInstanceCount;
-    uint gPad0;
-    uint gPad1;
-    uint gPad2;
+    float2 gScreenSize;     // 视口尺寸（mip 选择 + 屏幕坐标换算）
+    uint gInstanceCount;    // 实例总数
+    uint gViewCount;        // 视口总数
+    uint gSegmentCount;     // 构建器段数（0/1 = 单段退化：groupId 即全局命令索引）
+    uint gBatchCount;       // 批次数（命令数）
+    // 2026-11-01：原为 `uint CullParamsPad0[2];` —— 数组在 DXBC 下按 16B 元素对齐，
+    // 会被放到 offset 32（元素 32/48），总长被撑到 64B，而 C++ 侧 CullParams 是 32B →
+    // RenderDoc 报 “64 bytes needed, 32 provided”。已用两个标量替代，保持 32B。
+    uint _pad0; // 24-27
+    uint _pad1; // 28-31
 };
 
+StructuredBuffer<CullData> gCullData : register(t0);
+Texture2DArray<float> gHzbArray : register(t1); // HZB 数组（Slice 索引 = 视口索引）
+StructuredBuffer<ViewFrustumData> gViewFrustums : register(t4);
+
+// 2026-08-23 三阶段：阶段一输出（流式压缩中间量——CPU 每帧清零/上传，见 FrameSync 接线）
+RWStructuredBuffer<uint> gGroupCounts : register(u1);  // 每批可见计数（大小 = 批数 = 命令数；阶段二前缀和输入）
+RWStructuredBuffer<uint3> gVisibleList : register(u2); // 可见 (groupId, srcSlot, viewBit) 对（大小 = 全实例列表；阶段三输入）
+RWBuffer<uint> gVisibleCount : register(u3);           // 可见实例总数（原子计数器；阶段三遍历上限）
+
+// 2026-08-18 段区定位（不假定单段）：两张段表 SRV——
+//   t2 gCullSegmentTable：culldata 段表（每段 culldata 起始偏移前缀和，如 [300,400,500]：
+//     段0 起始 0 隐含、段1 起始 300、段2 起始 400、总 500）——CS 用 SV_DispatchThreadID.x
+//     （全局 culldata 索引）比较定位所属段区 seg
+//   t3 gBatchSegmentTable：批次段表（每段命令起始偏移前缀和，同构）——命令全局索引 = 批次段表[seg] + groupId
+StructuredBuffer<uint> gCullSegmentTable : register(t2);
+StructuredBuffer<uint> gBatchSegmentTable : register(t3);
+
+// 视锥球测试（保守：球心到平面距离 < -expandedRadius 才剔除）
+bool FrustumCullSphere(float3 center, float radius, float4 planes[6])
+{
+    const float expandedRadius = radius * 1.15f;
+    for (int i = 0; i < 6; ++i)
+    {
+        float d = dot(planes[i].xyz, center) + planes[i].w;
+        if (d < -expandedRadius)
+            return false; // 完全在平面外 → 剔除
+    }
+    return true;
+}
+
+// ── HZB 遮挡测试（L3，2026-08-12）：包围盒投影 → NDC → 屏幕范围选 mip → 采样 HZB 取最大深度 → 比较 ──
+// 保守方向：HZB 存 max（最远面，HzbBuild.cs.hlsl），测试"物体最近深度 ≥ 足迹内最远遮挡面 → 完全被挡"。
+// 所有物体（含大物体）都参与——保守性由 max 归约保证：足迹含天空/远值（1.0）→ objNear < 1.0 不剔；
+// 只有足迹内全部为更近的遮挡面才剔。不需要"只剔小物体"阈值（2026-08-12 移除）。
+// mip0 = 深度图 1:1 拷贝（有效层级）——选层从 mip0 起，小物体用全分辨率最精确
+// 两趟 HZB 定案（2026-08-12，S5_HZBOcclusion.md）：朴素遮挡测试——早期 HZB = 上一帧 HZB，
+// 本帧剔除直接消费；新进入视野物体区域 HZB 采样 1.0（远）→ objNear < 1.0 不剔（天然安全）。
+// @return true = 完全被挡（应剔除）；false = 可见/保守保留
+bool HZBOcclusionTest(CullData inst, ViewFrustumData viewData)
+{
+
+    if (viewData.hzbIndex == 0xFFFFFFFF || viewData.hzbMipCount == 0)
+        return false;
+
+    if (gScreenSize.x <= 0.0f || gScreenSize.y <= 0.0f)
+        return false;
+
+    // ── AABB 8 角点投影（方案 A，2026-08-12）──
+    // 世界 AABB → clip → NDC → 屏幕包围盒 + 最近深度。objNear = 8 角点 z/w 最小值（真实前表面）。
+    float3 corners[8] = {
+        inst.aabbMin.xyz,
+        float3(inst.aabbMax.x, inst.aabbMin.y, inst.aabbMin.z),
+        float3(inst.aabbMin.x, inst.aabbMax.y, inst.aabbMin.z),
+        float3(inst.aabbMax.x, inst.aabbMax.y, inst.aabbMin.z),
+        float3(inst.aabbMin.x, inst.aabbMin.y, inst.aabbMax.z),
+        float3(inst.aabbMax.x, inst.aabbMin.y, inst.aabbMax.z),
+        float3(inst.aabbMin.x, inst.aabbMax.y, inst.aabbMax.z),
+        inst.aabbMax.xyz,
+    };
+
+    // 近裁剪面防御常量（2026-08-13 写死）：物体 AABB 贴近/穿过近裁剪面（视空间 z <= near）
+    // 时投影不稳定（角点 cp.w 极小 → ndc 巨大 → 足迹异常 → 近处物体频闪）——任一角点
+    // 视空间 z <= 阈值 → 跳过遮挡测试保守保留（不剔，落到存活逻辑）。
+    const float kHZBNearPlane = 0.5f; // 对齐 Camera.h NearPlane=0.5（远近裁剪面上下限）
+    bool nearClip = false;
+    float2 ndcMin = 1e9f, ndcMax = -1e9f;
+    float objNear = 1e9f; // 最近点深度（8 角点 z/w 最小值 = 真实前表面）
+    for (int c = 0; c < 8; ++c)
+    {
+        float4 cp = mul(float4(corners[c], 1.0f), viewData.viewProj);
+
+        // 近裁剪面相交 → 保守保留
+        if (cp.w <= kHZBNearPlane)
+        {
+            nearClip = true;
+            break;
+        }
+
+        // 相机背后角点：cp.xy/cp.w 符号翻转/极大 → 污染 ndcMin/ndcMax/objNear
+        if (cp.w <= 0.0f)
+            continue;
+
+        float2 ndc = cp.xy / cp.w; // [-1,1]
+        ndcMin = min(ndcMin, ndc);
+        ndcMax = max(ndcMax, ndc);
+        objNear = min(objNear, cp.z / cp.w); // [0,1]（D3D 深度 0=近 1=远）
+    }
+
+    if (nearClip)
+        return false; // 近裁剪面相交 → 保守保留（不剔）
+
+    if (ndcMin.x > ndcMax.x || ndcMin.y > ndcMax.y)
+        return true; // 全部角点都在相机背后 → AABB 不可见，剔除
+
+    // NDC→UV 转换（2026-08-13 修复 Y 轴翻转）：D3D NDC 的 Y 向上（+1=屏幕顶部），
+    // 纹理 V 向下（0=顶部 1=底部）——必须翻转 Y：v = 0.5 - ndcY * 0.5。
+    // uvMin = 屏幕左上（x 取 ndcMin.x，y 取翻转后的 ndcMax.y=顶部）
+    // uvMax = 屏幕右下（x 取 ndcMax.x，y 取翻转后的 ndcMin.y=底部）
+    float2 uvMin = float2(ndcMin.x * 0.5f + 0.5f, 0.5f - ndcMax.y * 0.5f);
+    float2 uvMax = float2(ndcMax.x * 0.5f + 0.5f, 0.5f - ndcMin.y * 0.5f);
+    int2 minPx = int2(clamp(uvMin * gScreenSize, 0.0f, gScreenSize - 1.0f));
+    int2 maxPx = int2(clamp(uvMax * gScreenSize, 0.0f, gScreenSize - 1.0f));
+
+    // 选 mip：屏幕包围盒尺寸 → 对应 HZB 层级（每级尺寸减半）。
+    uint boxPx = max(maxPx.x - minPx.x + 1, maxPx.y - minPx.y + 1);
+    uint mip = 0;
+
+    while (boxPx > 2u && mip + 1u < viewData.hzbMipCount)
+    {
+        boxPx = (boxPx + 1u) >> 1;
+        ++mip;
+    }
+
+    // HZB mip 层坐标（mip0 像素 >> mip）+ 尺寸上限 clamp 防越界
+    int2 mipMin = minPx >> mip;
+    int2 mipMax = maxPx >> mip;
+    uint2 mipDim = max(1u, (uint2)gScreenSize >> mip);
+    mipMin = min(mipMin, (int2)mipDim - 1);
+    mipMax = min(mipMax, (int2)mipDim - 1);
+
+    // 采样覆盖像素 2×2，取 max（最远遮挡面）——objNear ≥ 它才剔，保守不误剔
+    // （足迹含天空/空隙：该处 HZB=远面大值 → objNear < 它 → 保留）
+    float h00 = gHzbArray.Load(int4(mipMin.x, mipMin.y, viewData.hzbIndex, mip));
+    float h10 = gHzbArray.Load(int4(mipMax.x, mipMin.y, viewData.hzbIndex, mip));
+    float h01 = gHzbArray.Load(int4(mipMin.x, mipMax.y, viewData.hzbIndex, mip));
+    float h11 = gHzbArray.Load(int4(mipMax.x, mipMax.y, viewData.hzbIndex, mip));
+
+    float hzbOccluder = max(max(h00, h10), max(h01, h11));
+
+    // HZB 空数据/极端值防御（2026-08-13）：深度图无物体写入时 mip0 全 1.0（清屏远值）——
+    // 全可见渲染后下一帧又可能全 0（近值），HZB 在极端视角下会触发"全白↔全黑"2 帧振荡。
+    // 防御：采样极端值（≥0.999 全白 / ≤0.001 全黑）→ HZB 无有效遮挡信息 →
+    // 跳过遮挡测试保守可见（不剔）——宁可多画不可漏画。
+    if (hzbOccluder >= 0.999f || hzbOccluder <= 0.001f)
+        return false; // 极端值：保守可见
+
+    if (objNear >= hzbOccluder)
+        return true; // 完全被挡 → 剔除
+
+    return false;
+}
+
+// ============================================================================
+// 2026-08-18 段区定位（不假定单段——定案见讨论）：SV_DispatchThreadID.x = 合并后 CullData 数组的
+// 全局元素索引。culldata 段表 = 每段 culldata 起始偏移前缀和（如 [300,400,500]：段0 起始 0 隐含、
+// 段1 起始 300、段2 起始 400、总 500）——比较定位段区 seg；命令全局索引 = 批次段表[seg] + groupId
+// （groupId = 构建器段内命令索引，不做全局化）。单段（gSegmentCount<=1）退化：groupId 即全局索引。
+// ============================================================================
+uint FindSegment(uint globalIndex)
+{
+    uint seg = 0;
+    for (uint s = 1; s < gSegmentCount; ++s)
+    {
+        if (globalIndex >= gCullSegmentTable[s - 1])
+            seg = s;
+        else
+            break;
+    }
+    return seg;
+}
+
+// 可见计数（2026-08-18 合批化：按 CullData.groupId 定位合批命令，原子累计 InstanceCount——
+// 剔除逐实例 ↔ 合批逐批次（N:1 映射）。
+// 2026-08-23 三阶段扩展：可见时同时累计 gGroupCounts[cmd]（阶段二前缀和输入）并写
+// gVisibleList[visIdx] = (cmdGlobalIndex, inst.srcSlot)（阶段三按组前缀和+组内原子
+// 将源实例数据拷贝到紧凑列表）。srcSlot 由构建器填充（合并段批前缀和 + 批内序号）。
+void CountVisible(CullData inst, uint globalCullIndex, uint visibleMask)
+{
+    uint cmdGlobalIndex = inst.groupId; // 单段退化（gSegmentCount<=1）：groupId 即全局命令索引
+    if (gSegmentCount > 1u)
+    {
+        const uint seg = FindSegment(globalCullIndex);
+        const uint segBatchStart = (seg == 0) ? 0u : gBatchSegmentTable[seg - 1];
+        cmdGlobalIndex = segBatchStart + inst.groupId; // 批次段表[seg]（命令段起始）+ 段内命令索引
+    }
+
+    // 2026-08-23 精简：间接绘制参数（instanceCount）已迁移到阶段三合并阶段统一回填——
+    // 阶段一不再写 gDrawCommands（u0 已移除），只做计数 + 写可见列表。
+    // 2026-11-01 边界防护：cmdGlobalIndex 源自 CullData.groupId（上游若错位就是垃圾值），
+    // 越界原子写会打穿 gGroupCounts / gGroupAtomic → GPU 页错误 → 设备移除（TDR）。
+    // 越界即丢弃该实例：最坏是少画，但绝不会越界写。
+    if (cmdGlobalIndex >= gBatchCount)
+        return;
+
+    // 三阶段：组可见计数（阶段二前缀和输入）
+    InterlockedAdd(gGroupCounts[cmdGlobalIndex], 1u);
+
+    // 三阶段：可见列表（阶段三输入）——(groupId, 源槽位) 对
+    uint visIdx;
+    InterlockedAdd(gVisibleCount[0], 1u, visIdx);
+
+    gVisibleList[visIdx] = uint3(cmdGlobalIndex, inst.srcSlot, visibleMask);
+}
+
+// ============================================================================
+// CSMain — 按 gCullTask 分流（外部文档两段模式：阶段一剔除，2026-08-17 简化）
+//   三任务共用同一输出（2026-08-23 精简：间接绘制参数已迁移到阶段三合并阶段回填，
+//   CountVisible 只累计 gGroupCounts + 写 gVisibleList；u0 gDrawCommands 已移除）：
+//   gCullTask==0 主视口：视锥（gPlanes）+ HZB → CountVisible（计数 + 写可见列表）
+//   gCullTask==1 阴影：光源视锥球测试（gPlanes，无 HZB）+ castsShadow 过滤 → CountVisible
+//   gCullTask==2 光源：主视锥球测试（gViewPlanes）→ CountVisible（可见光源）
+// 共用工具：FrustumCullSphere（三任务）/ HZBOcclusionTest（仅主视口）
+// ============================================================================
 [numthreads(64, 1, 1)] void CSMain(uint3 dtid : SV_DispatchThreadID)
 {
     if (dtid.x >= gInstanceCount)
         return;
 
+    // t0 gCullData 读取（含 groupId——RenderDoc 检查越界候选的关键字段）
     CullData inst = gCullData[dtid.x];
-    // 拆分后：视锥测试用 CullData 精简字段（worldPos.xyz/boundingRadius）——不再读全量矩阵
     float3 center = inst.worldPos.xyz;
-    float radius = inst.boundingRadius;
+    float radius = inst.aabbMax.w;
 
-    // 视锥测试（保守：球心到平面距离 < -expandedRadius 才剔除）
-    // 与 CPU FrustumCullSphere（CullingUtil.h）同语义：radius × 1.15 扩展保护带，
-    // 否则视锥边缘实例在相机微动时反复可见/不可见 → 频闪 + 意外剔除
-    bool inside = true;
-    const float expandedRadius = radius * 1.15f;
-    for (int i = 0; i < 6; ++i)
-    {
-        float d = dot(gPlanes[i].xyz, center) + gPlanes[i].w;
-        if (d < -expandedRadius)
-        {
-            inside = false;
-            break;
-        }
-    }
-    if (!inside)
-        return;
+    // 初始化全局掩码，用于记录该实例被哪些视口看到
+    uint aggregatedMask = 0;
 
-    // 存活：对实体拥有的每个材质段桶分别计数（定案 7.2a：实例=实体，1 包围球 1 剔除票——
-    // 实体可见后其每个材质段桶都 +1 并写实体索引）。
-    // gIndirectArgs 前部 = 每桶 kMaxSubMeshRanges 段 × D3D12_DRAW_INDEXED_ARGUMENTS（5 uint），
-    // 每段 [1] 为 InstanceCount（同桶各段计数相同：同一实例集合画多个索引段）；
-    // 尾部 = 桶偏移表前缀和（CPU 每帧 COPY），桶 b 的 Append 段基址 = gIndirectArgs[kMaxCullBuckets*5*kMaxSubMeshRanges + b]；
-    // 尾部再后 = 非零桶区（空桶跳过 2026-08-09）：[0]=非零桶计数，[1..kMaxCullBuckets]=非零桶索引列表——
-    // 每桶首个可见实例（InterlockedAdd 返回旧值 0）InterlockedIncrement 计数并写列表。
-    // 方案 B：桶归属来自扁平映射表 gBucketMap（每实体 [bucketOffset, bucketOffset+bucketCount)），
-    // 无 kMaxBucketsPerEntity 固定上限——不再截断多材质实体（truncatedRefs 修复）
-    const uint mapStart = inst.bucketOffset;   // CullData：桶段起点（原 meta.y）
-    const uint bucketCount = inst.bucketCount; // CullData：桶段长度（原 meta.z）
-    for (uint k = 0u; k < bucketCount; ++k)
+    // 遍历所有视口
+    for (uint v = 0; v < gViewCount; ++v)
     {
-        // 防御：映射表越界读（bucketOffset/bucketCount 写错）时归入桶 0
-        uint bucket = 0u;
-        uint mapIdx = mapStart + k;
-        if (mapIdx < 0xFFFFu)
-        { // gBucketMap 越界会读到垃圾——用紧凑上限兜底（实际由 CPU 保证长度）
-            uint b = gBucketMap[mapIdx];
-            bucket = (b < kMaxCullBuckets) ? b : 0u;
-        }
-        // 桶 b 的段区基址（每桶 kMaxSubMeshRanges 段 × 5 uint）
-        uint segBase = bucket * 5u * kMaxSubMeshRanges;
-        // 段 0 InstanceCount 递增并写 Append（Append 每桶一段，写一次实体索引）
-        uint slot;
-        InterlockedAdd(gIndirectArgs[segBase + 1], 1, slot);
-        // 非零桶记录：本桶首个实例（旧值 slot==0）→ 计数 +1 并写入列表（供 CPU 跳过空桶）
-        // 注意：HLSL 无 InterlockedIncrement——递增用 InterlockedAdd(dest, 1, orig)
-        if (slot == 0u)
-        {
-            uint listIdx;
-            InterlockedAdd(gIndirectArgs[kNonZeroCountAddr], 1u, listIdx); // 返回旧值 = 列表写入下标
-            gIndirectArgs[kNonZeroCountAddr + 1u + listIdx] = bucket;
-        }
-        // 防御性上限（2026-08-09）：slot = 本桶 InstanceCount 旧值（InterlockedAdd 返回）——
-        // 正常受 CPU 桶偏移表约束（前缀和，slot < 桶实例数）。极端情况下（桶偏移表与
-        // 实际计数跨帧错位）slot 可能超 gAppend 容量 → 写越界 → 内存损坏/错乱。
-        // 上限保护：slot 超过 64K 防御值则跳过写入（宁可少画不可写坏内存）。
-        if (slot < 0x10000u)
-        {
-            gAppend[gIndirectArgs[kMaxCullBuckets * 5u * kMaxSubMeshRanges + bucket] + slot] = inst.globalInstanceIndex;
-            // total 统计：每写一个存活实例递增（Verify 读回可见总数）——InterlockedAdd(dest,1)
-            uint totalOrig;
-            InterlockedAdd(gIndirectArgs[kNonZeroTotalAddr], 1u, totalOrig);
-        }
-        // 其余段 InstanceCount 同步递增到相同值（ExecuteIndirect MaxCommandCount=段数 读各段 InstanceCount）
-        for (uint s = 1u; s < kMaxSubMeshRanges; ++s)
-        {
-            uint dummy;
-            InterlockedAdd(gIndirectArgs[segBase + s * 5u + 1], 1, dummy);
-        }
+        ViewFrustumData viewData = gViewFrustums[v];
+
+        // 当前视口不是主视口（Bit 0），而实例又不投射阴影，则直接跳过。
+        if ((viewData.viewBit != 1u) && !inst.castsShadow)
+            continue;
+
+        // 1. 视锥球测试
+        bool visible = FrustumCullSphere(center, radius, viewData.planes);
+
+        // 2. HZB 遮挡测试（有HZB才做）
+        if (visible && viewData.hzbIndex != 0xFFFFFFFF)
+            visible = !HZBOcclusionTest(inst, viewData);
+
+        // 3. 根据视口位掩码记录可见性
+        if (visible)
+            aggregatedMask |= viewData.viewBit;
     }
+
+    // 4. 最终检查：只要被任何一个视口看到，就写入列表
+    if (aggregatedMask != 0)
+        CountVisible(inst, dtid.x, aggregatedMask); // 写入列表时带上掩码，供后续阶段使用
 }

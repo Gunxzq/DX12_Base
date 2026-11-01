@@ -1,7 +1,7 @@
 #include "SpatialHashGrid.h"
 
 #include "Logger/Logger.h" // 完整定义（动态扩展诊断日志 2026-08-09；ErrorReporter.h 仅前向声明会 C2027）
-#include "Renderer/Core/CullingUtil.h" // FrustumCullAABB / FrustumCullSphere（统一剔除语义）
+#include "Renderer/CullingLayer/CullingUtil.h" // FrustumCullAABB / FrustumCullSphere（统一剔除语义）
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -17,7 +17,7 @@ using namespace DX12Engine::Renderer;
 // ========================================================================
 
 namespace DX12Engine {
-namespace Culling {
+namespace CullingLayer {
 
 // ========================================================================
 // 生命周期
@@ -206,7 +206,7 @@ void SpatialHashGrid::Build(const std::vector<Renderer::CulledSet::Entry> &entit
     Clear();
     if (!m_initialized || entities.empty())
         return;
-    // 双轨制（2026-08-10 文档定案，InstanceCullingSystem.md §二）：场景加载/重建 = 静态轨，
+    // 双轨制（2026-08-10 文档定案，CullingPipeline.md §二）：场景加载/重建 = 静态轨，
     // 内容确定 → 阶段 1 按全部实体包围盒一次算定 worldCenter/worldSize（覆盖 + 1.2 余量），
     // 阶段 2 批量 InsertEntry（全部实体在覆盖内，零扩容，O(N)）。
     float cMinX = 1e30f, cMaxX = -1e30f, cMinY = 1e30f, cMaxY = -1e30f, cMinZ = 1e30f, cMaxZ = -1e30f;
@@ -292,7 +292,7 @@ void SpatialHashGrid::QueryFrustum(const Renderer::Frustum &frustum, Renderer::C
         return;
 
     // 视锥角点 AABB（保守覆盖查询格子范围）
-    const auto &corners = frustum.GetCorners();
+    const auto &corners = frustum.corners;
     Math::BoundingAABB faabb;
     faabb.min = corners[0];
     faabb.max = corners[0];
@@ -336,8 +336,8 @@ void SpatialHashGrid::QueryFrustum(const Renderer::Frustum &frustum, Renderer::C
     const int span = maxX - minX + 1;
 
     // 锥形遍历预筛（根治 AABB 立方体覆盖——跳过视锥锥形体积外的角落格子）
-    const DirectX::XMFLOAT3 nearC = frustum.GetNearCenter();
-    const DirectX::XMFLOAT3 farC = frustum.GetFarCenter();
+    const DirectX::XMFLOAT3 nearC = frustum.nearCenter;
+    const DirectX::XMFLOAT3 farC = frustum.farCenter;
     DirectX::XMFLOAT3 axis = {farC.x - nearC.x, farC.y - nearC.y, farC.z - nearC.z};
     const float axisLen = std::sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
     if (axisLen > 1e-6f) {
@@ -366,20 +366,27 @@ void SpatialHashGrid::QueryFrustum(const Renderer::Frustum &frustum, Renderer::C
                                             m_worldCenter.z + z * m_cellSize + h};
                     const float depth =
                         (cc.x - cameraPos.x) * axis.x + (cc.y - cameraPos.y) * axis.y + (cc.z - cameraPos.z) * axis.z;
-                    if (depth + h < nearDepth || depth - h > farDepth)
+                    if (depth + h < nearDepth || depth - h > farDepth) {
                         continue; // 深度范围在视锥外
+                    }
+                    // 锥形预筛：截面尺寸与径向偏移一律以视锥顶点为基准量取
+                    // （refPos/cameraPos 对光源视锥不是顶点，混用会算错径向距离 → 误剔）
+                    const float apexDepth = (cc.x - frustum.apexPos.x) * axis.x +
+                                            (cc.y - frustum.apexPos.y) * axis.y +
+                                            (cc.z - frustum.apexPos.z) * axis.z;
                     float secW = 0.0f, secH = 0.0f;
-                    frustum.GetSectionSize(depth, secW, secH);
+                    Renderer::FrustumUtils::GetSectionSize(frustum, apexDepth, secW, secH);
                     if (secW > 0.0f && secH > 0.0f) {
-                        // 仅视锥参数有效时才启用锥形预筛（GetSectionSize 依赖 m_params.isValid，
-                        // 编辑器视锥可能未设 params → 返回 0 → 若仍测试会全跳过）
-                        const float px = cc.x - cameraPos.x - axis.x * depth;
-                        const float py = cc.y - cameraPos.y - axis.y * depth;
-                        const float pz = cc.z - cameraPos.z - axis.z * depth;
+                        // secW/secH 为 0 = 元数据未标定（编辑器视锥可能未经 BuildFromCamera）
+                        // → 跳过预筛、退化为保守遍历（绝不据此剔除）
+                        const float px = cc.x - frustum.apexPos.x - axis.x * apexDepth;
+                        const float py = cc.y - frustum.apexPos.y - axis.y * apexDepth;
+                        const float pz = cc.z - frustum.apexPos.z - axis.z * apexDepth;
                         const float rad = std::sqrt(px * px + py * py + pz * pz);
-                        const float rMax = (std::max)(secW, secH) * 0.5f + h; // 保守：截面外接球 + h
-                        if (rad > rMax)
+                        const float rMax = 0.5f * std::sqrt(secW * secW + secH * secH) + h * 1.7321f; // 保守：截面外接球 + h
+                        if (rad > rMax) {
                             continue; // 锥形外（保守球测试，不误删）
+                        }
                     }
                     // 格子级视锥剪枝：跳过视锥外格子（防远平面格子遍历爆炸）
                     Math::BoundingAABB cellBounds;
@@ -387,8 +394,9 @@ void SpatialHashGrid::QueryFrustum(const Renderer::Frustum &frustum, Renderer::C
                                       m_worldCenter.z + z * m_cellSize};
                     cellBounds.max = {cellBounds.min.x + m_cellSize, cellBounds.min.y + m_cellSize,
                                       cellBounds.min.z + m_cellSize};
-                    if (!FrustumCullAABB(cellBounds, frustum))
+                    if (!FrustumCullAABB(cellBounds, frustum)) {
                         continue;
+                    }
                     auto it = m_cells.find(CellKey(x, y, z));
                     if (it == m_cells.end())
                         continue;
@@ -404,15 +412,18 @@ void SpatialHashGrid::QueryFrustum(const Renderer::Frustum &frustum, Renderer::C
                             const float dx = bc.x - cameraPos.x;
                             const float dy = bc.y - cameraPos.y;
                             const float dz = bc.z - cameraPos.z;
-                            if (dx * dx + dy * dy + dz * dz > cdIt->second * cdIt->second)
+                            if (dx * dx + dy * dy + dz * dz > cdIt->second * cdIt->second) {
                                 continue; // 离得足够远根本看不清 → 强制剔除
+                            }
                         }
                         // 实体级视锥粗筛（统一剔除语义 2026-08-09：与 GPU CS 一致用外接球测试，
                         // FrustumCullSphere 内部 radius×1.15 保守不误剔——AABB 判外但外接球可判内会误剔地面）
                         {
                             const Math::BoundingSphere s{entry.worldBounds.GetCenter(), entry.worldBounds.GetRadius()};
-                            if (FrustumCullSphere(s, frustum))
+                            if (FrustumCullSphere(s, frustum)) {
                                 local.push_back(entry);
+                            } else {
+                            }
                         }
                     }
                 }
@@ -443,6 +454,280 @@ void SpatialHashGrid::QueryFrustum(const Renderer::Frustum &frustum, Renderer::C
     }
 }
 
+// ========================================================================
+// 多视锥粗筛（2026-08-14，S7_ShadowCulling.md §3.5：视锥缓存 + 遍历剔除）
+// ========================================================================
+
+void SpatialHashGrid::SetFrustum(uint32_t key, const Renderer::Frustum &frustum) {
+    if (key >= kMaxCachedFrustums)
+        return; // 超限忽略（1 主 + 8 光源）
+
+    // 2026-11-01：视口位掩码在这里统一分配（此前全链路无人赋值，viewBit 恒为 0）。
+    // 阶段一 CS 依赖它：`if (viewData.viewBit != 1u && !inst.castsShadow) continue;`
+    // 且 `viewMask |= viewData.viewBit` —— viewBit=0 会让掩码恒 0，可见列表一条都写不进去。
+    // key=0 主视口 → bit0（==1，CS 用它识别主视口）；key>=1（光源）→ bit(key)。
+    Renderer::Frustum f = frustum;
+    f.viewBit = 1u << key;
+    m_frustums[key] = f;
+}
+
+void SpatialHashGrid::UpdateFrustum(uint32_t key, const Renderer::Frustum &frustum) {
+    if (key >= kMaxCachedFrustums)
+        return;
+    auto it = m_frustums.find(key);
+    if (it == m_frustums.end())
+        return; // 只更新已存在的视锥（每帧更新，不隐式新增）
+    it->second = frustum;
+    it->second.viewBit = 1u << key; // 与 SetFrustum 保持一致（调用方通常传未经标定的新视锥）
+}
+
+void SpatialHashGrid::ClearFrustum(uint32_t key) { m_frustums.erase(key); }
+
+void SpatialHashGrid::ClearAllFrustums() { m_frustums.clear(); }
+
+// 单视锥并入（共享 GTA stamp——由 QueryAllFrustums 统一 ++m_frustumStamp；实体命中即并入，
+// 跨视锥天然去重。主视锥（applyCullDistance=true）按 refPos 拒远；光源视锥跳过 cullDistance）
+void SpatialHashGrid::QueryFrustumInternal(const Renderer::Frustum &frustum, Renderer::CulledSet &outSet,
+                                           const DirectX::XMFLOAT3 &refPos, bool applyCullDistance) const {
+    if (!m_initialized || m_cells.empty())
+        return;
+
+    // 视锥角点 AABB（保守覆盖查询格子范围）
+    const auto &corners = frustum.corners;
+    Math::BoundingAABB faabb;
+    faabb.min = corners[0];
+    faabb.max = corners[0];
+    for (int i = 1; i < 8; ++i) {
+        faabb.min.x = (std::min)(faabb.min.x, corners[i].x);
+        faabb.min.y = (std::min)(faabb.min.y, corners[i].y);
+        faabb.min.z = (std::min)(faabb.min.z, corners[i].z);
+        faabb.max.x = (std::max)(faabb.max.x, corners[i].x);
+        faabb.max.y = (std::max)(faabb.max.y, corners[i].y);
+        faabb.max.z = (std::max)(faabb.max.z, corners[i].z);
+    }
+    int minX, minY, minZ, maxX, maxY, maxZ;
+    CellRangeForBounds(faabb, minX, minY, minZ, maxX, maxY, maxZ);
+
+    // 锥形遍历预筛（跳过视锥锥形体积外的角落格子）
+    const DirectX::XMFLOAT3 nearC = frustum.nearCenter;
+    const DirectX::XMFLOAT3 farC = frustum.farCenter;
+    DirectX::XMFLOAT3 axis = {farC.x - nearC.x, farC.y - nearC.y, farC.z - nearC.z};
+    const float axisLen = std::sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
+    if (axisLen > 1e-6f) {
+        axis.x /= axisLen;
+        axis.y /= axisLen;
+        axis.z /= axisLen;
+    }
+    const float h = m_cellSize * 0.5f;
+    const float nearDepth =
+        (nearC.x - refPos.x) * axis.x + (nearC.y - refPos.y) * axis.y + (nearC.z - refPos.z) * axis.z;
+    const float farDepth = (farC.x - refPos.x) * axis.x + (farC.y - refPos.y) * axis.y + (farC.z - refPos.z) * axis.z;
+
+    std::unordered_set<uint64_t> localSeen; // 本视锥内实体去重（实体入多格只处理一次）
+    for (int x = minX; x <= maxX; ++x)
+        for (int y = minY; y <= maxY; ++y)
+            for (int z = minZ; z <= maxZ; ++z) {
+                DirectX::XMFLOAT3 cc = {m_worldCenter.x + x * m_cellSize + h, m_worldCenter.y + y * m_cellSize + h,
+                                        m_worldCenter.z + z * m_cellSize + h};
+                const float depth =
+                    (cc.x - refPos.x) * axis.x + (cc.y - refPos.y) * axis.y + (cc.z - refPos.z) * axis.z;
+                if (depth + h < nearDepth || depth - h > farDepth) {
+                    continue; // 深度范围在视锥外
+                }
+                // 锥形预筛：截面尺寸与径向偏移一律以视锥顶点为基准（refPos 对光源视锥不是顶点）
+                const float apexDepth = (cc.x - frustum.apexPos.x) * axis.x + (cc.y - frustum.apexPos.y) * axis.y +
+                                        (cc.z - frustum.apexPos.z) * axis.z;
+                float secW = 0.0f, secH = 0.0f;
+                Renderer::FrustumUtils::GetSectionSize(frustum, apexDepth, secW, secH);
+                if (secW > 0.0f && secH > 0.0f) {
+                    const float px = cc.x - frustum.apexPos.x - axis.x * apexDepth;
+                    const float py = cc.y - frustum.apexPos.y - axis.y * apexDepth;
+                    const float pz = cc.z - frustum.apexPos.z - axis.z * apexDepth;
+                    const float rad = std::sqrt(px * px + py * py + pz * pz);
+                    const float rMax = 0.5f * std::sqrt(secW * secW + secH * secH) + h * 1.7321f;
+                    if (rad > rMax) {
+                        continue;
+                    }
+                }
+                Math::BoundingAABB cellBounds;
+                cellBounds.min = {m_worldCenter.x + x * m_cellSize, m_worldCenter.y + y * m_cellSize,
+                                  m_worldCenter.z + z * m_cellSize};
+                cellBounds.max = {cellBounds.min.x + m_cellSize, cellBounds.min.y + m_cellSize,
+                                  cellBounds.min.z + m_cellSize};
+                if (!FrustumCullAABB(cellBounds, frustum)) {
+                    continue;
+                }
+                auto it = m_cells.find(CellKey(x, y, z));
+                if (it == m_cells.end())
+                    continue;
+                for (const auto &entry : it->second) {
+                    uint64_t key = static_cast<uint64_t>(entry.entity);
+                    if (!localSeen.insert(key).second)
+                        continue; // 本视锥内已处理（实体入多格）
+                    // cullDistance 拒远（仅主视锥——光源视锥跳过，§3.5.3 全量输入语义）
+                    if (applyCullDistance) {
+                        auto cdIt = m_cullDistances.find(entry.entity);
+                        if (cdIt != m_cullDistances.end() && cdIt->second > 0.0f) {
+                            const auto &bc = entry.worldBounds.GetCenter();
+                            const float dx = bc.x - refPos.x;
+                            const float dy = bc.y - refPos.y;
+                            const float dz = bc.z - refPos.z;
+                            if (dx * dx + dy * dy + dz * dz > cdIt->second * cdIt->second) {
+                                continue;
+                            }
+                        }
+                    }
+                    // 实体级视锥粗筛（统一剔除语义：与 GPU CS 一致用外接球测试）
+                    {
+                        const Math::BoundingSphere s{entry.worldBounds.GetCenter(), entry.worldBounds.GetRadius()};
+                        if (FrustumCullSphere(s, frustum)) {
+                            uint32_t &stamp = m_queryStamps[entry.entity];
+                            if (stamp == m_frustumStamp)
+                                continue; // 已被其他视锥并入（跨视锥去重）
+                            stamp = m_frustumStamp;
+                            outSet.Add(entry.entity, entry.worldBounds, entry.sceneId);
+                        } else {
+                        }
+                    }
+                }
+            }
+}
+
+void SpatialHashGrid::QueryAllFrustums(Renderer::CulledSet &outSet, const DirectX::XMFLOAT3 &refPos) const {
+    outSet.Clear();
+    if (!m_initialized || m_cells.empty() || m_frustums.empty())
+        return;
+
+    // GTA 查询计数器（§3.5.2）：只递增一次，所有视锥共享——实体命中任一视锥即并入，O(1) 去重
+    ++m_frustumStamp;
+    if (m_frustumStamp == 0) { // uint32 回绕：清空标记避免误跳过
+        m_queryStamps.clear();
+        m_frustumStamp = 1;
+    }
+
+    for (const auto &[key, frustum] : m_frustums) {
+        // 主视锥（key=0）应用 cullDistance 拒远；光源视锥跳过（§3.5.3）
+        QueryFrustumInternal(frustum, outSet, refPos, key == 0u);
+    }
+
+    // 强制可见实体（BlockComponent.forceVisible——绕过剔除系统，始终进入候选集）
+    for (const auto &fe : m_forceVisibleEntities) {
+        uint32_t &stamp = m_queryStamps[fe.entity];
+        if (stamp == m_frustumStamp)
+            continue;
+        stamp = m_frustumStamp;
+        outSet.Add(fe.entity, fe.worldBounds, fe.sceneId);
+    }
+}
+
+void SpatialHashGrid::QueryAllFrustumsChunk(Renderer::CulledSet &outSet, const DirectX::XMFLOAT3 &refPos,
+                                            uint32_t chunkIndex, uint32_t chunkCount) const {
+    outSet.Clear();
+    if (!m_initialized || m_cells.empty() || m_frustums.empty() || chunkCount == 0 || chunkIndex >= chunkCount)
+        return;
+
+    // 并行块：每块独立遍历所有缓存视锥（块间并行，块内串行）；合并由调用方（EditorCullMerge）去重
+    for (const auto &[key, frustum] : m_frustums) {
+        const bool applyCullDistance = (key == 0u); // 仅主视锥拒远（§3.5.3）
+
+        const auto &corners = frustum.corners;
+        Math::BoundingAABB faabb;
+        faabb.min = corners[0];
+        faabb.max = corners[0];
+        for (int i = 1; i < 8; ++i) {
+            faabb.min.x = (std::min)(faabb.min.x, corners[i].x);
+            faabb.min.y = (std::min)(faabb.min.y, corners[i].y);
+            faabb.min.z = (std::min)(faabb.min.z, corners[i].z);
+            faabb.max.x = (std::max)(faabb.max.x, corners[i].x);
+            faabb.max.y = (std::max)(faabb.max.y, corners[i].y);
+            faabb.max.z = (std::max)(faabb.max.z, corners[i].z);
+        }
+        int minX, minY, minZ, maxX, maxY, maxZ;
+        CellRangeForBounds(faabb, minX, minY, minZ, maxX, maxY, maxZ);
+
+        const DirectX::XMFLOAT3 nearC = frustum.nearCenter;
+        const DirectX::XMFLOAT3 farC = frustum.farCenter;
+        DirectX::XMFLOAT3 axis = {farC.x - nearC.x, farC.y - nearC.y, farC.z - nearC.z};
+        const float axisLen = std::sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
+        if (axisLen > 1e-6f) {
+            axis.x /= axisLen;
+            axis.y /= axisLen;
+            axis.z /= axisLen;
+        }
+        const float h = m_cellSize * 0.5f;
+        const float nearDepth =
+            (nearC.x - refPos.x) * axis.x + (nearC.y - refPos.y) * axis.y + (nearC.z - refPos.z) * axis.z;
+        const float farDepth =
+            (farC.x - refPos.x) * axis.x + (farC.y - refPos.y) * axis.y + (farC.z - refPos.z) * axis.z;
+
+        // 本块格子范围（x 分块）
+        const int span = maxX - minX + 1;
+        const int xStart = minX + span * static_cast<int>(chunkIndex) / static_cast<int>(chunkCount);
+        const int xEnd = minX + span * static_cast<int>(chunkIndex + 1) / static_cast<int>(chunkCount) - 1;
+
+        std::unordered_set<uint64_t> localSeen; // 本视锥块内实体去重（线程安全，不碰共享 m_queryStamps）
+        for (int x = xStart; x <= xEnd; ++x)
+            for (int y = minY; y <= maxY; ++y)
+                for (int z = minZ; z <= maxZ; ++z) {
+                    DirectX::XMFLOAT3 cc = {m_worldCenter.x + x * m_cellSize + h, m_worldCenter.y + y * m_cellSize + h,
+                                            m_worldCenter.z + z * m_cellSize + h};
+                    const float depth =
+                        (cc.x - refPos.x) * axis.x + (cc.y - refPos.y) * axis.y + (cc.z - refPos.z) * axis.z;
+                    if (depth + h < nearDepth || depth - h > farDepth)
+                        continue;
+                    // 锥形预筛：截面尺寸与径向偏移一律以视锥顶点为基准（refPos 对光源视锥不是顶点）
+                    const float apexDepth = (cc.x - frustum.apexPos.x) * axis.x +
+                                            (cc.y - frustum.apexPos.y) * axis.y +
+                                            (cc.z - frustum.apexPos.z) * axis.z;
+                    float secW = 0.0f, secH = 0.0f;
+                    Renderer::FrustumUtils::GetSectionSize(frustum, apexDepth, secW, secH);
+                    if (secW > 0.0f && secH > 0.0f) {
+                        const float px = cc.x - frustum.apexPos.x - axis.x * apexDepth;
+                        const float py = cc.y - frustum.apexPos.y - axis.y * apexDepth;
+                        const float pz = cc.z - frustum.apexPos.z - axis.z * apexDepth;
+                        const float rad = std::sqrt(px * px + py * py + pz * pz);
+                        const float rMax = 0.5f * std::sqrt(secW * secW + secH * secH) + h * 1.7321f;
+                        if (rad > rMax)
+                            continue;
+                    }
+                    Math::BoundingAABB cellBounds;
+                    cellBounds.min = {m_worldCenter.x + x * m_cellSize, m_worldCenter.y + y * m_cellSize,
+                                      m_worldCenter.z + z * m_cellSize};
+                    cellBounds.max = {cellBounds.min.x + m_cellSize, cellBounds.min.y + m_cellSize,
+                                      cellBounds.min.z + m_cellSize};
+                    if (!FrustumCullAABB(cellBounds, frustum))
+                        continue;
+                    auto it = m_cells.find(CellKey(x, y, z));
+                    if (it == m_cells.end())
+                        continue;
+                    for (const auto &entry : it->second) {
+                        uint64_t ek = static_cast<uint64_t>(entry.entity);
+                        if (!localSeen.insert(ek).second)
+                            continue; // 本视锥块内已处理（实体入多格）
+                        if (applyCullDistance) {
+                            auto cdIt = m_cullDistances.find(entry.entity);
+                            if (cdIt != m_cullDistances.end() && cdIt->second > 0.0f) {
+                                const auto &bc = entry.worldBounds.GetCenter();
+                                const float dx = bc.x - refPos.x;
+                                const float dy = bc.y - refPos.y;
+                                const float dz = bc.z - refPos.z;
+                                if (dx * dx + dy * dy + dz * dz > cdIt->second * cdIt->second)
+                                    continue;
+                            }
+                        }
+                        const Math::BoundingSphere s{entry.worldBounds.GetCenter(), entry.worldBounds.GetRadius()};
+                        if (FrustumCullSphere(s, frustum))
+                            outSet.Add(entry.entity, entry.worldBounds, entry.sceneId);
+                    }
+                }
+    }
+    // 强制可见实体（BlockComponent.forceVisible——仅 chunk 0 附加避免重复，合并去重兜底）
+    if (chunkIndex == 0) {
+        for (const auto &fe : m_forceVisibleEntities)
+            outSet.Add(fe.entity, fe.worldBounds, fe.sceneId);
+    }
+}
+
 void SpatialHashGrid::QueryFrustumChunk(const Renderer::Frustum &frustum, Renderer::CulledSet &outSet,
                                         const DirectX::XMFLOAT3 &cameraPos, uint32_t chunkIndex,
                                         uint32_t chunkCount) const {
@@ -451,7 +736,7 @@ void SpatialHashGrid::QueryFrustumChunk(const Renderer::Frustum &frustum, Render
         return;
 
     // 视锥角点 AABB（保守覆盖查询格子范围）
-    const auto &corners = frustum.GetCorners();
+    const auto &corners = frustum.corners;
     Math::BoundingAABB faabb;
     faabb.min = corners[0];
     faabb.max = corners[0];
@@ -467,8 +752,8 @@ void SpatialHashGrid::QueryFrustumChunk(const Renderer::Frustum &frustum, Render
     CellRangeForBounds(faabb, minX, minY, minZ, maxX, maxY, maxZ);
 
     // 锥形遍历预筛参数（视锥轴 + 深度/径向保守测试）
-    const DirectX::XMFLOAT3 nearC = frustum.GetNearCenter();
-    const DirectX::XMFLOAT3 farC = frustum.GetFarCenter();
+    const DirectX::XMFLOAT3 nearC = frustum.nearCenter;
+    const DirectX::XMFLOAT3 farC = frustum.farCenter;
     DirectX::XMFLOAT3 axis = {farC.x - nearC.x, farC.y - nearC.y, farC.z - nearC.z};
     const float axisLen = std::sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
     if (axisLen > 1e-6f) {
@@ -498,16 +783,20 @@ void SpatialHashGrid::QueryFrustumChunk(const Renderer::Frustum &frustum, Render
                     (cc.x - cameraPos.x) * axis.x + (cc.y - cameraPos.y) * axis.y + (cc.z - cameraPos.z) * axis.z;
                 if (depth + h < nearDepth || depth - h > farDepth)
                     continue;
+                // 锥形预筛：截面尺寸与径向偏移一律以视锥顶点为基准（cameraPos 对光源视锥不是顶点）
+                const float apexDepth = (cc.x - frustum.apexPos.x) * axis.x + (cc.y - frustum.apexPos.y) * axis.y +
+                                        (cc.z - frustum.apexPos.z) * axis.z;
                 float secW = 0.0f, secH = 0.0f;
-                frustum.GetSectionSize(depth, secW, secH);
+                Renderer::FrustumUtils::GetSectionSize(frustum, apexDepth, secW, secH);
                 if (secW > 0.0f && secH > 0.0f) {
-                    const float px = cc.x - cameraPos.x - axis.x * depth;
-                    const float py = cc.y - cameraPos.y - axis.y * depth;
-                    const float pz = cc.z - cameraPos.z - axis.z * depth;
+                    const float px = cc.x - frustum.apexPos.x - axis.x * apexDepth;
+                    const float py = cc.y - frustum.apexPos.y - axis.y * apexDepth;
+                    const float pz = cc.z - frustum.apexPos.z - axis.z * apexDepth;
                     const float rad = std::sqrt(px * px + py * py + pz * pz);
-                    const float rMax = (std::max)(secW, secH) * 0.5f + h;
-                    if (rad > rMax)
+                    const float rMax = 0.5f * std::sqrt(secW * secW + secH * secH) + h * 1.7321f;
+                    if (rad > rMax) {
                         continue;
+                    }
                 }
                 // 格子级视锥剪枝
                 Math::BoundingAABB cellBounds;
@@ -515,8 +804,9 @@ void SpatialHashGrid::QueryFrustumChunk(const Renderer::Frustum &frustum, Render
                                   m_worldCenter.z + z * m_cellSize};
                 cellBounds.max = {cellBounds.min.x + m_cellSize, cellBounds.min.y + m_cellSize,
                                   cellBounds.min.z + m_cellSize};
-                if (!FrustumCullAABB(cellBounds, frustum))
+                if (!FrustumCullAABB(cellBounds, frustum)) {
                     continue;
+                }
                 auto it = m_cells.find(CellKey(x, y, z));
                 if (it == m_cells.end())
                     continue;
@@ -594,5 +884,21 @@ void SpatialHashGrid::QueryRay(const FRay &ray, std::vector<ECS::Entity> &outEnt
     QueryBounds(rayBounds, outEntities);
 }
 
-} // namespace Culling
+uint32_t SpatialHashGrid::GetViewFrustumData(std::vector<Renderer::ViewFrustumData> &outData) const {
+    outData.clear();
+    if (!m_initialized || m_frustums.empty())
+        return 0;
+
+    outData.reserve(m_frustums.size());
+
+    // 遍历有序 map（std::map 保证 key 递增，即主视口在前，光源在后）
+    for (const auto &[key, frustum] : m_frustums) {
+        // POD 化后 Frustum 不再有成员转换函数，统一走 FrustumUtils::ToViewFrustumData
+        outData.push_back(Renderer::FrustumUtils::ToViewFrustumData(frustum));
+    }
+
+    return static_cast<uint32_t>(outData.size());
+}
+
+} // namespace CullingLayer
 } // namespace DX12Engine

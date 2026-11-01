@@ -14,18 +14,6 @@ namespace Renderer {
 
 class D3D12DeviceContext;
 
-struct PredictedCameraData {
-    DirectX::XMFLOAT3 Position = {0, 0, 0};
-    DirectX::XMFLOAT3 Forward = {0, 0, 1};
-    DirectX::XMFLOAT3 Up = {0, 1, 0};
-    XMMATRIX InverseViewProj;
-    float FOV = 0.0f;
-    float AspectRatio = 0.0f;
-    float NearPlane = 0.0f;
-    float FarPlane = 0.0f;       // 渲染远平面（紧）
-    float CullFarPlane = 0.0f;   // 剔除远平面（宽）
-};
-
 class CameraManager {
 
 public:
@@ -46,7 +34,15 @@ public:
     // ========================================================================
     // 预测相机
     // ========================================================================
-    PredictedCameraData GetPredictedCameraData(float dt, float predictionFactor = 1.3f) const;
+
+    /// 剔除延迟补偿的默认预测系数（外推距离 = Velocity × dt × 此系数）
+    /// 2026-11-01 收敛：此前分散在 CameraManager(1.3) / EditorEngineSystems(2.0) / 构建器(未定义)
+    static constexpr float kDefaultPredictionFactor = 2.0f;
+
+    /// 主相机的【衍生视图】：按速度外推 + FOV 轻微外扩。
+    /// 仅供剔除/粗筛等保守化用途——渲染必须用主相机原样，否则画面会“拖拽”。
+    /// 纯函数、不缓存：任何消费方都能即时取到准确值，不存在跨系统共享可变状态的时序问题。
+    Camera GetPredictedCamera(float dt, float predictionFactor = kDefaultPredictionFactor) const;
 
     // =========================================================================
     // 主相机管理 (Main Camera)
@@ -62,7 +58,7 @@ public:
     // =========================================================================
     // 辅助相机管理 (Auxiliary Cameras)
     // =========================================================================
-    bool CreateAuxiliaryCamera(const std::string &name, const Camera &templateData = Camera());
+    bool CreateAuxiliaryCamera(const std::string &name, const Camera &templateData);
     bool DestroyAuxiliaryCamera(const std::string &name);
     Camera *GetAuxiliaryCamera(const std::string &name);
     const Camera *GetAuxiliaryCamera(const std::string &name) const;

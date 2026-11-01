@@ -273,6 +273,12 @@ Game/Game/
 >
 > **当前范围：仅编辑器端。Game 端暂不处理，待编辑器端验证通过后再同步。**
 > 分阶段执行，每个阶段完成后再进入下一阶段。
+>
+> **状态定案（2026-08-27）**：`waterBlocks[]` 已废弃——旧二进制 .scene 格式极其落后，**不考虑使用、不考虑兼容性**（用户定案）。
+> 水实体已按 **JSON 标准实体模式**落地（复合标准实体：`mesh.geometry = "procedural://grid/W/H/segX/segZ"` + `materials: ["Water"]` + `water` 组件），
+> 走 Engine `SceneConstructor` **标准构建流**（procedural URI → AssetManager 虚拟资产 → 标准组装 MeshComponent/RenderSlotComponent + 水组件）——
+> 阶段 1"二进制 → 水实体构建"方案不再适用。⚠️ 非标准行为：`EditorSceneManager.cpp:1130` 的 waterBlocks 消费循环**不走标准构建流**，
+> JSON 场景 waterBlocks 恒空、循环永不触发，属旧格式遗留路径，清理候选见 N11。
 
 ### 阶段 0：清理编辑器旧水渲染代码
 
@@ -371,6 +377,8 @@ Game/Game/
 | N8 | **P4 焦散光斑** | Caustics 纹理斜向投影（Unity Caustics 同款） | P4 |
 | N9 | **地面合并程序化化** | ✅ 转换器已实现：`MapSceneConverter` 新增 `IsMergeableGround`（mapChip 单材质纯平面）+ 贪心最大矩形分解（直方图法）→ `procedural://grid/W/H/segX/segZ` 四边形块。已修复：覆盖格展开（世界矩阵变换角点，镜像/旋转不错位丢格）、CreateGrid UV 每段平铺（`TexC=j/i` 整数）、Water 材质补 `textures.baseColor="sea"`、waterBlocks 数组 → 标准水实体。**自适应分段**：解析原始 .x UV 平铺周期（`groundUVTiling[stem]`，如 mapChip06 UV∈[0,10] → 每 30 单位格平铺 10 次 → 每 3 单位一个纹理周期）→ 合并块分段 = 格数 × 平铺周期，纹素密度对齐原始 .x（256²/3 单位 ≈ 85 纹素/单位），处理其他地图自动适配；无 UV 数据回退 ×3（10 单位/quad）。**已验证**：CLI 重转 810×90 → `270×30`（×10 自适应），用户确认纹理密度正常、无拉伸 | ✅ 已完成 |
 | N10 | **体素型光照（VoxelShading）** | 根因：582 个 mapChip 全部 X 镜像但 precomputed 烘焙丢失 scale 负号（`world[0]/worldInvTranspose[0]=1` 应为 -1）→ 法线方向错 → 每块明暗不一致。修复：① 合并地面（N9）连带解决拼接块；② 烘焙端纳入负号；③ 风格化开关 `FlatShading`（`ddx/ddy` 面法线，体素游戏用）。详见 `Docs/effects/VoxelShadingLook.md` | P2 |
+| N11 | **waterBlocks 遗留路径清理（非标准行为）** ✅ 已完成（2026-08-27） | 2026-08-27 定案：`waterBlocks[]` 已废弃——旧二进制 .scene 格式极其落后，**不考虑使用、不考虑兼容性**；水实体已按 JSON 标准实体模式落地（`procedural://` URI + `water` 组件，Engine `SceneConstructor` 标准构建流）。**已清理**（范围 B：Editor + JSON 解析）：删除 `EditorSceneManager.cpp` 的 waterBlocks 消费循环 + `WaterTaskContext` 结构 + `OnWaterTaskCallback` 回调 + `GeometryProceduralTask.h` include，`SceneLoader.cpp` 的 JSON waterBlocks 解析（`LoadFromJSON`）与序列化（`SaveToJSON`）。**保留**：`SceneDescription.waterBlocks` 字段 + `WaterBlockDesc` 结构 + `LoadFromFileBinary` 二进制 waterBlocks 读取（属二进制 .scene 格式，见 N12 无限延期）。⚠️ 连带后果（可接受）：用编辑器打开遗留二进制 `.scene` 时水块被解析但不再建实体（水不渲染）；JSON 场景零影响 | P3 |
+| N12 | **二进制 .scene 格式（DXSCENE）退役** ⏸ 无限延期 | 旧二进制 .scene 格式（`LoadFromFileBinary` / `DxSceneFormat.h` / `AssetBrowser.cpp:684` 的 `.scene` 分支）极其落后，2026-08-27 用户定案**不考虑使用、不考虑兼容性**。`City.scene`/`City4.scene` 等磁盘遗留文件若被编辑器打开将走此路径（水块不再建实体）。**无限延期**：待未来若需彻底退役时再处理（移除 `LoadFromFileBinary`/`DxSceneFormat.h`/AssetBrowser 分支/`SceneDescription.waterBlocks`+`WaterBlockDesc`）。当前不做任何改动 | P5 |
 
 ### 2026-08-05 会话水渲染成果汇总
 
@@ -442,7 +450,7 @@ Game/Game/
 
 ## 四、GPU Driven 分层剔除（2026-08-06 定案 + 阶段 0 落地）
 
-> 关联：`Docs/architecture/rendering/GPU-Drive.md`（分层蓝图）、`Docs/snapshots/GPUDriven_Snapshot_20260806.md`（快照）、
+> 关联：`Docs/architecture/rendering/CullingBlueprint.md`（分层蓝图）、`Docs/snapshots/GPUDriven_Snapshot_20260806.md`（快照）、
 > `08_MapScenePipeline.md` §8.6/§8.7（区块化聚合 + 块配置化）
 >
 > 分层：**L1 CPU 块级粗筛（✅ 已有）→ L2 GPU 实例级剔除（📋 待建）→ L3 遮挡（🔭 远期）**。
@@ -465,6 +473,18 @@ Game/Game/
 | 6 | L3 HZB 深度遮挡 / 保守化 PVS（只剔小物体，排除地块） | P3 | 🔭 远期 |
 
 **下一步**：人工编译验证（项目规则 AI 不编译）→ 阶段 5 完整间接绘制（GS 阶段）→ 阶段 6 L3。
+
+> **2026-08-11 块展开缓存终版落地（`CullingBlueprint.md §4.3`）**：块 = ECS 组件（区块组件，非集群）+
+> 展开缓存归渲染管线侧（`RenderSlotCache::m_blockExpanded`，Rebuild `view<BlockComponent>` 构建、
+> Dispatch push 指针零拷贝）+ CulledSet 简洁引用（块条目 = 块实体 ID，不预展开）+ 查询 O(命中格)。
+> 日志实证 City 53-60 FPS / City4 39-51 FPS（coarse 2-5 块、readback ~950 可见）。快照见
+> `snapshots/BlockECS_FrameStep_Snapshot_20260811.md`；待办见 `todos/BlockExpandCache_Replan.md`。
+
+> **2026-08-11 单帧步进调试功能（`architecture/core/SingleFrameStep.md`）**：暂停/步进一帧 +
+> ImGui 控制 + 错误帧转储 + **无输入步进**（CameraCommandRecorder 记录相机增量命令 → 暂停步进时
+> 按帧重演触发相机移动——错乱只在相机移动时出现）。目的：拿错误帧定案移动闪烁根因
+> （`bugs/BugFix_L2c_InstanceCulling_ContentCorruption.md` 疑点 A/B/C）。命令序列与录制功能
+> 紧密联系（SnapshotSystem L3 OperationRecorder 同一模式）。待人工编译验证。
 
 ### 4.1 运行期修复（GBV 严格模式暴露，2026-08-07 全部落地）
 

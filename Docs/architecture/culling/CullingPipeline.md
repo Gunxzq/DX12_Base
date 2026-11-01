@@ -5,7 +5,7 @@
 > 随 2026-08-18 无桶流程废弃——现行中间层接口 = `SetCullData` + `SetSegmentTables` 两张段表）
 > **阶段定位**：S1（空间粗筛）/ S3（CPU 构建器）/ S4（拼接上传）/ S5（GPU 剔除 CS）总体架构——
 > 剔除系统 = 管道/生产者，渲染管线 = 消费者。阶段表见本目录 `README.md`
-> 关联：`../rendering/GPU-Drive.md`（L1/L2/L3 分层蓝图）、`OctreeCullingAndRaycaster.md`（空间哈希 + CulledSet + 双轨制）、
+> 关联：`../rendering/CullingBlueprint.md`（L1/L2/L3 分层蓝图）、`S1_SpatialCulling.md`（空间哈希 + CulledSet + 双轨制）、
 > `../rendering/RendererDataDriven.md`（Builder 桶模式 + FrameSync 统一上传）、`../rendering/LOD.md`（LOD 系统）、
 > `../core/EventSystemAndDataLayer.md`（SharedDataStore 中间层先例——本系统三层抽象的设计参照）
 >
@@ -15,13 +15,31 @@
 
 ---
 
+## 阶段索引（2026-08-27 整理）
+
+| 节 | 主题 | 阶段 | 状态 |
+|:--|:--|:--:|:--|
+| 一 | 核心认知：剔除系统 = "管道/生产者" | S0 总览 | ✅ 现行 |
+| 二 | 剔除全流程（5 步 + 补充环节） | S1~S5 | ⚠️ ①② 现行 / ③④⑤ 桶时代（无桶流程取代，见表下注） |
+| 三 | 边界划分定案 | S1~S5 边界 | ✅ |
+| 四 | LOD 归属定案 | S3（LOD 归属构建器） | ✅ |
+| 五 | 动态实体路径 | S1 动态路径 | ✅（预留） |
+| 六 | 三层中间层抽象 | S1~S5 抽象 | 📋 规划（代码拆分待排期） |
+| 七 | 大型引擎对比验证 | 参考验证 | ✅ 参考 |
+| 八 | 已知缺陷与后续 | S1~S5 | ⚠️（第 2 条桶时代） |
+| 九 | 参考 | — | — |
+
+> 正文未做节移动（桶时代内容为节内标注）；无桶流程现行链路见本目录 `README.md` 阶段图。
+
+---
+
 ## 一、核心认知：剔除系统是"管道/生产者"
 
 **剔除系统 = 资源的生产者（管道）**：消费 ECS 实体 → 空间划分 → 视锥粗筛 → 统一上传 → GPU 剔除 →
 **产出剔除结果**（AppendBuffer 存活实例 / IndirectArgs 桶实例数）。它不负责"画"，只负责"决定画什么"。
 
 **渲染管线 = 消费者**：ExecuteIndirect 绘制、材质槽、LOD 选择均属渲染管线。
-**块展开（块→成员）归剔除层**（2026-08-10 定案，见 `GPU-Drive.md §4.3`）——区块生成/存储/
+**块展开（块→成员）归剔除层**（2026-08-10 定案，见 `CullingBlueprint.md §4.3`）——区块生成/存储/
 展开都是空间哈希（剔除层）的任务。
 两者通过**中间层接口**交换数据，渲染系统不感知剔除内部实现。
 
@@ -61,6 +79,14 @@
 | ④ | 统一上传阶段（实例数据 + 桶偏移表） | FrameSync `SetFlatInstances` + 立即回调 `Upload` | FrameSync | ✅ |
 | ⑤ | 剔除 CS 执行（视锥球测试 → AppendBuffer/IndirectArgs） | `DispatchCulling` | Render（PrePass） | ✅ |
 
+> **2026-08-27 注**：剔除 CS 的 cbuffer 参数模型（`CullParams` 288B：gViewPlanes[6] + gPlanes[6] + gViewProj +
+> gHzbMipCount + gCullTask + gLightIndex）**已被阴影剔除改造定案取代**——gViewMask 统一 32 位掩码
+> （mainViewMask/shadowViewMask 合并）+ `ViewFrustumData` 每视口数组（视锥/ViewProj/hzbIndex/hzbMipCount/viewBit）
+> + CullParams 瘦身（仅传数组大小，单次 dispatch 逐实例全视口循环）+ HZB 改 Texture2DArray（Slice=视口索引）。
+> 掩码落点：不设独立缓冲，随 `gVisibleList[u2]` 三元组（groupId, srcSlot, viewBit，uint2→uint3，阶段三同步修改）承载。
+> 改前基线 = `Engine/Renderer/CullingLayer/CullData.h` + `Shaders/InstanceCulling.cs.hlsl`；详见
+> `S7_ShadowCulling.md`「改造定案（2026-08-27）」节（待实施）。
+
 ### 补充环节（职责归属定案）
 
 - **补充 A · 块展开**：粗筛候选是块条目（CulledSet 简洁引用 `{blockIndex, clusterBounds, sceneId}`），
@@ -68,9 +94,9 @@
   （`RenderSlotCache::m_blockExpanded`，Rebuild `view<BlockComponent>` 构建驻留、Dispatch 每帧引用——
   对齐 UE FMeshDrawCommand CachedMeshDrawCommands：AddToScene 预构建、每帧只选命令）。
   块 = ECS 组件（区块组件，持 memberEntities + clusterBounds），**不预展开**（CulledSet 只引用
-  blockIndex，避免每帧成员拷贝浪费——Builder 并行消费桶不读 CulledSet）。详见 `GPU-Drive.md §4.3`。
+  blockIndex，避免每帧成员拷贝浪费——Builder 并行消费桶不读 CulledSet）。详见 `CullingBlueprint.md §4.3`。
 - **补充 B · 剔除结果消费**：`gIndirectArgs`（每桶 InstanceCount）→ 每桶 `ExecuteIndirect`（OpaqueRenderer `DrawInstancedGBufferIndirect`）→ VS 从 `gAppendBuffer` 读存活实例。**归属渲染管线**（绘制阶段），非剔除系统。
-- **补充 C · 动态实体并行路径**：机体/子弹/特效 <50 → **CPU 视锥 + 每帧上传**（GPU-Drive.md 定案，不进 L2）。架构预留 GPU 化通道（见 §五）。
+- **补充 C · 动态实体并行路径**：机体/子弹/特效 <50 → **CPU 视锥 + 每帧上传**（CullingBlueprint.md 定案，不进 L2）。架构预留 GPU 化通道（见 §五）。
 - **补充 D · 辅助环节**：readback 可见数验证（`ReadbackVisibleCount` + Verify 日志）、剔除资源生命周期（SRV/段地址/AppendBuffer 扩容）、相机静止缓存（②复用 coarse）。
 
 ---
@@ -85,7 +111,7 @@
 
 **关键原则**：剔除系统是"管道/生产者"，只决定"画什么"；渲染管线消费结果并绘制。两者经中间层接口解耦
 （本次会话 SRV 生命周期跨帧断裂根因：数据扁平化与 dispatch 生命周期耦合——中间层化后不可能再犯）。
-**块展开归属**（2026-08-11 终版，`GPU-Drive.md §4.3`）：块 = ECS 组件（区块组件，持 memberEntities +
+**块展开归属**（2026-08-11 终版，`CullingBlueprint.md §4.3`）：块 = ECS 组件（区块组件，持 memberEntities +
 clusterBounds）；块展开缓存归**渲染管线侧**（`RenderSlotCache::m_blockExpanded`，Rebuild
 `view<BlockComponent>` 构建驻留、Dispatch 每帧引用——对齐 UE FMeshDrawCommand CachedMeshDrawCommands）；
 **不预展开**（CulledSet 块条目只引用 blockIndex，成员 ID 驻留块组件，避免每帧拷贝浪费）。
@@ -125,9 +151,9 @@ clusterBounds）；块展开缓存归**渲染管线侧**（`RenderSlotCache::m_b
 
 ## 五、动态实体路径（预留 GPU 化通道）
 
-| 现状（GPU-Drive.md 定案） | 说明 |
+| 现状（CullingBlueprint.md 定案） | 说明 |
 |:--|:--|
-| <50 动态实体 → CPU 视锥 + 每帧上传，不进 L2 | 数量少，每帧矩阵重建上传反而贵（GPU-Drive.md:252） |
+| <50 动态实体 → CPU 视锥 + 每帧上传，不进 L2 | 数量少，每帧矩阵重建上传反而贵（CullingBlueprint.md:252） |
 
 **架构预留**：剔除数据层（CullingDataStore 规划）支持"静态块 + 动态实体均可写入 InstanceData 数组"——
 未来动态实体数量增长时无缝并入 L2（统一上传阶段把动态矩阵并入 allInstances）。大型引擎（UE
@@ -207,8 +233,8 @@ CullingResourceManager / InstanceCullingRenderer）及其方法，对外统一�
 
 ## 九、参考
 
-- `../rendering/GPU-Drive.md`：L1/L2/L3 分层蓝图（块配置化 blockConfig ✅ 已落地）
-- `OctreeCullingAndRaycaster.md`：空间哈希 + CulledSet + 双轨制（§7.5）
+- `../rendering/CullingBlueprint.md`：L1/L2/L3 分层蓝图（块配置化 blockConfig ✅ 已落地）
+- `S1_SpatialCulling.md`：空间哈希 + CulledSet + 双轨制（§7.5）
 - `../rendering/RendererDataDriven.md`：Builder 桶模式 + FrameSync 统一上传
 - `../rendering/LOD.md`：LOD 系统（离散句柄模型）
 - `../core/EventSystemAndDataLayer.md`：SharedDataStore 中间层先例（三层抽象设计参照）

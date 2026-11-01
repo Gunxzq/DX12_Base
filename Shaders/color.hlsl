@@ -23,17 +23,18 @@ SamplerState gsamPointClamp : register(s0);
 // =========================================================================
 // 实例数据（统一实例化模式，单物体 instanceCount=1）
 // =========================================================================
-struct InstanceData
-{
-    row_major float4x4 World;
-    row_major float4x4 WorldInvTranspose;
-    uint MaterialIndex;
-    uint ReceiveShadow;
-    uint ProbeIndex; // 反射探针索引 (0xFFFFFFFF = 无反射)
-    float pad;
-};
 
-StructuredBuffer<InstanceData> gInstanceData : register(t12, space1);
+#include "InstanceData.hlsl"
+
+StructuredBuffer<InstanceData> gCompactInstanceList : register(t12, space1);
+
+cbuffer cbInstanceStart : register(b4)
+{
+    // 2026-11-02 已弃用：偏移改由 DrawIndexed 的 StartInstanceLocation 承担（标准模式），
+    // 命令签名不再设置本常量。保留声明只是为了与 opaque.renderer.json 里的
+    // rootParameter 4（Constants32 / b4）保持布局一致；VS 已不再读取它。
+    uint gStartInstance;
+};
 
 struct VertexIn
 {
@@ -58,17 +59,19 @@ VertexOut VS(VertexIn vin, uint instanceID : SV_InstanceID)
 {
     VertexOut vout;
 
-    InstanceData inst = gInstanceData[instanceID];
+    // 2026-11-02 回退：本机驱动下 SV_InstanceID **不包含** StartInstanceLocation，
+    // 组起始偏移必须由命令签名 CONSTANT → b4 gStartInstance 显式传入并叠加。
+    InstanceData inst = gCompactInstanceList[gStartInstance + instanceID];
     float4x4 world = inst.World;
     float4x4 worldInvTrans = inst.WorldInvTranspose;
-    vout.InstanceIndex = instanceID;
+    vout.InstanceIndex = gStartInstance + instanceID; // PS 用同一索引取 MaterialIndex/ProbeIndex（紧凑列表索引）
 
     float4 worldPos = mul(float4(vin.PosL, 1.0f), world);
     vout.WorldPos = worldPos.xyz;
     vout.PosH = mul(worldPos, gViewProj);
     vout.WorldNormal = normalize(mul(vin.NormalL, (float3x3)worldInvTrans));
     vout.WorldTangent = normalize(mul(vin.TangentL, (float3x3)world));
-    vout.TexCoord = clamp(vin.TexCoord, 0.0f, 0.999f);
+    vout.TexCoord = vin.TexCoord; // 透传平铺 UV（gSamplerAnisotropicWrap 为 WRAP 模式，clamp 会破坏平铺）
 
     // 计算 SSAO 投影纹理坐标（mul(posW, gViewProj) + NDC→UV 变换由 PS 处理）
     vout.SsaoPosH = mul(float4(vout.WorldPos, 1.0f), gViewProj);
@@ -123,7 +126,7 @@ GBufferOutput PS_GBuffer(VertexOut pin)
 {
     GBufferOutput output = (GBufferOutput)0.0f;
 
-    uint matIndex = gInstanceData[pin.InstanceIndex].MaterialIndex;
+    uint matIndex = gCompactInstanceList[pin.InstanceIndex].MaterialIndex;
     MaterialData matData = gMaterialData[matIndex];
 
     float4 texColor = 1.0f;
@@ -131,6 +134,7 @@ GBufferOutput PS_GBuffer(VertexOut pin)
     {
         texColor = gTextureMaps[matData.BaseColorTexIndex].Sample(gSamplerAnisotropicWrap, pin.TexCoord);
     }
+
     float3 albedo = matData.BaseColor.rgb * texColor.rgb;
     float metallic = matData.Metallic;
     float roughness = matData.Roughness;
@@ -159,8 +163,9 @@ GBufferOutput PS_GBuffer(VertexOut pin)
     output.Albedo = float4(albedo, 1.0f);
     output.Normal = float4(N * 0.5f + 0.5f, 1.0f);
     output.Material = float4(metallic, roughness, ao,
-                             (gInstanceData[pin.InstanceIndex].ProbeIndex != 0xFFFFFFFF)
-                                 ? (gInstanceData[pin.InstanceIndex].ProbeIndex + 1) / 255.0f
+
+                             (gCompactInstanceList[pin.InstanceIndex].ProbeIndex != 0xFFFFFFFF)
+                                 ? (gCompactInstanceList[pin.InstanceIndex].ProbeIndex + 1) / 255.0f
                                  : 0.0f);
     output.WorldPos = float4(pin.WorldPos, 1.0f);
     output.Emissive = float4(matData.Emissive.rgb, 1.0f); // 自发光（HDR），不参与光照

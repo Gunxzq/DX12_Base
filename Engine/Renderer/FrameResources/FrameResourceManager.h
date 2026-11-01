@@ -6,6 +6,7 @@
 #include "Struct/FrameResourceTypes.h"
 #include <d3d12.h>
 #include <string>
+#include <unordered_set>
 #include <vector>
 #include <wrl/client.h>
 
@@ -103,6 +104,13 @@ private:
     std::vector<RingBufferEntry> m_ringBuffers;
 
     RingBufferEntry *FindEntry(const std::string &name);
+
+    /// 键名缺失/异常告警：同一名字只报一次（避免每帧刷屏），并附带当前已注册的条目名清单，
+    /// 便于直接对照 frame_resource.json 与调用点字符串（L1 诊断，2026-11-01）。
+    void WarnMissingNameOnce(const std::string &name, const char *reason) const;
+
+    /// 已告警过的键名（诊断去重；Initialize 时清空以适配配置热重载）
+    mutable std::unordered_set<std::string> m_warnedNames;
 
     /// 单段分配尝试（失败返回 0，由 Allocate 决定是否新建段）
     D3D12_GPU_VIRTUAL_ADDRESS AllocateFrom(RingBuffer &buffer, const void *data, uint32_t size, uint64_t fence,

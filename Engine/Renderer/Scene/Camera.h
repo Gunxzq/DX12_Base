@@ -28,14 +28,14 @@ struct Camera {
     // 通用裁剪面（2026-08-12 定案：渲染 < 剔除，双裁剪面分离——行业标准）
     // 注意：以下为**上限 + 推荐默认值**，具体场景（室内/开放世界）可按需调小
     float NearPlane = 0.5f;
-    float FarPlane = 2500.0f;      // 渲染视锥远平面上限（紧，投影矩阵/深度缓冲/SSAO——实际画图边界）
-    float CullFarPlane = 4500.0f;  // 剔除视锥远平面上限（宽，CPU/L2 GPU 剔除——计算可见列表边界）
+    float FarPlane = 2500.0f;     // 渲染视锥远平面上限（紧，投影矩阵/深度缓冲/SSAO——实际画图边界）
+    float CullFarPlane = 4500.0f; // 剔除视锥远平面上限（宽，CPU/L2 GPU 剔除——计算可见列表边界）
 
     XMFLOAT3 Position = {0.0f, 0.0f, 0.0f};
     XMFLOAT3 Rotation = {0.0f, 0.0f, 0.0f}; // Pitch, Yaw, Roll (弧度)
 
     // 相机运动预测（用于剔除延迟补偿）
-    XMFLOAT3 Velocity = {0.0f, 0.0f, 0.0f};      // 当前帧速度（米/秒）
+    XMFLOAT3 Velocity = {0.0f, 0.0f, 0.0f};     // 当前帧速度（米/秒）
     XMFLOAT3 PrevPosition = {0.0f, 0.0f, 0.0f}; // 上一帧位置
 
     // 相机基向量（龙书风格，手动维护，避免欧拉角万向节死锁）

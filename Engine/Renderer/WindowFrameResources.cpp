@@ -70,15 +70,16 @@ void WindowFrameResources::AllocateResources(uint32_t width, uint32_t height) {
 
     CD3DX12_HEAP_PROPERTIES defaultHeap(D3D12_HEAP_TYPE_DEFAULT);
 
-    // ── 1. G-buffer ×4 ──
-    static constexpr const wchar_t *kGBufNames[4] = {
+    // ── 1. G-buffer ×kGBufferCount ──
+    static constexpr const wchar_t *kGBufNames[kGBufferCount] = {
         L"WindowFrameResources_GBufferAlbedo",
         L"WindowFrameResources_GBufferNormal",
         L"WindowFrameResources_GBufferMaterial",
         L"WindowFrameResources_GBufferWorldPos",
+        L"WindowFrameResources_GBufferEmissive",
     };
 
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < kGBufferCount; ++i) {
         D3D12_RESOURCE_DESC resDesc = {};
         resDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
         resDesc.Width = width;
@@ -200,6 +201,46 @@ void WindowFrameResources::AllocateResources(uint32_t width, uint32_t height) {
         }
     }
 
+    // ── 2b. 预水场景颜色快照（水面 SSR 采样源，2026-08-12）──
+    // 与 SceneColor 同尺寸同格式（CopyResource 要求）；只建 SRV（无 RTV——它是拷贝目标非渲染目标）
+    {
+        D3D12_RESOURCE_DESC resDesc = {};
+        resDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        resDesc.Width = width;
+        resDesc.Height = height;
+        resDesc.DepthOrArraySize = 1;
+        resDesc.MipLevels = 1;
+        resDesc.Format = m_desc.sceneColorFormat;
+        resDesc.SampleDesc.Count = 1;
+
+        HRESULT hr = m_device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &resDesc,
+                                                       D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                       IID_PPV_ARGS(&m_preWaterSceneColor.resource));
+        if (SUCCEEDED(hr)) {
+            m_preWaterSceneColor.resource->SetName(L"WindowFrameResources_PreWaterSceneColor");
+        } else {
+            Logger::Logger::GetInstance()->Error(
+                "[WindowFrameResources] PreWaterSceneColor CreateCommittedResource failed hr=0x{:X}", hr);
+        }
+
+        m_preWaterSceneColor.srvSlot = m_heaps->Allocate(m_heapTag, Resource::PartitionType::Texture);
+        if (m_preWaterSceneColor.srvSlot != UINT32_MAX) {
+            D3D12_CPU_DESCRIPTOR_HANDLE srvCpu = m_heaps->GetPartitionCpuHandle(
+                Resource::PartitionType::Texture, m_preWaterSceneColor.srvSlot, m_heapTag);
+            D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+            srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+            srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            srvDesc.Texture2D.MostDetailedMip = 0;
+            srvDesc.Texture2D.MipLevels = 1;
+            m_device->CreateShaderResourceView(m_preWaterSceneColor.resource.Get(), &srvDesc, srvCpu);
+            m_preWaterSceneColor.srvHandle = m_heaps->GetPartitionGpuHandle(Resource::PartitionType::Texture,
+                                                                            m_preWaterSceneColor.srvSlot, m_heapTag);
+        } else {
+            Logger::Logger::GetInstance()->Error("[WindowFrameResources] PreWaterSceneColor SRV Allocate failed");
+        }
+    }
+
     // ── 3. DepthStencil ──
     {
         D3D12_RESOURCE_DESC resDesc = {};
@@ -304,6 +345,14 @@ void WindowFrameResources::FreeResources() {
 
     m_sceneColor.resource.Reset();
 
+    // ── 预水场景颜色快照 ──
+    if (m_preWaterSceneColor.srvSlot != UINT32_MAX && m_heaps) {
+        m_heaps->Free(m_heapTag, Resource::PartitionType::Texture, m_preWaterSceneColor.srvSlot, 0);
+        m_preWaterSceneColor.srvSlot = UINT32_MAX;
+    }
+    m_preWaterSceneColor.srvHandle = {};
+    m_preWaterSceneColor.resource.Reset();
+
     // ── DepthStencil ──
     if (m_depthStencil.dsvSlot != UINT32_MAX && m_heaps) {
         m_heaps->Free(m_heapTag, Resource::PartitionType::Dsv, m_depthStencil.dsvSlot, 0);
@@ -330,19 +379,19 @@ void WindowFrameResources::FreeResources() {
 // ========================================================================
 
 ID3D12Resource *WindowFrameResources::GetGBufferResource(int i) const {
-    if (i < 0 || i >= 4)
+    if (i < 0 || i >= kGBufferCount)
         return nullptr;
     return m_gbuffer[i].resource.Get();
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE WindowFrameResources::GetGBufferRTV(int i) const {
-    if (i < 0 || i >= 4)
+    if (i < 0 || i >= kGBufferCount)
         return {};
     return m_gbuffer[i].rtvHandle;
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE WindowFrameResources::GetGBufferSRV(int i) const {
-    if (i < 0 || i >= 4)
+    if (i < 0 || i >= kGBufferCount)
         return {};
     return m_gbuffer[i].srvHandle;
 }
@@ -356,6 +405,18 @@ ID3D12Resource *WindowFrameResources::GetSceneColorResource() const { return m_s
 D3D12_CPU_DESCRIPTOR_HANDLE WindowFrameResources::GetSceneColorRTV() const { return m_sceneColor.rtvHandle; }
 
 D3D12_GPU_DESCRIPTOR_HANDLE WindowFrameResources::GetSceneColorSRV() const { return m_sceneColor.srvHandle; }
+
+// ========================================================================
+// 预水场景颜色快照访问
+// ========================================================================
+
+ID3D12Resource *WindowFrameResources::GetPreWaterSceneColorResource() const {
+    return m_preWaterSceneColor.resource.Get();
+}
+
+D3D12_GPU_DESCRIPTOR_HANDLE WindowFrameResources::GetPreWaterSceneColorSRV() const {
+    return m_preWaterSceneColor.srvHandle;
+}
 
 // ========================================================================
 // DepthStencil 访问

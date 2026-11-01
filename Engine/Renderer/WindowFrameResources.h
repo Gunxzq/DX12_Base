@@ -30,13 +30,26 @@ namespace DX12Engine::Renderer {
 // ========================================================================
 class WindowFrameResources {
 public:
+    // G-buffer 数量（单一事实来源——替代散落的魔数 5；remaining_issues.md #64 待做项，2026-08-12 实施）
+    static constexpr int kGBufferCount = 5;
+
+    // G-buffer 槽位语义（替代 GetGBufferSRV(0..4) 魔数索引；对齐 color.hlsl SV_Target0..4）
+    enum class GBufferSlot : int {
+        Albedo = 0,   // R8G8B8A8_UNORM
+        Normal = 1,   // R16G16B16A16_FLOAT（世界空间法线）
+        Material = 2, // R8G8B8A8_UNORM（R=Metallic, G=Roughness, B=AO）
+        WorldPos = 3, // R16G16B16A16_FLOAT
+        Emissive = 4, // R11G11B10_FLOAT（自发光 HDR）
+    };
+
     /// 资源格式描述
     struct Desc {
-        DXGI_FORMAT gbufferFormats[4] = {
+        DXGI_FORMAT gbufferFormats[kGBufferCount] = {
             DXGI_FORMAT_R8G8B8A8_UNORM,     // albedo
             DXGI_FORMAT_R16G16B16A16_FLOAT, // normal
             DXGI_FORMAT_R8G8B8A8_UNORM,     // material
             DXGI_FORMAT_R16G16B16A16_FLOAT, // worldPos
+            DXGI_FORMAT_R11G11B10_FLOAT,    // emissive（自发光，HDR）
         };
         DXGI_FORMAT sceneColorFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
         DXGI_FORMAT depthFormat = DXGI_FORMAT_D32_FLOAT;
@@ -70,7 +83,7 @@ public:
 
     // ── G-buffer ──
 
-    int GetGBufferCount() const { return 4; }
+    int GetGBufferCount() const { return kGBufferCount; }
     ID3D12Resource *GetGBufferResource(int i) const;
     D3D12_CPU_DESCRIPTOR_HANDLE GetGBufferRTV(int i) const;
     D3D12_GPU_DESCRIPTOR_HANDLE GetGBufferSRV(int i) const;
@@ -80,6 +93,13 @@ public:
     ID3D12Resource *GetSceneColorResource() const;
     D3D12_CPU_DESCRIPTOR_HANDLE GetSceneColorRTV() const;
     D3D12_GPU_DESCRIPTOR_HANDLE GetSceneColorSRV() const;
+
+    // ── 预水场景颜色快照（水面 SSR 反射采样源，2026-08-12） ──
+    // 水系统把 SceneColor 当 RTV 绘制输出，若 SSR 直接采样 SceneColor 会读到自己
+    // 写入的中间状态（自反馈 → 层层叠叠回响）。快照在画水前从 SceneColor 拷贝一份
+    // （此时含本帧场景、不含水），水 SSR 采样快照断开自反馈（规则 10 对称屏障）。
+    ID3D12Resource *GetPreWaterSceneColorResource() const;
+    D3D12_GPU_DESCRIPTOR_HANDLE GetPreWaterSceneColorSRV() const;
 
     // ── DepthStencil ──
 
@@ -113,8 +133,9 @@ private:
         D3D12_GPU_DESCRIPTOR_HANDLE srvHandle = {};
     };
 
-    ResourceSlot m_gbuffer[4];
+    ResourceSlot m_gbuffer[kGBufferCount];
     ResourceSlot m_sceneColor;
+    ResourceSlot m_preWaterSceneColor; // 预水场景颜色快照（SSR 采样源；SRV 用，无 RTV）
     DepthSlot m_depthStencil;
 
     ID3D12Device *m_device = nullptr;

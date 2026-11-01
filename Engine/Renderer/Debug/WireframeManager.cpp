@@ -139,7 +139,7 @@ void WireframeManager::AddFrustum(const Frustum &frustum, const DirectX::XMFLOAT
         return;
 
     // Frustum::GetCorners() 布局：0-3 近平面(BL/BR/TL/TR)，4-7 远平面(BL/BR/TL/TR)，i↔i+4 对应
-    const auto &corners = frustum.GetCorners();
+    const auto &corners = frustum.corners;
 
     // ── 近裁剪面矩形 4 条边（BL-BR 底、BR-TR 右、TR-TL 顶、TL-BL 左） ──
     AddLine(corners[0], corners[1], nearColor);

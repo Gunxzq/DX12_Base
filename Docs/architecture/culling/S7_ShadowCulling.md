@@ -3,16 +3,134 @@
 > **状态（2026-08-27）**：⏸ **尚未回归**——2026-08-18 无桶流程重构后，阴影 dispatch 循环与阴影渲染
 > 在 `EditorRenderCullingSystem.cpp` 整块注释停用；CS 阴影分支（`gCullTask==1`）代码保留，恢复时需按
 > 无桶流程（段表 + 一次 ExecuteIndirect）重新接线。文中"材质桶段"等桶相关内容属旧架构。
+> **改造定案（2026-08-27）**：阴影剔除回归采用 **gViewMask 统一 32 位掩码 + ViewFrustumData 每视口数组
+> + CullParams 瘦身** 模型——`mainViewMask`/`shadowViewMask` 合并为单一掩码（一个 CullData 结果以掩码位
+> 表达多视口可见性）；视锥数据移出 cbuffer、独立 `ViewFrustumData` 数组；CullParams 只传数组大小 + 当前
+> 遍历任务；掩码落点随 gVisibleList(uint3) 三元组承载。详见下方"改造定案（2026-08-27）"节。
 > **阶段定位**：S7 阴影剔除——每光源独立 dispatch，输入 = 大一统候选集（主视口 ∪ 光源候选集）。
 > 阶段表见本目录 `README.md`
 >
 > 创建：2026-08-13。阴影在 GPU 剔除模式下的应用方案——三阶段剔除架构
 > （主视口 / 阴影 / 光源）+ 大一统候选集 + 每光源独立绘制输出。
-> 关联：`GPU-Drive.md`（GPU Driven 剔除分层蓝图）、`TwoPassHZB.md`（HZB 遮挡剔除）、
-> `InstanceCullingSystem.md`（剔除管道）、`Docs/architecture/rendering/shadow.md`（阴影演进方向）、
+> 关联：`CullingBlueprint.md`（GPU Driven 剔除分层蓝图）、`S5_HZBOcclusion.md`（HZB 遮挡剔除）、
+> `CullingPipeline.md`（剔除管道）、`Docs/architecture/rendering/shadow.md`（阴影演进方向）、
 > `Docs/architecture/core/SnapshotSystem.md`（GTA 查询计数器模式）。
 
 ---
+
+## 现行状态速览（2026-08-27 整理）
+
+- **CS 阴影分支**（`gCullTask==1`）代码保留在剔除 CS 中；
+- **阴影 dispatch 循环 + 阴影渲染**：2026-08-18 无桶流程重构后在 `EditorRenderCullingSystem.cpp` 整块注释停用——⏸ 尚未回归；
+- **§3.5 多视锥 CPU 粗筛**（`SetFrustum`/`QueryAllFrustums` 视锥缓存 + 并集候选 + GTA stamp）：已实现、现行有效；
+- **恢复路径**：按无桶流程重新接线（段表 + 一次 `ExecuteIndirect`）+ **2026-08-27 改造定案**（gViewMask 统一掩码 + ViewFrustumData 每视口数组 + CullParams 瘦身，见下节）；旧 shadowAppend/shadowIndirectArgs 桶段数据结构废弃。
+
+## 阶段索引（2026-08-27 整理）
+
+| 节 | 主题 | 状态 |
+|:--|:--|:--|
+| 一 | 背景与目标 | ⏸ 设计（2026-08-13，尚未回归） |
+| 二 | 三阶段剔除架构（定案） | ⏸ 设计（2026-08-13，尚未回归） |
+| 三 | 大一统候选集 + GTA 合并 | ⏸ 设计（2026-08-13，尚未回归） |
+| 三.5 | 多视锥 CPU 粗筛（视锥缓存 + 遍历剔除） | ⏸ 设计（2026-08-13，尚未回归）（已实现，现行） |
+| 四 | 数据流与资源布局 | ⏸ 设计（2026-08-13，尚未回归） |
+| 五 | 与现有架构的衔接 | ⏸ 设计（2026-08-13，尚未回归） |
+| 六 | 实施步骤 | ⏸ 设计（2026-08-13，尚未回归） |
+| 七 | 待决策项（远期） | ⏸ 设计（2026-08-13，尚未回归） |
+| 八 | 阴影 = 实体派生属性 + 子网格颗粒化 | 🗄 历史归档（桶时代方向，已移至文末） |
+| 参考 | 参考 | — |
+| 改造定案 | gViewMask 统一掩码 + ViewFrustumData 每视口数组 + CullParams 瘦身 | ✅ 定案（2026-08-27，待实施） |
+
+## 改造定案（2026-08-27）：gViewMask 统一掩码 + ViewFrustumData 每视口数组
+
+> 2026-08-27 定案。本节为阴影剔除回归的数据模型，**取代 2026-08-13 CullParams 288B cbuffer 模型**
+> （gViewPlanes/gPlanes/gCullTask/gLightIndex）与旧 shadowViewMask 16/16 固定位分配。
+> 改前基线：`Engine/Renderer/CullingLayer/CullData.h` + `Shaders/InstanceCulling.cs.hlsl`（2026-08-23 阶段一 CS）。
+
+### 定案点一：统一可见性掩码（gViewMask，32 位位掩码）
+
+- `CullData.mainViewMask`（offset 20）+ `shadowViewMask`（offset 24）**合并为单一 32 位掩码字段**
+  （用户原名 gViewMask；C++/HLSL 字段名按 CullData 无 `g` 前缀惯例，建议 `viewMask`）；
+- **一个 CullData 的剔除结果以掩码位表达对多个视口的可见性信息**：bit i = 1 = 对视口 i 可见；
+- 位分配由旧"低 16 位 CSM + 高 16 位点光/聚光"固定区段改为 **`ViewFrustumData.viewBit` 动态分配**
+  （主视口 = bit 0；阴影视口每级联/每点光/每聚光一位；32 位上限 32 个视口）；
+- `castsShadow`（offset 28）保留——阴影视口测试过滤不投射实例（沿用 2026-08-13 阴影任务过滤语义）。
+
+### 定案点二：每视口视锥数据数组（ViewFrustumData）
+
+多视口的视锥数据以**独立数组**承载（与 CullParams cbuffer 分离），CS 按索引读取：
+
+```hlsl
+struct ViewFrustumData
+{
+    float4 planes[6];      // 96 字节：当前视口的 6 个视锥平面（取代旧 gViewPlanes/gPlanes 双数组）
+    row_major float4x4 viewProj; // 64 字节：当前视口的 ViewProj 矩阵（用于 HZB 投影和点光源锥体）
+    float4 lightPosRange;  // 16 字节：点光源/聚光灯位置 (xyz) + 半径/范围 (w)（阴影视口可用作球体测试剔除中心）
+    uint hzbIndex;         // 4 字节：当前视口对应的 HZB Slice 索引（gHzbArray Texture2DArray Slice，= 视口/HZB 槽索引）；0xFFFFFFFF = 无 HZB（如阴影视口）
+    uint hzbMipCount;      // 4 字节：当前视口 HZB 的 Mip 层级数（0 表示禁用 HZB 遮挡剔除）
+    uint viewBit;          // 4 字节：当前视口在 32 位掩码中对应的位（如 1u << 5）
+    uint pad;              // 4 字节：Padding
+}; // 192B（16B 对齐）
+```
+
+- 视口 0 = 主视口（hzbIndex = 主 HZB Slice、viewBit = 1u << 0）；视口 1..N = 阴影视口
+  （hzbIndex = 0xFFFFFFFF、viewBit = 1u << i）；
+- **HZB 绑定模型（2026-08-27 补充，用户定案）**：由旧单张 `Texture2D<float> gHzb : register(t1)`
+  改为 `Texture2DArray<float> gHzbArray : register(t1)`——**Slice 索引 = 视口（HZB 槽）索引**，
+  CS 直接 `gHzbArray.Load(int3(px, py, fr.hzbIndex), mip)` 采样：**单绑定槽不随视口数增长**、
+  无需逐视口 SRV/描述符表；现有 mip 选择逻辑（屏幕足迹 → 层级、4 采样比较）与防御逻辑不变，
+  仅引用由 `gHzb` 换为 `gHzbArray`；
+- **前提（D3D12 约束）**：数组 SRV 必须引用**单一 2D 数组纹理**（全部 Slice 同格式/同尺寸/同 Mip 数），
+  **不能跨独立资源**——HZB 纹理需**预分配为数组纹理**（当前 1 Slice = 主视口 HZB，其余 Slice 可先预留）；
+  阴影视口不采样（hzbIndex 哨兵 + hzbMipCount=0 双保险）。未来阴影 HZB 时按统一维度扩容
+  （尺寸 = 最大 HZB 尺寸，未用 Slice 填充），HZB 构建（HzbBuild CS / Resolve）改为对对应 Slice 子资源
+  执行，机制不变；
+- `hzbIndex`/`hzbMipCount` 取代旧 CullParams 单值 `gHzbMipCount` 驱动的单张 `gHzb` 纹理——每视口 HZB
+  索引与层级数独立（当前仅主视口有 HZB，机制为阴影 HZB 预留）。
+
+### 定案点三：CullParams 瘦身
+
+- **移除**：`gViewPlanes[6]`（96B）、`gPlanes[6]`（96B）——视锥数据不再经 cbuffer 传递；
+- **传入**：仅**数组大小**（viewCount）+ **当前遍历的任务**——实现细化（2026-08-27）：**不传 currentIndex**，
+  单次 dispatch + 着色器内逐实例全视口循环（每实例单线程处理，掩码累加无原子竞争）；
+- 每视口的视锥/矩阵/HZB 信息全部经 ViewFrustumData 数组索引获取；
+- 旧 `gViewProj`/`gHzbMipCount` 同步被 `ViewFrustumData` 每视口字段（`viewProj`/`hzbIndex`/`hzbMipCount`）取代；
+- `gScreenSize` 暂留 CullParams（主视口 HZB 投影/mip 选择用；ViewFrustumData 未含 screenSize 字段，
+  若未来阴影视口需独立 HZB 尺寸再扩展）——⚠️ 实施时确认；
+- 改后 CullParams 保留：instanceCount / viewCount / segmentCount / batchCount / screenSize（共 24B，较 288B 大幅缩减）。
+
+### 定案点四：掩码落点——随 gVisibleList（uint3）承载（2026-08-27 用户定案）
+
+- **不设独立掩码缓冲**：阶段一现有输出
+  `RWStructuredBuffer<uint3> gVisibleList : register(u2)` 携带可见 **(groupId, srcSlot, viewBit)** 三元组——
+  多视口掩码随可见列表承载（大小 = 全实例列表；阶段三输入）；
+- **连带影响**（实施需同步）：
+  - gVisibleList 元素 uint2 → uint3（8B → 12B，缓冲尺寸 ×1.5）；
+  - 阶段三 `InstanceCullCompact.cs.hlsl`（现按 uint2 对读取）需同步修改；
+  - C++ 侧 visibleList 分配尺寸与根签名 u2 描述符随之调整。
+
+### 改后阶段一 CS 流程（设计）
+
+```
+单次 dispatch、逐实例全视口循环（CullParams 传 viewCount；不传 currentIndex——实现细化 2026-08-27）：
+  对每实例（t0 gCullData，单线程处理，掩码累加无原子竞争）：
+      viewMask = 0
+      对每视口 v ∈ [0, gViewCount)：
+          fr = gViewFrustums[v]
+          visible = FrustumCullSphere(worldPos, boundingRadius, fr.planes)
+          if visible && fr.hzbIndex != 0xFFFFFFFF && fr.hzbMipCount > 0:
+              visible = !HZBOcclusionTest(inst, fr)   // 内部：gHzbArray.Load(int3(px, py, fr.hzbIndex), mip)
+          if visible && (v == 0 || inst.castsShadow):
+              viewMask |= fr.viewBit
+      if viewMask != 0:
+          → gVisibleList[u2] 写入 (groupId, srcSlot, viewMask)   // 掩码落点：见"定案点四"
+```
+
+- 每实例 viewMask 在单线程内累加全视口可见位，**无需独立掩码缓冲**（落点见定案点四）；
+- 下游消费：主视口绘制消费 bit 0；阴影绘制按 bit i 逐光过滤——**掩码位如何映射到阴影间接绘制命令
+  属阴影回归接线**（待决策项 8）；
+- 旧 `gCullTask`（0=主/1=阴影/2=光源）任务分流被视口数组索引取代；旧 cullTask=2（光源剔除）
+  不在视口数组模型内，归属待决策（待决策项 6）。
 
 ## 一、背景与目标
 
@@ -36,6 +154,9 @@
 > **2026-08-27 注**：下表"输出数据"列（`shadowAppend_光源` / `gIndirectArgs` / `shadowIndirectArgs_A/_B`）
 > 均属 **2026-08-18 之前桶流程**的数据结构，已随无桶流程（一次 `ExecuteIndirect` + 段表）废弃。
 > 阴影剔除语义本身（每光源独立 dispatch + 大一统候选集）仍是回归方向，恢复时数据结构按无桶流程重设计。
+> 2026-08-13 的 CullParams 288B cbuffer 模型（gViewPlanes[6] + gPlanes[6] + gViewProj + gHzbMipCount、
+> gCullTask/gLightIndex 任务切换）**已被 2026-08-27 改造定案取代**（见"改造定案"节）：
+> 视锥数据 → ViewFrustumData 每视口数组，任务切换 → 视口数组索引 + 掩码位。
 
 | 剔除类型 | 输入数据 | 输出数据 | 用途 |
 |:--|:--|:--|:--|
@@ -438,6 +559,21 @@ QueryAllFrustums:
 3. **阴影贴图缓存**：不动物体不每帧重渲（UE 式缓存）——`shadow.md` 中期目标；
 4. **虚拟阴影贴图 / 光线追踪**：长期参考（`shadow.md` 演进方向）；
 5. **阴影 = 实体派生属性 + 子网格颗粒化（材质感知阴影）**（2026-08-15 定案方向，见下 §八）
+6. **旧 cullTask=2（光源剔除）归属**（2026-08-27 改造定案遗留）：视口数组模型只覆盖实例×视口可见性，
+   光源剔除任务（对当前视口有贡献的光源列表）不在其内——保留独立 dispatch 还是并入主视口掩码，待定；
+7. **掩码写回方式**（2026-08-27 改造定案遗留 → **2026-08-27 已定案**）：不设独立掩码缓冲——掩码随
+   `gVisibleList[u2]` 三元组（groupId, srcSlot, viewBit）承载，见"定案点四"；
+   原三选一（InterlockedOr UAV / 每视口列表 / CPU 聚合）作废。
+8. **掩码位 → 阴影间接绘制命令映射**（2026-08-27 改造定案遗留；**数据源已定案**：viewBit 随 gVisibleList 三元组承载）：bit i 逐光可见性如何驱动阴影贴图渲染
+   （每光一条间接命令的实例过滤 / 每光独立 compact 趟 / 点光 6 面复用单光掩码位的命令展开），待接线定案。
+
+---
+
+---
+
+## 归档（历史/桶时代内容，保留供参考——2026-08-27 整理归并）
+
+> 以下节按原文编号保留（跨文档引用仍指向这些编号）；内容基于旧桶架构，属历史方向，恢复时按无桶流程重设计。
 
 ---
 
@@ -505,8 +641,8 @@ QueryAllFrustums:
 
 ## 参考
 
-- 本项目：`GPU-Drive.md`（剔除分层蓝图）、`TwoPassHZB.md`（HZB 遮挡剔除）、
-  `InstanceCullingSystem.md`（剔除管道）、`shadow.md`（阴影演进）、
+- 本项目：`CullingBlueprint.md`（剔除分层蓝图）、`S5_HZBOcclusion.md`（HZB 遮挡剔除）、
+  `CullingPipeline.md`（剔除管道）、`shadow.md`（阴影演进）、
   `SnapshotSystem.md`（GTA 查询计数器模式）
 - 大型引擎：UE `FShadowDepthPass`（独立阴影视锥剔除）、Unity HDRP `LightLoop → RenderShadowMaps`
 - 相关代码：`Engine/Renderer/CullingLayer/CullingResourceManager.h/.cpp`、

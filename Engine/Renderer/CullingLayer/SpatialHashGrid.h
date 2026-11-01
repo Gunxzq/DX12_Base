@@ -1,30 +1,15 @@
 #pragma once
 
-// ========================================================================
-// SpatialHashGrid — 空间哈希粗筛（原 OctreeSystem 改名，基于实际行为）
-//
-// 实际行为：均匀格子哈希（cellSize/halfCells/CellKey），非八叉树——
-// 名称改为 SpatialHashGrid 消除误导（InstanceCullingSystem.md §6.1 改名表）。
-// 对齐大型引擎主流：UE Spatial Hash / World Partition。
-//
-// 关键设计（2026-08-10 迁移自 OctreeSystem，原逻辑保留）：
-//   - 实体入"其 worldBounds 覆盖的所有格子"（保守，防误删）
-//   - 查询按"覆盖格子集合"遍历 + 实体级 FrustumCullSphere（radius×1.15，统一 GPU/CPU 剔除语义）
-//   - 实体入多格 → 查询用 GTA 查询计数器去重（大型引擎 dedup，O(1) 替代 unordered_set）
-//   - 双轨制：静态 Build（场景加载，O(N) 零扩容）+ 动态 AddEntity（运行时 spawn，扩容兜底）
-//   - MarkDirty → PreCulling 阶段重建（与 RenderSlotCache::MarkDirty 同帧序）
-// ========================================================================
-
 #include "Math/BoundingVolume.h"
 #include "Math/MathTypes.h"
-#include "Renderer/Core/CulledSet.h"
+#include "Renderer/CullingLayer/CulledSet.h"
 #include "Renderer/Scene/Struct/Frustum.h"
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
 
 namespace DX12Engine {
-namespace Culling {
+namespace CullingLayer {
 
 class SpatialHashGrid {
 public:
@@ -80,6 +65,24 @@ public:
     void QueryFrustumChunk(const Renderer::Frustum &frustum, Renderer::CulledSet &outSet,
                            const DirectX::XMFLOAT3 &cameraPos, uint32_t chunkIndex, uint32_t chunkCount) const;
 
+    // ========================================================================
+    // 多视锥粗筛（2026-08-14，S7_ShadowCulling.md §3.5：视锥缓存 + 遍历剔除）
+    // ========================================================================
+
+    /// 视锥缓存容量（key=0 主视锥 + 1..kMaxShadowLights 光源/级联；超限忽略）
+    static constexpr uint32_t kMaxCachedFrustums = 1 + 8;
+
+    /// 设置/覆盖缓存视锥（key=0 主视锥，1..N 光源/级联）
+    void SetFrustum(uint32_t key, const Renderer::Frustum &frustum);
+    void UpdateFrustum(uint32_t key, const Renderer::Frustum &frustum);
+
+    void ClearFrustum(uint32_t key);
+    void ClearAllFrustums();
+
+    void QueryAllFrustums(Renderer::CulledSet &outSet, const DirectX::XMFLOAT3 &refPos) const;
+    void QueryAllFrustumsChunk(Renderer::CulledSet &outSet, const DirectX::XMFLOAT3 &refPos, uint32_t chunkIndex,
+                               uint32_t chunkCount) const;
+
     /// 上次视锥查询命中的格子数（性能观察：区块维度）
     uint32_t GetLastCellsHit() const { return m_lastCellsHit; }
     /// 空间索引当前格子数（诊断：确认空间索引是否已建立——0 = 从未 AddEntity）
@@ -92,14 +95,20 @@ public:
     void QueryRay(const FRay &ray,
                   std::vector<ECS::Entity> &outEntities) const; // FRay 在 DX12Engine 命名空间（MathTypes.h）
 
+    uint32_t GetViewFrustumData(std::vector<Renderer::ViewFrustumData> &outData) const;
+
 private:
     /// AABB 覆盖的格子坐标范围（NaN/Inf 防御 + clamp ±halfCells，2026-08-10 防天文循环）
     void CellRangeForBounds(const Math::BoundingAABB &b, int &minX, int &minY, int &minZ, int &maxX, int &maxY,
                             int &maxZ) const;
     /// 格子坐标 → 线性索引（偏移 m_halfCells 保证非负）
     int64_t CellKey(int cx, int cy, int cz) const;
+
     /// 单实体入格（覆盖其 worldBounds 的所有格子）——扩容重哈希/正常入格统一入口
     void InsertEntry(const Renderer::CulledSet::Entry &e);
+
+    void QueryFrustumInternal(const Renderer::Frustum &frustum, Renderer::CulledSet &outSet,
+                              const DirectX::XMFLOAT3 &refPos, bool applyCullDistance) const;
 
     DirectX::XMFLOAT3 m_worldCenter = {0.0f, 0.0f, 0.0f};
     float m_worldSize = 0.0f;
@@ -110,19 +119,26 @@ private:
 
     // 稀疏格子桶：key = 格子线性索引 → 该格子内实体（实体可入多格，保守防误删）
     std::unordered_map<int64_t, std::vector<Renderer::CulledSet::Entry>> m_cells;
+
     mutable uint32_t m_lastCellsHit = 0; // 上次视锥查询命中格子数（性能观察）
+
     // 实体 → 剔除距离（@CullFar；粗筛层拒远用）
     std::unordered_map<ECS::Entity, float> m_cullDistances;
     // 强制可见实体（BlockComponent.forceVisible——绕过剔除系统，查询时始终进入候选集）
     std::vector<Renderer::CulledSet::Entry> m_forceVisibleEntities;
+
+    // 多视锥缓存（2026-08-14 §3.5：key=0 主视锥，1..N 光源/级联；UpdateFrustum 单锥更新）
+    std::unordered_map<uint32_t, Renderer::Frustum> m_frustums;
+
     // GTA 查询计数器模式（大型引擎 dedup）：每次查询递增 stamp，实体存最近查询标记，
     // 比对决定是否跳过（O(1) 去重，替代每帧分配 unordered_set；实体入多格只处理一次）
     // 视锥/包围盒查询各自独立 stamp + map（避免同帧不同查询互相干扰）
     mutable uint32_t m_frustumStamp = 0;
     mutable std::unordered_map<ECS::Entity, uint32_t> m_queryStamps;
+
     mutable uint32_t m_boundsStamp = 0;
     mutable std::unordered_map<ECS::Entity, uint32_t> m_boundsStamps;
 };
 
-} // namespace Culling
+} // namespace CullingLayer
 } // namespace DX12Engine

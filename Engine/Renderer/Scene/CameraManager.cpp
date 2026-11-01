@@ -42,27 +42,17 @@ void CameraManager::Initialize(uint32_t initialWidth, uint32_t initialHeight) {
 
 void CameraManager::Shutdown() { m_auxiliaryCameras.clear(); }
 
-// ========================================================================
-// 预测相机
-// ========================================================================
-
-PredictedCameraData CameraManager::GetPredictedCameraData(float dt, float predictionFactor) const {
-    PredictedCameraData result{};
-    result.Forward = m_mainCamera.Forward;
-    result.Up = m_mainCamera.Up;
-    result.FOV = m_mainCamera.FOV * 1.05f; // 略微扩大 5%、后续应基于配置
-    result.AspectRatio = m_mainCamera.AspectRatio;
-    result.NearPlane = m_mainCamera.NearPlane;
-    result.FarPlane = m_mainCamera.FarPlane;
-    result.CullFarPlane = m_mainCamera.CullFarPlane;
-    result.InverseViewProj = m_mainCamera.InverseViewProj;
-
+// 预测相机（主相机的衍生视图，纯函数不缓存）
+Camera CameraManager::GetPredictedCamera(float dt, float predictionFactor) const {
+    Camera predicted = m_mainCamera; // 浅拷贝
+    // 预测逻辑：应用速度插值
     float dtK = dt * predictionFactor;
-    result.Position.x = m_mainCamera.Position.x + m_mainCamera.Velocity.x * dtK;
-    result.Position.y = m_mainCamera.Position.y + m_mainCamera.Velocity.y * dtK;
-    result.Position.z = m_mainCamera.Position.z + m_mainCamera.Velocity.z * dtK;
+    predicted.Position.x += m_mainCamera.Velocity.x * dtK;
+    predicted.Position.y += m_mainCamera.Velocity.y * dtK;
+    predicted.Position.z += m_mainCamera.Velocity.z * dtK;
+    predicted.FOV = m_mainCamera.FOV * 1.05f;
 
-    return result;
+    return predicted;
 }
 
 // ========================================================================

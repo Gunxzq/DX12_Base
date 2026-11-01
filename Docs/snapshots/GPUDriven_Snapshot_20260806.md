@@ -3,9 +3,9 @@
 > 分层剔除蓝图定稿 + 阶段 0（块配置化四端）+ 阶段 1（块入哈希/RenderSlotCache 展开）+ L2a（实例矩阵 StructuredBuffer）+ L2b（Compute 剔除）代码落地
 > 本次（08-07）追加：L2c readback 验证链路、"着色器 if"方案（#935 ssao/envMap/shadow）、CORE 上传模式统一（#942 COPY 列表 COMMON 创建）
 > 遗留已闭环（08-07）：LightingRenderer.cpp:198 崩溃根治（BlankTextureProvider 空白纹理 + LightManager 描述符堆标签 m_heapTag 补全 38 处，详见 §3.7）
-> 关联：`Docs/architecture/rendering/GPU-Drive.md`（分层蓝图，2026-08-06 重写）、
+> 关联：`Docs/architecture/rendering/CullingBlueprint.md`（分层蓝图，2026-08-06 重写）、
 > `Docs/targets/UKW_PowerUpKit/08_MapScenePipeline.md` §8.6/§8.7（区块化聚合 + 块配置化）、
-> `Docs/architecture/culling/OctreeCullingAndRaycaster.md` §7.5/§8.1（查询单元解耦 + 演进路径）、
+> `Docs/architecture/culling/S1_SpatialCulling.md` §7.5/§8.1（查询单元解耦 + 演进路径）、
 > `Docs/architecture/rendering/BillboardSystemArchitecture.md`（树 = 交叉 quad）、
 > `.atomcode.md` 第 24/25 条
 
@@ -31,14 +31,14 @@ L1 CPU 块级粗筛（✅ 已有，2026-08-04 定稿）
 | 渲染实例数据量不减 | ✅ 仍 15489 个实例矩阵（SOA 压缩 252KB） |
 | 精细剔除下放 GPU | ✅ 原 Builder 逐实例视锥（CPU）→ GPU Compute（本蓝图核心） |
 
-### 1.3 集群职责收缩（`GPU-Drive.md` §4.2）
+### 1.3 集群职责收缩（`CullingBlueprint.md` §4.2）
 
 - **BlockComponent = 纯剔除豁免器**（对抗远近裁剪面），非对抗实体数（实体数已由块聚合解决）
 - `forceVisible` 只让**块实体进候选集**（粗筛豁免），块内实例 L2 GPU 视锥剔除**照常**——正交可叠加
 - 对齐大型引擎：UE `bAlwaysVisible`（插入 `ComputeViewVisibility` 视锥循环）、HLOD Cluster 大包围体、远平面管理——**全部插在剔除查询循环内**
 - 适用：山/远距建筑群/地形边界（"内容太大，超出裁剪面仍应可见"）
 
-### 1.4 查询单元与数据组织单元解耦（`GPU-Drive.md` §4.1）
+### 1.4 查询单元与数据组织单元解耦（`CullingBlueprint.md` §4.1）
 
 - 空间哈希格子（查询单元，250）≠ 块 cellSize（数据组织单元）——解耦
 - **块大小由场景 JSON `blockConfig` 决定，缺失时加载推导**（UE World Partition 模式）

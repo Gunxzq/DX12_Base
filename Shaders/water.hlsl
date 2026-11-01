@@ -6,12 +6,123 @@
 // 场景深度（岸线渐隐用，根签名 slot 7 绑定，D32→R32_FLOAT SRV）
 Texture2D gSceneDepth : register(t11);
 
+// HZB（水面反射层级粗判定，根签名 slot 8 绑定——HzbManager 全链 SRV；2026-08-12：
+// ray 深度 >= HZB 最远面 = 候选命中（HZB 存 max，粗 mip 大步跳过空区域），
+// 命中后 gSceneDepth t11 精确复核防"偷看"）
+Texture2D gHzb : register(t12);
+// 预水场景颜色快照（水面反射交点采样，根签名 slot 9 绑定——画水前从 SceneColor 拷贝，不含水，
+// 断开自反馈回响；2026-08-12）
+Texture2D gSceneColor : register(t13);
+// SSR 反射图（半分辨率，根签名 slot 10 绑定——SsrManager 生成：RGB 反射色 + A 命中掩码，
+// RenderPhase::SSR 在 Lighting 后生成；水采样替换内嵌步进，2026-08-12）
+Texture2D gSsrReflection : register(t14);
+
 // NDC 深度 → 线性 view-space Z（DX 透视投影：z/w，负数越远越负）
 // ps_5_1 不支持 lambda，用文件级辅助函数
 float LinearDepthFromNDC(float2 ndcXY, float ndcZ)
 {
     float4 p = mul(float4(ndcXY, ndcZ, 1.0f), gInvProj);
     return p.z / p.w;
+}
+
+// ========================================================================
+// HZB 水面反射（简化 SSR，2026-08-12）：屏幕空间层级步进找反射交点
+//
+// 反射方向 R 在屏幕空间逐步前进：每步用 HZB（gHzb mip 链）做层级粗判定——
+// ray 深度 >= HZB 最远面 = 候选命中（HZB 存 max，粗 mip 大步跳过空区域），
+// 再用 gSceneDepth 精确深度验证（防 HZB max 归约"偷看"被遮挡物体 → 层层叠叠）。
+// 四项要点：
+//   ① 层级步进：前 8 步细 mip（mip0/1）精确定位近反射，后 8 步粗 mip 大步覆盖远处
+//   ② 深度验证：|rayDepth - exactDepth| < 阈值 = ray 落在真实表面 → 最终命中
+//      （HZB 粗判定后精确复核，防"偷看"）
+//   ③ 掠射角回退：反射方向与视线接近平行（水面边缘）→ 步进退化，直接回退天空盒
+//   ④ 俯仰角稳定：反射距离按 NdotV 缩放——俯仰角大（NdotV 小）缩短步进距离，
+//      减少大步穿越屏幕导致的反射内容剧烈变化
+// 采样源 gSceneColor = 预水快照（画水前从 SceneColor 拷贝，不含水——断开自反馈回响）
+// ========================================================================
+float3 HZBScreenSpaceReflection(float3 worldPos, float3 R)
+{
+    // ③ 掠射角回退：水面法线向上 (0,1,0)，NdotV 小 = 视线几乎平行水面 → 反射退化
+    float3 V = normalize(gCameraPos - worldPos);
+    float NdotV = saturate(dot(float3(0.0f, 1.0f, 0.0f), V));
+    if (NdotV < 0.15f)
+        return 0.0f; // 掠射 → 回退天空盒环境反射
+
+    // 起点（水面像素世界位置）→ 屏幕 UV
+    float4 clipStart = mul(float4(worldPos, 1.0f), gViewProj);
+    if (clipStart.w <= 0.0f)
+        return 0.0f;
+    float2 uv0 = clipStart.xy / clipStart.w * 0.5f + 0.5f;
+
+    // ④ 俯仰角稳定：反射距离随 NdotV 缩放（掠射/俯仰大 → 短距，步进稳定）
+    float maxDist = 200.0f * (0.3f + 0.7f * NdotV);
+
+    // 反射终点（worldPos + R * maxDist）→ 屏幕方向
+    float4 clipEnd = mul(float4(worldPos + R * maxDist, 1.0f), gViewProj);
+    if (clipEnd.w <= 0.0f)
+        return 0.0f;
+    float2 uvEnd = clipEnd.xy / clipEnd.w * 0.5f + 0.5f;
+    float2 dirUV = uvEnd - uv0;
+
+    const uint kSteps = 16;
+    float tPrev = 0.0f; // 上一步 t（二分细化区间起点）
+    for (uint i = 1; i <= kSteps; ++i)
+    {
+        float t = (float)i / (float)kSteps;
+        float2 uv = uv0 + dirUV * t;
+        if (any(uv < 0.0f) || any(uv > 1.0f))
+            break; // 出屏幕 → 无交点（回退天空盒）
+
+        // 该步 ray 世界位置 → 深度（NDC z，0=近 1=远）
+        float4 clipRay = mul(float4(worldPos + R * maxDist * t, 1.0f), gViewProj);
+        if (clipRay.w <= 0.0f)
+            break;
+        float rayDepth = clipRay.z / clipRay.w;
+
+        // ① HZB 层级粗判定：选 mip（前 8 步细 mip0/1 精确定位，后 8 步粗 mip 大步覆盖）
+        //    ray 深度 >= HZB 最远面 → 候选命中（ray 穿过了该区域表面）；非天空（< 0.999）
+        uint mip = (i <= 8) ? 0u : 1u;
+        float hzbDepth = gHzb.SampleLevel(gSamplerPointClamp, uv, mip).r;
+        if (rayDepth >= hzbDepth && hzbDepth < 0.999f)
+        {
+            // ② 深度验证：HZB max 归约会"偷看"被遮挡物体（层层叠叠主因），
+            //    用全分辨率 gSceneDepth 精确复核——|rayDepth - exactDepth| 小 = 真实表面
+            float exactDepth = gSceneDepth.SampleLevel(gSamplerPointClamp, uv, 0).r;
+            if (abs(rayDepth - exactDepth) < 0.05f && exactDepth < 0.999f)
+            {
+                // ③ 二分细化（方案 C，2026-08-12）：在 [tPrev, t] 之间二分 3 次，
+                //    按 rayM >= exactM 收缩区间定位精确交点（消除均匀步进的层次感）
+                float t0 = tPrev, t1 = t;
+                for (uint b = 0; b < 3; ++b)
+                {
+                    float tm = 0.5f * (t0 + t1);
+                    float2 uvM = uv0 + dirUV * tm;
+                    if (any(uvM < 0.0f) || any(uvM > 1.0f))
+                        break;
+                    float4 clipM = mul(float4(worldPos + R * maxDist * tm, 1.0f), gViewProj);
+                    if (clipM.w <= 0.0f)
+                        break;
+                    float rayM = clipM.z / clipM.w;
+                    float exactM = gSceneDepth.SampleLevel(gSamplerPointClamp, uvM, 0).r;
+                    // 保持 t0 未穿透（ray < exact）、t1 已穿透（ray >= exact）
+                    if (rayM >= exactM)
+                        t1 = tm;
+                    else
+                        t0 = tm;
+                }
+                float tHit = 0.5f * (t0 + t1);
+                float2 uvHit = uv0 + dirUV * tHit;
+                float4 clipHit = mul(float4(worldPos + R * maxDist * tHit, 1.0f), gViewProj);
+                float rayHit = clipHit.z / clipHit.w;
+                float exactHit = gSceneDepth.SampleLevel(gSamplerPointClamp, uvHit, 0).r;
+                if (abs(rayHit - exactHit) < 0.05f && exactHit < 0.999f)
+                    return gSceneColor.SampleLevel(gSamplerLinearClamp, uvHit, 0).rgb;
+                return 0.0f; // 细化后不满足 → 回退天空盒（防层次感）
+            }
+        }
+        tPrev = t; // 更新上一步（仅未命中时前进）
+    }
+    return 0.0f; // 未命中 → 回退天空盒环境反射
 }
 
 cbuffer cbWater : register(b3)
@@ -143,8 +254,40 @@ float4 PS(VertexOut pin) : SV_Target
     uint totalLights = gNumDirLights + gNumPointLights + gNumSpotLights;
     for (uint i = 0; i < totalLights; ++i)
         directLight += ComputePBR(gLights[i], mat, pin.WorldPos, N, V);
-    float3 R = reflect(-V, N);
+    // 方案 A（2026-08-12）：反射方向用固定水面法线 (0,1,0) 做镜像反射——不用扰动法线 N
+    // （VS 波形扰动 normalL.y += y*0.5 使 N 偏离竖直 → R 非镜像 → 反射内容扭曲成"纹理复制"）。
+    // 波浪扭曲通过采样 UV 偏移叠加（gUVTiling 时序偏移，L195），不污染反射方向
+    float3 R = reflect(-V, float3(0.0f, 1.0f, 0.0f));
     float3 reflection = ComputeEnvironmentReflection(R, albedo, metallic, roughness, N, V);
+    // SSR 反射图采样（2026-08-12 替换内嵌 HZB 步进）：RenderPhase::SSR 已在 Lighting 后生成
+    // 半分辨率反射图（gSsrReflection：RGB=反射色 + A=命中掩码）。命中 → 反射色覆盖天空盒；
+    // 未命中（A=0）→ 保留天空盒环境反射（降级路径）。粗糙度模糊：粗糙度大 → 采样粗 mip
+    // （反射图 mip 链后续加；当前 mip0 + 粗糙度 lerp 简化）
+    // P3：反射图半分辨率 2×2 平均平滑（2026-08-12：全分辨率水采样半分辨率反射图，
+    //   单点采样放大后块状边缘——2×2 邻域平均消除马赛克）
+    {
+        // GetDimensions 无 3 参版本（ps_5_0：2 参 (out w, out h) 或 4 参 (mip, out w, out h, out levels)）——
+        // 反射图 MipLevels=1，用 2 参（mip0）即可
+        float ssrW = 0.0f, ssrH = 0.0f;
+        gSsrReflection.GetDimensions(ssrW, ssrH);
+        // 反射图采样必须用【屏幕空间 UV】——不能用 pin.TexCoord（世界平铺 UV，L194 worldPos.xz*gUVTiling，
+        // WRAP 无限平铺）：用它采样屏幕空间反射图完全错位 → 掩码 0 → 水面无效果（2026-08-12 根因修复）。
+        // 屏幕 UV 从 SV_Position 计算（对齐岸线渐隐 L214 模式）：PosH 全分辨率像素 / 全分辨率尺寸（= 反射图×2）
+        float2 screenUV = pin.PosH.xy / float2(ssrW * 2.0f, ssrH * 2.0f);
+        float2 ssrTexel = float2(1.0f / ssrW, 1.0f / ssrH);
+        float4 ssrSample = (gSsrReflection.SampleLevel(gSamplerLinearClamp, screenUV, 0) +
+                            gSsrReflection.SampleLevel(gSamplerLinearClamp, screenUV + float2(ssrTexel.x, 0.0f), 0) +
+                            gSsrReflection.SampleLevel(gSamplerLinearClamp, screenUV + float2(0.0f, ssrTexel.y), 0) +
+                            gSsrReflection.SampleLevel(gSamplerLinearClamp, screenUV + ssrTexel, 0)) *
+                           0.25f;
+        // 大型引擎参数（2026-08-12 修正）：水面物理接近镜面——SSR 权重**不依赖材质 roughness**。
+        // 原实现用 `ssrMask = (roughness < 0.4f)` 阈值拒绝，但水面材质未显式配置时 roughness≥0.4
+        // → ssrMask=0 → ssrWeight=0 → 水完全无倒影（用户反馈根因）。改为：命中掩码 × 镜面常数
+        // （kWaterRoughness=0.05 → 权重≈0.94），命中即强反射；材质 roughness 仅影响环境反射菲涅尔
+        const float kWaterRoughness = 0.05f; // 水面镜面粗糙度（低粗糙度 → 强反射）
+        float ssrWeight = ssrSample.a * saturate(1.0f - kWaterRoughness * 1.2f); // ≈ 0.94 × 命中掩码
+        reflection = lerp(reflection, ssrSample.rgb, ssrWeight);
+    }
 
     // 使用 WaterConstants 中的参数
     float waterReflectionStrength = 0.6f;

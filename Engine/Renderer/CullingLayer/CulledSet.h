@@ -7,17 +7,6 @@
 
 namespace DX12Engine::Renderer {
 
-// ============================================================================
-// CulledSet — 剔除系统输出的可见集
-//
-// 定位：PreCulling（八叉树粗筛）→ PostCulling（视锥精筛）→ CulledSet
-// 消费者：Builder 层（Opaque/Skinned/Terrain/Water 等）和 VisibleRaycaster
-//
-// 职责：
-//   1. 携带经过视锥剔除的实体列表
-//   2. 携带场景 ID（Editor 端用于按 Tab 过滤，Game 端统一为 0）
-//   3. 只读，多 Builder 可并行消费
-// ============================================================================
 struct CulledSet {
     /// 可见实体条目：包含实体句柄和其世界空间包围盒
     struct Entry {

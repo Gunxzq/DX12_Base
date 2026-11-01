@@ -642,13 +642,13 @@ inline void to_json(nlohmann::json &j, const SceneEnvironment &e) {
 }
 
 // ========================================================================
-// BlockConfigDesc — 块划分配置（2026-08-06，UE World Partition 模式，`GPU-Drive.md` §4.1）
+// BlockConfigDesc — 块划分配置（2026-08-06，UE World Partition 模式，`CullingBlueprint.md` §4.1）
 //
 // 语义：场景级块划分参数（blockConfig，scene.json 顶层可选节）。
 //       全字段 0 = 未配置（推导模式）——加载时按地图范围自动推导
 //       cellSize = clamp(mapExtent / blocksPerAxis)，blocksPerAxis 默认 4，
 //       上下限兜底小图/大图。缺省不写文件，保存时由 ExportToDescription 固化。
-// 关联：08_MapScenePipeline.md §8.7、GPU-Drive.md §4.1/§五 阶段 0
+// 关联：08_MapScenePipeline.md §8.7、CullingBlueprint.md §4.1/§五 阶段 0
 // ========================================================================
 struct BlockConfigDesc {
     float cellSize = 0.0f;    // 块边长（0 = 未配置 → 加载推导）
@@ -692,7 +692,7 @@ inline void to_json(nlohmann::json &j, const BlockConfigDesc &b) {
 // 背景：Editor.cpp 曾硬编码 Initialize({0,0,0}, 3000)，worldSize 小于 City 场景范围
 //       → 逐实体 AddEntity 触发动态扩容 O(N²) 卡死（2026-08-09 阻塞；worldSize 与地图
 //       脱钩是根因之一）。对齐大型引擎：UE World Partition 网格尺寸可配置 / Unity 场景边界。
-// 关联：OctreeCullingAndRaycaster.md §7.5、GPU-Drive.md §4.1
+// 关联：S1_SpatialCulling.md §7.5、CullingBlueprint.md §4.1
 // ========================================================================
 struct WorldConfigDesc {
     float worldSize = 0.0f;               // 空间索引世界范围（0 = 未配置 → 加载推导）

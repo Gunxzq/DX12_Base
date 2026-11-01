@@ -154,7 +154,7 @@ SceneDescription SceneLoader::LoadFromJSON(const nlohmann::json &root) {
         desc.blockConfig = root["blockConfig"].get<Resource::BlockConfigDesc>();
 
     // worldConfig（Octree 空间索引世界范围，可选；缺失 = 推导模式——加载时按实体 worldBounds
-    // 推导 worldSize = max(span)*1.2 + 中心，见 OctreeCullingAndRaycaster.md §7.5）
+    // 推导 worldSize = max(span)*1.2 + 中心，见 S1_SpatialCulling.md §7.5）
     if (root.contains("worldConfig") && root["worldConfig"].is_object())
         desc.worldConfig = root["worldConfig"].get<Resource::WorldConfigDesc>();
 
@@ -176,22 +176,6 @@ SceneDescription SceneLoader::LoadFromJSON(const nlohmann::json &root) {
     if (root.contains("entities") && root["entities"].is_array()) {
         for (const auto &entityJson : root["entities"])
             desc.entities.push_back(ParseEntity(entityJson));
-    }
-
-    // waterBlocks（水块数组——邻接 Sea 合并的程序化水面四边形，旧格式）
-    if (root.contains("waterBlocks") && root["waterBlocks"].is_array()) {
-        for (const auto &wb : root["waterBlocks"]) {
-            Resource::WaterBlockDesc wd;
-            if (wb.contains("min") && wb["min"].is_array())
-                wd.min = wb["min"].get<std::vector<float>>();
-            if (wb.contains("max") && wb["max"].is_array())
-                wd.max = wb["max"].get<std::vector<float>>();
-            if (wb.contains("world") && wb["world"].is_array())
-                wd.world = wb["world"].get<std::vector<float>>();
-            if (wb.contains("tiling") && wb["tiling"].is_array())
-                wd.tiling = wb["tiling"].get<std::vector<float>>();
-            desc.waterBlocks.push_back(std::move(wd));
-        }
     }
 
     // hash（场景内容 FNV-1a 校验，可选）
@@ -250,20 +234,6 @@ nlohmann::ordered_json SceneLoader::SaveToJSON(const SceneDescription &desc) {
     {
         nlohmann::json ents = desc.entities;
         j["entities"] = std::move(ents);
-    }
-
-    // waterBlocks（水块数组——旧格式，与二进制 .scene 同构）
-    if (!desc.waterBlocks.empty()) {
-        nlohmann::json wbs = nlohmann::json::array();
-        for (const auto &wd : desc.waterBlocks) {
-            nlohmann::json wb = nlohmann::json::object();
-            wb["min"] = wd.min;
-            wb["max"] = wd.max;
-            wb["world"] = wd.world;
-            wb["tiling"] = wd.tiling;
-            wbs.push_back(std::move(wb));
-        }
-        j["waterBlocks"] = std::move(wbs);
     }
 
     if (!desc.hash.empty())

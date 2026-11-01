@@ -1,18 +1,16 @@
 #pragma once
 
-#include "CulledSet.h"
 #include "ECS/Core/Entity.h"
 #include "ECS/Core/Registry.h"
 #include "Math/MathTypes.h"
-#include "Renderer/Scene/CameraManager.h"
+#include "Renderer/CullingLayer/CulledSet.h"
+#include "Renderer/Scene/Camera.h"
 #include "Renderer/Scene/Struct/Frustum.h"
 #include <vector>
 
 namespace DX12Engine {
 
 namespace Renderer {
-
-struct PredictedCameraData;
 
 // ============================================================================
 // 射线命中结果
@@ -59,7 +57,7 @@ public:
     void Initialize(ECS::Registry *registry);
 
     // 设置相机数据（用于 ScreenToRay）
-    void UpdateCameraData(const PredictedCameraData &cameraData) { m_cameraData = cameraData; }
+    void UpdateCameraData(const Camera &cameraData) { m_cameraData = cameraData; }
 
     // 从屏幕坐标生成世界空间射线
     FRay ScreenToRay(float screenX, float screenY, uint32_t screenWidth, uint32_t screenHeight) const;
@@ -86,11 +84,11 @@ private:
     void CollectHits(const FRay &ray, std::vector<RaycastHit> &outHits) const;
 
     /// 在给定实体列表上做精确射线相交测试
-    void CollectHitsOnEntities(const FRay &ray, const std::vector<ECS::Entity> &entities,
-                                ECS::Registry *registry, std::vector<RaycastHit> &outHits) const;
+    void CollectHitsOnEntities(const FRay &ray, const std::vector<ECS::Entity> &entities, ECS::Registry *registry,
+                               std::vector<RaycastHit> &outHits) const;
 
     ECS::Registry *m_registry = nullptr;
-    PredictedCameraData m_cameraData{};
+    Camera m_cameraData{};
 };
 
 } // namespace Renderer

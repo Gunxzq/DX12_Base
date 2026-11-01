@@ -1,0 +1,54 @@
+# 剔除系统文档总览（Culling — 按阶段）
+
+> 2026-08-27 整理。本目录文件按**现行无桶流程剔除链路阶段**定位。
+> 阶段模型基于 `Editor/EditorLib/Core/Systems` 实证（2026-08-27 调查）+ 用户确认的链路描述。
+> 命名定案（2026-08-27 已执行）：**总览类文档不编号**（`CullingBlueprint.md` S0 总蓝图、`CullingPipeline.md`
+> S1~S5 管线总览），**具体阶段文档带阶段前缀**（`S1_SpatialCulling.md` / `S5_HZBOcclusion.md` / `S7_ShadowCulling.md`）。
+
+---
+
+## 现行剔除链路（无桶流程，2026-08-18 定案）
+
+> S2/S3/S4/S6 属**渲染管线阶段**（见 `../rendering/` 簇），此处列出仅为链路完整；
+> culling/ 目录文件覆盖 S0/S1/S5/S7（+ S1~S5 总架构）。
+
+```
+S0 总蓝图            L1/L2/L3 三层模型（历史蓝图，L2 数据流已被无桶流程取代）
+   ↓
+S1 L1 CPU 空间粗筛   SpatialHashGrid 块划分（双轨制 Build/AddEntity）→ 串行 QueryAllFrustums
+                    → 粗筛候选集（块条目 {blockIndex, clusterBounds, sceneId}）
+   ↓
+S2 材质分桶          ShaderRoute → RenderSlotCache 材质槽（按渲染器划分）
+   ↓
+S3 CPU 构建器（并行） EditorBuild*（Worker）消费桶 → CullData[]（逐实例 1:1 不合批，
+                    groupId = 段内命令索引）+ IndirectCommand[]（每 BatchKey 一条完整命令）
+   ↓
+S4 拼接上传          FrameSyncAccumFlatten → SetCullData + SetSegmentTables
+                    （culldata 段表 + 批次段表两张 SRV）
+   ↓
+S5 GPU 剔除 CS       DispatchCulling：逐实例视锥 + HZB 遮挡（消费上一帧 HZB）
+                    → CullResult + InstanceCount 原子累加
+   ↓
+S6 间接绘制          一次 ExecuteIndirect（MaxCommandCount=总命令数，InstanceCount=0 批次自动无绘制）
+   ↓
+S7 阴影剔除          每光源独立 dispatch（cullTask=1），输入 = 大一统候选集
+                    —— ⏸ 2026-08-18 起 dispatch 循环 + 阴影渲染整块注释停用，尚未回归
+                    —— 2026-08-27 改造定案：gViewMask 统一 32 位掩码 + ViewFrustumData 每视口数组 + CullParams 瘦身
+                       + HZB 改 Texture2DArray（Slice=视口索引）+ 掩码随 gVisibleList(uint3) 三元组承载
+                       （详见 S7_ShadowCulling.md「改造定案」节，待实施）
+```
+
+---
+
+## 文件 → 阶段映射
+
+| 文件 | 阶段 | 状态（2026-08-27） |
+|:--|:--|:--|
+| `CullingBlueprint.md` | S0 总蓝图（L1/L2/L3 三层模型） | 📋 历史设计蓝图（L2 数据流已被无桶流程取代，保留为历史） |
+| `S1_SpatialCulling.md` | S1 CPU 空间粗筛（空间哈希 + Raycaster） | ⚠️ 历史设计方案（核心思路已落地为 `SpatialHashGrid`） |
+| `CullingPipeline.md` | S1~S5 管线总架构（管道/生产者边界） | ⚠️ 部分过时（桶接口废弃，框架仍有效） |
+| `S5_HZBOcclusion.md` | S5 GPU 剔除（L3 HZB 遮挡层） | ✅ 活跃（2026-08-27 验证：剔除能力完全正常化，City 60 / City4 50 FPS） |
+| `S7_ShadowCulling.md` | S7 阴影剔除（每光源 dispatch） | ⏸ 尚未回归（2026-08-18 起注释停用）；✅ 2026-08-27 改造定案（gViewMask 统一掩码 + ViewFrustumData 数组 + CullParams 瘦身 + HZB 改 Texture2DArray 绑定 Slice=视口索引 + 掩码随 gVisibleList(uint3) 三元组承载，待实施） |
+
+> **命名说明**：S 编号与上方链路阶段一一对应；总览类（跨多阶段）不编号，具体阶段文档带前缀。
+> 各文件内部按阶段重排（现行内容前置 + 历史/桶时代内容归并末尾归档节）进行中。

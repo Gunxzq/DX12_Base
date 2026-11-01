@@ -1,5 +1,6 @@
 #include "FrameResourceManager.h"
 #include "FrameResourceConfig.h"
+#include "Logger/Logger.h"
 #include "Resource/Core/DescriptorHeapCollection.h"
 
 #include "Common/Common.h"
@@ -8,6 +9,26 @@ using namespace DX12Engine::Renderer;
 using namespace DX12Engine::Resource;
 
 namespace DX12Engine::Renderer {
+
+namespace {
+
+/// 堆类型的可读名（日志用）
+const char *HeapTypeName(D3D12_HEAP_TYPE type) {
+    switch (type) {
+    case D3D12_HEAP_TYPE_UPLOAD:
+        return "UPLOAD";
+    case D3D12_HEAP_TYPE_DEFAULT:
+        return "DEFAULT";
+    case D3D12_HEAP_TYPE_READBACK:
+        return "READBACK";
+    case D3D12_HEAP_TYPE_CUSTOM:
+        return "CUSTOM";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+} // namespace
 
 FrameResourceManager::~FrameResourceManager() { Shutdown(); }
 
@@ -41,6 +62,24 @@ FrameResourceManager::RingBufferEntry *FrameResourceManager::FindEntry(const std
             return &entry;
     }
     return nullptr;
+}
+
+void FrameResourceManager::WarnMissingNameOnce(const std::string &name, const char *reason) const {
+    // 同一名字只报一次：GetBufferResource 每帧都会查，缺键时会逐帧刷屏
+    if (!m_warnedNames.insert(name).second)
+        return;
+
+    // 附带当前已注册的条目名，便于直接和调用点字符串对照（键名是字符串契约，无编译期约束）
+    std::string registered;
+    registered.reserve(m_ringBuffers.size() * 16);
+    for (const auto &entry : m_ringBuffers) {
+        if (!registered.empty())
+            registered += ", ";
+        registered += entry.name;
+    }
+
+    Logger::Logger::GetInstance()->Warn("[FrameResourceManager] '{}' —— {}；已注册条目（{} 个）: [{}]", name, reason,
+                                        m_ringBuffers.size(), registered);
 }
 
 D3D12_GPU_VIRTUAL_ADDRESS FrameResourceManager::AllocateFrom(RingBuffer &buffer, const void *data, uint32_t size,
@@ -130,6 +169,25 @@ void FrameResourceManager::Initialize(ID3D12Device *device, DescriptorHeapCollec
         seg.buffer.Initialize(device, rbCfg.initialSize, wname, entry.heapType, entry.flags, entry.initialState);
         entry.segments.push_back(std::move(seg));
         entry.currentSegment = 0;
+
+        // L1 诊断（2026-11-01）：帧资源是【配置驱动】的——配置决定有哪些条目，代码用字符串去索引。
+        // 两侧没有编译期约束、查找失败又静默返回 0/nullptr，所以把实际加载结果逐条打印出来，
+        // 名字失配时可直接与调用点字符串对照（本文件 Allocate / GetBufferResource 的 Warn 会打出反查清单）。
+        Logger::Logger::GetInstance()->Info(
+            "[FrameResourceManager] ring='{}' heap={} flags=0x{:X} state={} size={}B align={} expand={} max={}B",
+            entry.name, HeapTypeName(entry.heapType), static_cast<unsigned>(entry.flags),
+            static_cast<unsigned>(entry.initialState), rbCfg.initialSize, rbCfg.alignment, rbCfg.allowExpand,
+            rbCfg.maxSize);
+    }
+
+    // 配置可能热重载 → 缺失告警去重集合同步重置
+    m_warnedNames.clear();
+    Logger::Logger::GetInstance()->Info(
+        "[FrameResourceManager] 已加载 {} 个 ring buffer 条目（键名契约 = Config/frame_resource.json）",
+        m_ringBuffers.size());
+    if (m_ringBuffers.empty()) {
+        Logger::Logger::GetInstance()->Warn("[FrameResourceManager] 配置为空：此后所有 Allocate / "
+                                            "GetBufferResource 都会失败（返回 0 / nullptr）");
     }
 
     m_passConstants = {};
@@ -212,8 +270,11 @@ D3D12_GPU_VIRTUAL_ADDRESS FrameResourceManager::Allocate(const std::string &name
         return 0;
 
     RingBufferEntry *entry = FindEntry(name);
-    if (!entry)
+    if (!entry) {
+        // L1 诊断：此前静默 return 0，配置缺条目/名字拼错时无任何提示，只在下游解引用时崩
+        WarnMissingNameOnce(name, "Allocate 失败：配置中没有该条目（名字与 Config/frame_resource.json 不一致）");
         return 0;
+    }
 
     // 显式 alignment 优先（SRV 元素对齐修复：GPUInstanceData=96B 需 96 对齐），否则用条目配置
     const uint32_t align = alignment ? alignment : entry->alignment;
@@ -285,12 +346,18 @@ void *FrameResourceManager::GetCPUAddress(uint32_t offset) {
 ID3D12Resource *FrameResourceManager::GetBufferResource(const std::string &name) const {
     for (const auto &entry : m_ringBuffers) {
         if (entry.name == name) {
-            if (entry.segments.empty())
+            if (entry.segments.empty()) {
+                // 条目存在但还没建段：通常是本帧上游尚未 Allocate 过（首帧/空场景），也可能是初始化失败
+                WarnMissingNameOnce(
+                    name, "GetBufferResource 失败：条目存在但尚无段（本帧上游尚未 Allocate，或 RingBuffer 初始化失败）");
                 return nullptr;
+            }
             // 当前段资源（Allocate 固定分配在当前段，SRV 段偏移 = GPU地址 - 当前段基址）
             return entry.segments[entry.currentSegment].buffer.GetResource();
         }
     }
+    // L1 诊断：此前静默 return nullptr，与「段未建」的返回值无法区分
+    WarnMissingNameOnce(name, "GetBufferResource 失败：配置中没有该条目（名字与 Config/frame_resource.json 不一致）");
     return nullptr;
 }
 

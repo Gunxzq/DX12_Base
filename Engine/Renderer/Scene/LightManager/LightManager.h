@@ -67,7 +67,7 @@ public:
                     Resource::HeapTag heapTag = Resource::HeapTag::Default);
     void Shutdown();
 
-    void UpdateAndUpload(uint64_t fence, const Camera &camera);
+    void UpdateAndUpload(uint64_t currentFence, uint64_t completedFence, const Camera &camera);
 
     /// 完全清理（含阴影资源释放，适合场景切换时调用）
     void Clear();
@@ -77,6 +77,12 @@ public:
 
     void SetDirectionalLight(const Light &light, uint32_t index = 0);
     void SetAmbientLight(const DirectX::XMFLOAT4 &light);
+    /// 设置方向光阴影正交盒中心（2026-08-13：固定到场景中心——替代"每帧跟随相机"，
+    /// 消除相机移动时阴影贴图内容逐帧变化导致的频闪 + 盒内背景误判黑块）
+    void SetShadowCenter(const DirectX::XMFLOAT3 &center) {
+        m_shadowCenter = center;
+        m_shadowCenterSet = true;
+    }
 
     // ========================================================================
     // 阴影标志（写入 LightConstants.Pad[0]，供 lighting.hlsl gHasShadow 分支判断）
@@ -108,6 +114,12 @@ public:
     // ========================================================================
     D3D12_GPU_VIRTUAL_ADDRESS GetLightCBAddress() const { return m_lightCBAddress; }
     D3D12_GPU_VIRTUAL_ADDRESS GetShadowSampleAddress() const { return m_shadowSampleAddress; }
+
+    /// 方向光阴影 LightViewProj（阴影视锥来源，S7_ShadowCulling.md 2026-08-13——
+    /// 供 Editor 收集阴影视锥 → 提取 6 平面 → 上传 shadowFrustumsUp → DispatchCulling(cullTask=1)）
+    const DirectX::XMFLOAT4X4 &GetDirShadowLightViewProj() const;
+    /// 聚光灯阴影 LightViewProj（同样供阴影视锥收集）
+    const DirectX::XMFLOAT4X4 &GetSpotShadowLightViewProj(uint32_t index) const;
 
     // ========================================================================
     // 阴影贴图资源访问（供 ShadowRenderer 使用）
@@ -153,6 +165,9 @@ private:
     // 阴影常量（统一结构体，覆盖方向光与点光源采样参数）
     std::vector<ShadowParams> m_shadowParams;
     std::vector<DirLightShadowConstants> m_dirShadowCBConstants;
+    // 方向光阴影正交盒中心（2026-08-13：固定场景中心，消除跟随相机频闪）
+    DirectX::XMFLOAT3 m_shadowCenter = {0.0f, 0.0f, 0.0f};
+    bool m_shadowCenterSet = false;
     std::vector<SpotLightShadowConstants> m_spotShadowCBConstants;
     std::vector<PointLightShadowConstants> m_pointShadowConstants;
 

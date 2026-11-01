@@ -1,7 +1,10 @@
 #include "OpaqueRenderer.h"
 #include "Common/d3dUtil.h"
 #include "ECS/Core/Components.h"
+#include "Logger/Logger.h" // 诊断日志完整定义（2026-08-09；RendererInstance 无 GetLogging 接口）
+#include "Renderer/PipelineLayer/BindSlot.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
+#include "Renderer/RenderItemBuilder/OpaqueRenderItemBuilder.h" // OpaqueIndirectCommand + BuildOpaqueIndirectCommandSignatureDesc（2026-08-18 无桶流程：命令结构归属构建器）
 #include "Renderer/Utils/GeometryGenerator.h"
 #include "Renderer/Utils/ShaderUtils.h"
 #include "Resource/Geometry/TriangleMesh.h"
@@ -21,11 +24,22 @@ namespace DX12Engine::Renderer {
 // 生命周期管理
 // ========================================================================
 
-void OpaqueRenderer::SetDeviceContext(D3D12DeviceContext *context) { m_context = context; }
+void OpaqueRenderer::SetDeviceContext(D3D12DeviceContext *context) {
+    m_context = context;
+    m_rendererMgr.SetDeviceContext(context); // §2.2b：渲染器管理器绑定设备
+}
 
 void OpaqueRenderer::Initialize() {
     if (!m_context) {
         throw std::runtime_error("OpaqueRenderer: Device context not set before Initialize");
+    }
+
+    // §2.2b：渲染器管理器读取配置 → 初始化 → 驻留（opaque.renderer.json → RendererInstance）
+    m_rendererInstance = m_rendererMgr.AddRenderer("opaque");
+    if (!m_rendererInstance) {
+        ErrorReporter::Fatal("OpaqueRenderer: RendererManager failed to AddRenderer(\"opaque\") "
+                             "(Content/Renderers/opaque.renderer.json)");
+        return;
     }
 
     // 编译顶点着色器（G-buffer PSO 共用）
@@ -53,6 +67,7 @@ void OpaqueRenderer::Initialize() {
 
     CreateGBufferRootSignature();
     CreateGBufferPSO();
+    CreateIndirectCommandSignature();
 
     const auto &viewport = m_context->GetViewport();
     OnResize(static_cast<uint32_t>(viewport.Width), static_cast<uint32_t>(viewport.Height));
@@ -83,48 +98,106 @@ void OpaqueRenderer::BeginFrameGBuffer(CommandList &cmdList, D3D12_GPU_VIRTUAL_A
     if (!m_gbufferPSO || !m_gbufferRootSignature)
         return;
 
-    cmdList.Get()->SetPipelineState(m_gbufferPSO.Get());
+    // 线框诊断模式（2026-08-09）：m_wireframeMode=true 时用线框变体 PSO——
+    // 保持着色器/拓扑，仅光栅化画线框（验证"实体丢失 vs 材质错误"）
+    cmdList.Get()->SetPipelineState(m_wireframeMode && m_wireframePSO ? m_wireframePSO.Get() : m_gbufferPSO.Get());
     cmdList.Get()->SetGraphicsRootSignature(m_gbufferRootSignature.Get());
-    cmdList.Get()->SetGraphicsRootConstantBufferView(0, passConstantsAddress);
 
+    // L2 落地（§2.2 passBinds）：静态绑定列表 + 应用
+    BindList passBinds;
+    passBinds.Add(BindValue::CBV(BindSlot::PassConstants, passConstantsAddress));
     if (materialBufferSRV.ptr != 0)
-        cmdList.Get()->SetGraphicsRootDescriptorTable(1, materialBufferSRV);
+        passBinds.Add(BindValue::Table(BindSlot::MaterialBuffer, materialBufferSRV));
     if (textureHeapStart.ptr != 0)
-        cmdList.Get()->SetGraphicsRootDescriptorTable(2, textureHeapStart);
+        passBinds.Add(BindValue::Table(BindSlot::TextureHeap, textureHeapStart));
+    m_rendererInstance->ApplyBindList(cmdList, passBinds);
 }
 
 void OpaqueRenderer::DrawInstancedGBuffer(CommandList &cmdList, GeometryHandle geometryHandle,
                                           D3D12_GPU_VIRTUAL_ADDRESS instanceBufferAddress, uint32_t instanceCount,
-                                          uint32_t startIndex, int32_t startVertex, uint32_t indexCount) {
+                                          uint32_t startIndex, int32_t startVertex, uint32_t indexCount,
+                                          D3D12_GPU_VIRTUAL_ADDRESS vbAddress, uint32_t vbStride, uint32_t vbSizeBytes,
+                                          D3D12_GPU_VIRTUAL_ADDRESS ibAddress, uint32_t ibSizeBytes,
+                                          DXGI_FORMAT indexFormat, D3D12_PRIMITIVE_TOPOLOGY topology) {
+    // §4.2 渲染项自包含：Builder 已固化 VB/IB 地址时零查询直接消费（无 GetGeometry/GetResource）
+    if (vbAddress != 0 && ibAddress != 0) {
+        D3D12_VERTEX_BUFFER_VIEW vbView = {vbAddress, vbSizeBytes, vbStride};
+        D3D12_INDEX_BUFFER_VIEW ibView = {ibAddress, ibSizeBytes, indexFormat};
+        cmdList.Get()->IASetVertexBuffers(0, 1, &vbView);
+        cmdList.Get()->IASetIndexBuffer(&ibView);
+        cmdList.Get()->IASetPrimitiveTopology(topology);
+
+        // L2 落地（§2.2 itemBinds）：Draw 级差异绑定
+        BindList itemBinds;
+        itemBinds.Add(BindValue::SRV(BindSlot::InstanceBuffer, instanceBufferAddress));
+        m_rendererInstance->ApplyBindList(cmdList, itemBinds);
+
+        uint32_t actualIndexCount =
+            indexCount > 0 ? indexCount : (ibSizeBytes / (indexFormat == DXGI_FORMAT_R32_UINT ? 4u : 2u));
+        // BaseVertexLocation 恒为 0：dxmesh 索引已绝对化，startVertex 仅记录不参与绘制（见 SubMeshMaterialSlots.md
+        // §2.3）
+        (void)startVertex;
+        cmdList.Get()->DrawIndexedInstanced(actualIndexCount, instanceCount, startIndex, 0, 0);
+        return;
+    }
+
+    // 过渡兼容：vbAddress == 0（旧调用方未传渲染项字段）→ 回退旧查询路径
     if (!m_geometryManager)
         return;
 
-    const TriangleMesh *mesh = m_geometryManager->GetGeometry<TriangleMesh>(geometryHandle);
-    if (!mesh || !mesh->isGpuReady)
+    const auto *base = m_geometryManager->GetGeometryBase(geometryHandle);
+    if (!base || !base->isGpuReady)
         return;
 
     auto &gpuMgr = GpuResourceManager::GetInstance();
-    ID3D12Resource *vb = gpuMgr.GetResource(mesh->vertexBufferHandle);
-    ID3D12Resource *ib = gpuMgr.GetResource(mesh->indexBufferHandle);
+    ID3D12Resource *vb = gpuMgr.GetResource(base->vertexBufferHandle);
+    ID3D12Resource *ib = gpuMgr.GetResource(base->indexBufferHandle);
     if (!vb || !ib)
         return;
 
-    D3D12_VERTEX_BUFFER_VIEW vbView = {vb->GetGPUVirtualAddress(), (UINT)(mesh->vertexCount * mesh->vertexStride),
-                                       mesh->vertexStride};
+    D3D12_VERTEX_BUFFER_VIEW vbView = {vb->GetGPUVirtualAddress(), (UINT)(base->vertexCount * base->vertexStride),
+                                       base->vertexStride};
     D3D12_INDEX_BUFFER_VIEW ibView = {ib->GetGPUVirtualAddress(),
-                                      (UINT)(mesh->indexCount * (mesh->indexFormat == DXGI_FORMAT_R32_UINT ? 4 : 2)),
-                                      mesh->indexFormat};
+                                      (UINT)(base->indexCount * (base->indexFormat == DXGI_FORMAT_R32_UINT ? 4 : 2)),
+                                      base->indexFormat};
     cmdList.Get()->IASetVertexBuffers(0, 1, &vbView);
     cmdList.Get()->IASetIndexBuffer(&ibView);
-    cmdList.Get()->IASetPrimitiveTopology(mesh->topology);
+    cmdList.Get()->IASetPrimitiveTopology(base->topology);
 
-    // slot 3: t12,space1 InstanceData
-    cmdList.Get()->SetGraphicsRootShaderResourceView(3, instanceBufferAddress);
+    // L2 落地（§2.2 itemBinds）：Draw 级差异绑定
+    BindList itemBinds;
+    itemBinds.Add(BindValue::SRV(BindSlot::InstanceBuffer, instanceBufferAddress));
+    m_rendererInstance->ApplyBindList(cmdList, itemBinds);
 
-    uint32_t actualIndexCount = indexCount > 0 ? indexCount : mesh->indexCount;
+    uint32_t actualIndexCount = indexCount > 0 ? indexCount : base->indexCount;
     // BaseVertexLocation 恒为 0：dxmesh 索引已绝对化，startVertex 仅记录不参与绘制（见 SubMeshMaterialSlots.md §2.3）
     (void)startVertex;
     cmdList.Get()->DrawIndexedInstanced(actualIndexCount, instanceCount, startIndex, 0, 0);
+}
+
+void OpaqueRenderer::DrawInstancedGBufferIndirect(CommandList &cmdList, ID3D12Resource *indirectArgsResource,
+                                                  uint64_t indirectArgsByteOffset, uint32_t cmdCount,
+                                                  D3D12_GPU_VIRTUAL_ADDRESS instanceBufferAddress) {
+
+    if (m_indirectCmdSignature && indirectArgsResource) {
+
+        cmdList.Get()->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+        // 2026-08-20 TDR 修复（git 历史实证 83707ab 旧版绑定 slot 3）：ExecuteIndirect 消费的命令
+        // 需要 t12 space1 已绑定——此前无桶重构丢失此绑定 → VS 读未初始化 root SRV 地址 → GPU 挂起/TDR。
+        // 此处对齐直接路径（132 行）绑定实例段地址。
+        // 2026-11-01 更正：VS 现在读的是 t12 的 gCompactInstanceList[gStartInstance + instanceID]
+        //   （gStartInstance 来自命令签名 CONSTANT → b4），不再是"StartInstanceLocation + gInstanceData"。
+        if (instanceBufferAddress != 0) {
+            BindList itemBinds;
+            itemBinds.Add(BindValue::SRV(BindSlot::InstanceBuffer, instanceBufferAddress));
+            m_rendererInstance->ApplyBindList(cmdList, itemBinds);
+        }
+
+        cmdList.ExecuteIndirect(m_indirectCmdSignature.Get(), cmdCount, indirectArgsResource, indirectArgsByteOffset,
+                                nullptr, 0);
+    }
+    return;
 }
 
 void OpaqueRenderer::EndFrameGBuffer() {}
@@ -159,85 +232,80 @@ void OpaqueRenderer::LoadGBufferShader() {
 //   slot 2: t0                   纹理 SRV (描述符表)
 //   slot 3: t12,space1           StructuredBuffer<InstanceData> (SRV)
 // ========================================================================
+// G-buffer 根签名（§2.2b 渲染器管理器：RendererInstance 已构建，直接取）
+// ========================================================================
 void OpaqueRenderer::CreateGBufferRootSignature() {
-    auto device = m_context->GetDevice();
-
-    CD3DX12_ROOT_PARAMETER params[4];
-
-    CD3DX12_DESCRIPTOR_RANGE matRange;
-    matRange.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 1);
-    CD3DX12_DESCRIPTOR_RANGE texRange;
-    texRange.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 2);
-
-    params[0].InitAsConstantBufferView(1, 0, D3D12_SHADER_VISIBILITY_ALL);
-    params[1].InitAsDescriptorTable(1, &matRange, D3D12_SHADER_VISIBILITY_PIXEL);
-    params[2].InitAsDescriptorTable(1, &texRange, D3D12_SHADER_VISIBILITY_PIXEL);
-    params[3].InitAsShaderResourceView(12, 1, D3D12_SHADER_VISIBILITY_ALL);
-
-    // 静态采样器 (s0~s5, 对齐 Common_PBR.hlsl)
-    CD3DX12_STATIC_SAMPLER_DESC staticSamplers[6];
-    staticSamplers[0].Init(0, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-                           D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_WRAP);
-    staticSamplers[1].Init(1, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                           D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
-    staticSamplers[2].Init(2, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-                           D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_WRAP);
-    staticSamplers[3].Init(3, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                           D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
-    staticSamplers[4].Init(4, D3D12_FILTER_ANISOTROPIC, D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-                           D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_WRAP, 0.0f, 8);
-    staticSamplers[5].Init(5, D3D12_FILTER_ANISOTROPIC, D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                           D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, 0.0f, 8);
-
-    CD3DX12_ROOT_SIGNATURE_DESC rootSigDesc(4, params, 6, staticSamplers,
-                                            D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
-
-    Microsoft::WRL::ComPtr<ID3DBlob> serialized, error;
-    HRESULT hr = D3D12SerializeRootSignature(&rootSigDesc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &error);
-    if (error) {
-        OutputDebugStringA(reinterpret_cast<const char *>(error->GetBufferPointer()));
+    if (!m_rendererInstance || !m_rendererInstance->rootSig) {
+        ErrorReporter::Fatal("OpaqueRenderer: RendererInstance root signature missing (opaque.renderer.json)");
+        return;
     }
-    ThrowIfFailed(hr);
-    ThrowIfFailed(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
-                                              IID_PPV_ARGS(&m_gbufferRootSignature)));
+    m_gbufferRootSignature = m_rendererInstance->rootSig.Get();
+    OutputDebugStringW(L"[INFO] OpaqueRenderer: G-buffer root signature via RendererManager\n");
 }
 
 // ========================================================================
-// G-buffer PSO（4 个 MRT + 深度）
+// G-buffer PSO（§2.2b 渲染器管理器：RendererInstance 默认变体 PSO）
 // ========================================================================
 void OpaqueRenderer::CreateGBufferPSO() {
-    auto device = m_context->GetDevice();
+    if (!m_rendererInstance) {
+        ErrorReporter::Fatal("OpaqueRenderer: RendererInstance missing (opaque.renderer.json)");
+        return;
+    }
+    ID3D12PipelineState *pso = m_rendererInstance->GetDefaultPSO();
+    if (!pso) {
+        ErrorReporter::Fatal("OpaqueRenderer: RendererInstance default PSO missing (opaque.renderer.json)");
+        return;
+    }
+    m_gbufferPSO = pso;
+    OutputDebugStringW(L"[INFO] OpaqueRenderer: G-buffer PSO via RendererManager\n");
 
-    D3D12_INPUT_ELEMENT_DESC inputLayout[] = {
-        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-        {"TANGENT", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 36, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+    // 线框变体（2026-08-09 错乱诊断）：D3D12 ID3D12PipelineState 无 GetDesc（D3D11 才有），
+    // 无法从已有 PSO 克隆——由 PSOFactory 按变体描述重建线框 PSO（FillMode=WIREFRAME +
+    // CullMode=NONE，保持三角形拓扑/着色器，仅光栅化画线框）。
+    // 验证"实体丢失 vs 材质错误"：线框可见=材质问题（实体已绘制），不可见=实体未绘制。
+    if (m_rendererInstance && !m_rendererInstance->desc.variants.empty()) {
+        const auto &v = m_rendererInstance->desc.variants.front(); // 默认变体（与 GetDefaultPSO 对齐）
+        m_wireframePSO =
+            m_rendererMgr.GetPSOFactory().GetOrCreateWireframePSO("opaque", v.name, m_rendererInstance->rootSig.Get());
+        if (!m_wireframePSO)
+            OutputDebugStringW(L"[WARN] OpaqueRenderer: wireframe PSO creation failed\n");
+    }
+}
 
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc = {};
-    psoDesc.InputLayout = {inputLayout, _countof(inputLayout)};
-    psoDesc.pRootSignature = m_gbufferRootSignature.Get();
-    psoDesc.VS = {reinterpret_cast<BYTE *>(m_vsBlob->GetBufferPointer()), m_vsBlob->GetBufferSize()};
-    psoDesc.PS = {reinterpret_cast<BYTE *>(m_psGBufferBlob->GetBufferPointer()), m_psGBufferBlob->GetBufferSize()};
+// ========================================================================
+// 间接绘制命令签名（2026-08-18 无桶流程定案——命令结构归属构建器）
+//   命令缓冲 = OpaqueIndirectCommand[]（56B/条：VBV 16B + IBV 16B + DRAW_INDEXED 20B，
+//   微操作数据包——ExecuteIndirect 逐条解析，顺序严格）。
+//   3 参数 [VBV→IBV→DRAW_INDEXED]：VB/IB 入命令（构建器已固化 GPU 地址），渲染器不再 CPU 每桶绑定；
+//   InstanceCount 由剔除 CS 原子累计（从 0 递增）；MaxCommandCount = 命令总数（构建器批次命令计数）。
+//   命令签名与构建器 BuildOpaqueIndirectCommandSignatureDesc 同构（引擎佐证：FlaxEngine
+//   CommandSignatureDX12::Finalize() 同布局）。
+// ========================================================================
+void OpaqueRenderer::CreateIndirectCommandSignature() {
+    if (!m_context || !m_gbufferRootSignature)
+        return;
+    ID3D12Device *device = m_context->GetDevice();
+    if (!device)
+        return;
 
-    psoDesc.RasterizerState = CD3DX12_RASTERIZER_DESC(D3D12_DEFAULT);
-    psoDesc.BlendState = CD3DX12_BLEND_DESC(D3D12_DEFAULT);
-    psoDesc.DepthStencilState = CD3DX12_DEPTH_STENCIL_DESC(D3D12_DEFAULT);
-    psoDesc.SampleMask = UINT_MAX;
-    psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    // 复用构建器的命令签名描述（同一 OpaqueIndirectCommand 布局，避免双份定义漂移）
+    const D3D12_COMMAND_SIGNATURE_DESC sigDesc = BuildOpaqueIndirectCommandSignatureDesc();
 
-    // 5 个 MRT + 深度
-    psoDesc.NumRenderTargets = 5;
-    psoDesc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;     // Albedo
-    psoDesc.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT; // Normal
-    psoDesc.RTVFormats[2] = DXGI_FORMAT_R8G8B8A8_UNORM;     // Material
-    psoDesc.RTVFormats[3] = DXGI_FORMAT_R16G16B16A16_FLOAT; // WorldPos
-    psoDesc.RTVFormats[4] = DXGI_FORMAT_R11G11B10_FLOAT;    // Emissive
-    psoDesc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-    psoDesc.SampleDesc.Count = 1;
-
-    ThrowIfFailed(device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&m_gbufferPSO)));
-    OutputDebugStringW(L"[INFO] OpaqueRenderer: G-buffer PSO created\n");
+    // D3D12 #743：pRootSignature 仅当命令签名会修改 root 参数时才需指定——本签名含
+    // D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT（每命令设置 root constant cbInstanceStart.b4，
+    // 把 startInst 作为组起始偏移传给 VS），因此**必须**传根签名；
+    // 本机驱动下 SV_InstanceID 不含 StartInstanceLocation（Libc_Todo §7.4 三次实测），
+    // 偏移只能走这条根常量通道（Docs/todos/archived/InstanceCulling_L2c_Todo.md §7.4）。
+    HRESULT hr =
+        device->CreateCommandSignature(&sigDesc, m_gbufferRootSignature.Get(), IID_PPV_ARGS(&m_indirectCmdSignature));
+    if (FAILED(hr)) {
+        ErrorReporter::Fatal("OpaqueRenderer: CreateCommandSignature failed (indirect draw, 56B "
+                             "VBV/IBV/CONSTANT/DRAW_INDEXED, descs=%u, stride=%u) hr=0x%08X",
+                             static_cast<unsigned>(sigDesc.NumArgumentDescs), static_cast<unsigned>(sigDesc.ByteStride),
+                             static_cast<unsigned>(hr));
+        return;
+    }
+    OutputDebugStringW(L"[INFO] OpaqueRenderer: indirect command signature created (56B x4 args)\n");
 }
 
 } // namespace DX12Engine::Renderer

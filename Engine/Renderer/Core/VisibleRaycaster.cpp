@@ -1,5 +1,4 @@
 #include "VisibleRaycaster.h"
-#include "CullingSystem.h"
 #include "ECS/Core/Components.h"
 #include "ECS/Core/Entity.h"
 #include "Math/RayIntersection.h"
@@ -147,7 +146,7 @@ RaycastResult VisibleRaycaster::RaycastAll(const FRay &ray) const {
 // ========================================================================
 
 RaycastResult VisibleRaycaster::RaycastOnSet(const FRay &ray, const CulledSet &culledSet,
-                                              ECS::Registry *registry) const {
+                                             ECS::Registry *registry) const {
     RaycastResult result;
     if (!registry)
         return result;
@@ -164,8 +163,7 @@ RaycastResult VisibleRaycaster::RaycastOnSet(const FRay &ray, const CulledSet &c
 }
 
 void VisibleRaycaster::CollectHitsOnEntities(const FRay &ray, const std::vector<ECS::Entity> &entities,
-                                              ECS::Registry *registry,
-                                              std::vector<RaycastHit> &outHits) const {
+                                             ECS::Registry *registry, std::vector<RaycastHit> &outHits) const {
     for (auto entity : entities) {
         if (!registry->IsValid(entity))
             continue;

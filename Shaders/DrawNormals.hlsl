@@ -23,15 +23,7 @@ cbuffer cbPass : register(b0)
     float3 gPad;
 };
 
-struct InstanceData
-{
-    row_major float4x4 World;
-    row_major float4x4 WorldInvTranspose;
-    uint MaterialIndex;
-    uint ReceiveShadow;
-    uint ProbeIndex;
-    float pad;
-};
+#include "InstanceData.hlsl"
 
 StructuredBuffer<InstanceData> gInstanceData : register(t0, space1);
 

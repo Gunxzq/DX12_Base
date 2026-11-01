@@ -8,9 +8,38 @@
 > **改名注记（2026-08-10）**：本文中的 `OctreeSystem` 在实现中已更名为 `SpatialHashGrid`
 > （`Engine/Renderer/CullingLayer/SpatialHashGrid.h`："原 OctreeSystem 改名，基于实际行为——均匀格子哈希，
 > 非八叉树"）。本文为历史设计方案，保留设计时命名；代码引用以 `SpatialHashGrid` 为准。
-> 另见 2026-08-10 定案（`GPU-Drive.md §4.3`）：集群（BlockComponent）≠ 区块（空间哈希块），
+> 另见 2026-08-10 定案（`CullingBlueprint.md §4.3`）：集群（BlockComponent）≠ 区块（空间哈希块），
 > 场景构建器不再生产 BlockComponent，区块由剔除层空间哈希模块生成。
 > **合并声明（2026-08-03）**：`cull.md`（剔除并行化演进方向）与 `Raycaster.md`（阶段任务划分残留片段）已并入本文并**删除**，要点浓缩见 §八。关联演进：`cull.md` 的"方向一：每个构建器独立做剔除+LOD"已被 **RendererDataDriven.md §4.1b/c/d 缓存分桶**落地（集中粗筛选 + CulledSet 分发 + Builder 消费桶精筛）；"延迟一帧"与 FrameDriver 阶段分离一致（§7.4）。Raycaster 的"UI→Visible→Scene 三级分支"（原 Raycaster.md）已纳入 §7.6 抽象层设计。
+
+---
+
+## 现行落地要点（2026-08-27 整理）
+
+本文以下为 2026-07-25 原始设计（历史方案）；现行实现以 `Engine/Renderer/CullingLayer/SpatialHashGrid.h` 为准。已落地：
+
+- **空间哈希** `SpatialHashGrid`（原 `OctreeSystem` 改名——基于实际行为为均匀格子哈希，非八叉树）；
+- **双轨制**：静态 `Build(entries)`（场景加载，O(N) 零扩容）+ 动态 `AddEntity`（运行时扩容兜底）；
+- **块划分**：`BlockComponent` 块实体入格（clusterBounds 大包围盒）+ GTA 查询计数器去重 + `blockConfig` 可配置（缺失按实体范围推导）；
+- **粗筛候选集**：`QueryAllFrustums` 多视锥（主视锥 + 光源视锥）并集候选，相机/光源静止复用；
+- **Raycaster**：可见集驱动（消费 CulledSet，不直接遍历 Registry）。
+
+## 阶段索引（2026-08-27 整理）
+
+| 节 | 主题 | 状态 |
+|:--|:--|:--|
+| 一 | 当前架构的问题 | 📋 历史设计（2026-07-25） |
+| 二 | 提议架构（八叉树 + 剔除管线 + 可见集） | 📋 历史设计（2026-07-25） |
+| 三 | 影响范围评估 | 📋 历史设计（2026-07-25） |
+| 四 | 实施建议（三阶段） | 📋 历史设计（2026-07-25） |
+| 五 | 相关文件清单 | 📋 历史设计（2026-07-25） |
+| 六 | 大型引擎参考（UE5 / Unity） | 📋 历史设计（2026-07-25） |
+| 七 | 线程化方案可行性分析（双缓冲后台构建） | 📋 历史设计（2026-07-25） |
+| 七 §7.5 | 粒度优化方向（"大空间盒"，含 blockConfig/worldConfig 现行注记） | 📋 历史设计（2026-07-25）（含 2026-08-10+ 现行注记） |
+| 七 §7.6 | Raycaster 抽象层（可见集驱动） | 📋 历史设计（2026-07-25）（含 2026-08-10+ 现行注记） |
+| 八 | 废弃文档合并摘要（cull.md / Raycaster.md） | 📋 历史设计（2026-07-25） |
+
+> 各节未移动（§7.5 被代码注释/Schema 按编号引用）。
 
 ---
 
@@ -204,7 +233,7 @@ Editor/EditorLib/Core/
   └── Editor.cpp                  [修改：移除 SetEntityFilter]
 
 Docs/
-  └── architecture/OctreeCullingAndRaycaster.md  [本文]
+  └── architecture/S1_SpatialCulling.md  [本文]
 ```
 
 ---
@@ -310,7 +339,7 @@ FrameDriver 已有 `ExecutePhase(TaskPhase::PreCulling)`，且剔除结果天然
 
 这样动静分离后，后台构建只处理动态单元，静态单元复用上一次的结果，大幅降低构建频率。
 
-> **2026-08-06 补充（块配置化，UE World Partition 模式）**：查询格子粒度不硬编码——`OctreeSystem::m_cellSize=250`（查询单元）与块 cellSize（数据组织单元）**解耦**：块大小由场景 JSON `blockConfig` 决定（缺失时加载按地图范围推导），查询格子可保持 250 或随块联动。块跨格子正常（格子级视锥剪枝仍生效）。详见 `08_MapScenePipeline.md` §8.7、`GPU-Drive.md` §4.1。
+> **2026-08-06 补充（块配置化，UE World Partition 模式）**：查询格子粒度不硬编码——`OctreeSystem::m_cellSize=250`（查询单元）与块 cellSize（数据组织单元）**解耦**：块大小由场景 JSON `blockConfig` 决定（缺失时加载按地图范围推导），查询格子可保持 250 或随块联动。块跨格子正常（格子级视锥剪枝仍生效）。详见 `08_MapScenePipeline.md` §8.7、`CullingBlueprint.md` §4.1。
 
 > **2026-08-10 定案（空间索引维护双轨制——静态 Build + 动态 AddEntity）**：
 >
@@ -380,7 +409,7 @@ Editor 端：传入 EditorViewport 的可见集（已按 sceneId 过滤）
 | **方向三：Job 化 + 结果广播** | 保持独立 Culling/LODSystem 并行执行，结果合并为按实体索引的紧凑数组，Builder 屏障等待就绪 | ✅ 对应本文 §7 线程化方案（后台构建 + atomic 交换 + 延迟一帧） |
 | **方向四：构建器流水线 + 帧延迟容忍** | 本帧剔除结果用上一帧，剔除与构建完全并行 | ✅ 对应本文 §7.4（FrameDriver 阶段分离天然延迟一帧） |
 
-**演进路径（cull.md 原表）**：`CullingResult` 扁平位集 → CullingSystem 内部并行 → 空间划分（网格/八叉树）→ 静态场景 PVS → GPU 剔除（Compute+Indirect Draw）。现状：空间划分已由 OctreeSystem（本文）落地；**分层剔除蓝图已定稿（2026-08-06，`GPU-Drive.md`）**——L1 CPU 块级粗筛（本文，✅）+ L2 GPU 实例级剔除（Compute+Indirect Draw，📋 待建，块内实例矩阵 + 视锥剔除 + 间接绘制）+ L3 遮挡（远期，HZB/保守化 PVS）。PVS 降级为 L3 远期可选项（上版失败教训见 `BugFix_Editor_StaticDirtyState_And_OutlinerIssues.md` §五，重做须保守化：只剔小物体、排除地块）。
+**演进路径（cull.md 原表）**：`CullingResult` 扁平位集 → CullingSystem 内部并行 → 空间划分（网格/八叉树）→ 静态场景 PVS → GPU 剔除（Compute+Indirect Draw）。现状：空间划分已由 OctreeSystem（本文）落地；**分层剔除蓝图已定稿（2026-08-06，`CullingBlueprint.md`）**——L1 CPU 块级粗筛（本文，✅）+ L2 GPU 实例级剔除（Compute+Indirect Draw，📋 待建，块内实例矩阵 + 视锥剔除 + 间接绘制）+ L3 遮挡（远期，HZB/保守化 PVS）。PVS 降级为 L3 远期可选项（上版失败教训见 `BugFix_Editor_StaticDirtyState_And_OutlinerIssues.md` §五，重做须保守化：只剔小物体、排除地块）。
 
 ### 8.2 Raycaster.md 要点（阶段任务划分）
 

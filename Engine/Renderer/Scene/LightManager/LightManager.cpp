@@ -1,10 +1,12 @@
 #include "LightManager.h"
 #include "Common/ThrowHelper.h"
+#include "Logger/Logger.h" // 2026-08-19：Map 失败防御日志（统一 Map/Unmap 加固）
 #include "Renderer/Scene/CameraManager.h"
 #include "Resource/Core/DescriptorHeapCollection.h"
 #include "Resource/GpuResourceManager.h"
 #include "Resource/Struct/Descriptor.h"
 #include <cassert> // [CullDiag] 断言（堆损坏/越界写定位）
+#include <cmath>   // std::round（texel 对齐，2026-08-15）
 #include <cstring>
 
 using namespace DX12Engine::Renderer;
@@ -13,8 +15,8 @@ using namespace DX12Engine::Resource;
 namespace DX12Engine::Renderer {
 
 static constexpr uint32_t MAX_LIGHTS = 256;
-static constexpr uint32_t DEFAULT_LIGHT_BUFFER_SIZE = 64 * 1024;   // 64KB
-static constexpr uint32_t DEFAULT_SHADOW_BUFFER_SIZE = 256 * 1024; // 256KB
+static constexpr uint32_t DEFAULT_LIGHT_BUFFER_SIZE = 256 * 1024;  // 256KB
+static constexpr uint32_t DEFAULT_SHADOW_BUFFER_SIZE = 512 * 1024; // 512KB
 
 // ============================================================================
 // 单例实现
@@ -168,11 +170,12 @@ void LightManager::Shutdown() {
 
 /**
  * @brief 更新并上传光源常量
- * @param fence 未来的fence
+ * @param currentFence 当前 fence 值，用于分配上传内存
+ * @param completedFence 已完成的 fence 值，用于同步上传
  * @param cameraPos
  * @date 2026-06-03
  */
-void LightManager::UpdateAndUpload(uint64_t fence, const Camera &camera) {
+void LightManager::UpdateAndUpload(uint64_t currentFence, uint64_t completedFence, const Camera &camera) {
     if (!m_initialized)
         return;
 
@@ -189,31 +192,37 @@ void LightManager::UpdateAndUpload(uint64_t fence, const Camera &camera) {
 
     // 只在脏数据变化时才上传，光源数据是低频更新的
     if (m_lightDirty) {
-        m_lightCBAddress = m_lightBuffer.AllocateUpload(&m_lightConstants, sizeof(LightConstants), fence);
+        m_lightCBAddress = m_lightBuffer.AllocateUpload(&m_lightConstants, sizeof(LightConstants), currentFence);
         m_lightDirty = false;
     }
 
     if (!m_shadowParams.empty()) {
         m_shadowSampleAddress = m_shadowSampleBuffer.AllocateUpload(
-            m_shadowParams.data(), static_cast<uint32_t>(m_shadowParams.size() * sizeof(ShadowParams)), fence, 16);
+            m_shadowParams.data(), static_cast<uint32_t>(m_shadowParams.size() * sizeof(ShadowParams)), currentFence,
+            16);
 
         // 同步写入阴影采样参数 StructuredBuffer（UPLOAD 堆，直接 Map 写入）
         if (m_shadowParamsBufferHandle.IsValid()) {
             ID3D12Resource *resource = GpuResourceManager::GetInstance().GetResource(m_shadowParamsBufferHandle);
             if (resource) {
                 void *mapped = nullptr;
-                resource->Map(0, nullptr, &mapped);
-                // [CullDiag] 崩溃点防御：Map 失败/资源悬垂 → mapped 为 null → memcpy(nullptr) 即本崩溃栈
-                assert(mapped != nullptr && "[CullDiag] shadowParams Map failed (resource dangling?)");
-                memcpy(mapped, m_shadowParams.data(), m_shadowParams.size() * sizeof(ShadowParams));
-                resource->Unmap(0, nullptr);
+                HRESULT mapHr = resource->Map(0, nullptr, &mapped);
+                // 2026-08-19 防御加固：Map 失败时绝不 Unmap（#310）/memcpy（写 0x0），只记录日志
+                // （原 assert 在 Release 构建失效；资源悬垂/设备移除时 Map 可能失败）
+                if (FAILED(mapHr) || !mapped) {
+                    Logger::Logger::GetInstance()->Error("[LightManager] shadowParams Map failed: hr=0x{:08X}",
+                                                         (unsigned)mapHr);
+                } else {
+                    memcpy(mapped, m_shadowParams.data(), m_shadowParams.size() * sizeof(ShadowParams));
+                    resource->Unmap(0, nullptr);
+                }
             }
         }
     }
     // 上传方向光阴影 cbuffer（逐光源）并存储地址
     for (size_t i = 0; i < m_dirShadowCBConstants.size(); ++i) {
         D3D12_GPU_VIRTUAL_ADDRESS addr = m_dirShadowRenderBuffer.AllocateUpload(
-            &m_dirShadowCBConstants[i], sizeof(DirLightShadowConstants), fence, 256);
+            &m_dirShadowCBConstants[i], sizeof(DirLightShadowConstants), currentFence, 256);
         if (i == 0)
             m_dirShadow.cbvAddress = addr;
     }
@@ -221,7 +230,7 @@ void LightManager::UpdateAndUpload(uint64_t fence, const Camera &camera) {
     // 上传聚光灯阴影 cbuffer（逐光源）并存储地址
     for (size_t i = 0; i < m_spotShadowCBConstants.size(); ++i) {
         D3D12_GPU_VIRTUAL_ADDRESS addr = m_spotShadowRenderBuffer.AllocateUpload(
-            &m_spotShadowCBConstants[i], sizeof(SpotLightShadowConstants), fence, 256);
+            &m_spotShadowCBConstants[i], sizeof(SpotLightShadowConstants), currentFence, 256);
         if (i < m_spotShadowResources.size())
             m_spotShadowResources[i].cbvAddress = addr;
     }
@@ -229,17 +238,17 @@ void LightManager::UpdateAndUpload(uint64_t fence, const Camera &camera) {
     // 上传点光源阴影常量并存储地址
     for (size_t i = 0; i < m_pointShadowConstants.size(); ++i) {
         D3D12_GPU_VIRTUAL_ADDRESS addr = m_pointShadowBuffer.AllocateUpload(
-            &m_pointShadowConstants[i], sizeof(PointLightShadowConstants), fence, 256);
+            &m_pointShadowConstants[i], sizeof(PointLightShadowConstants), currentFence, 256);
         if (i < m_pointShadowResources.size())
             m_pointShadowResources[i].cbvAddress = addr;
     }
 
     // 回收
-    m_lightBuffer.Reclaim(fence);
-    m_shadowSampleBuffer.Reclaim(fence);
-    m_dirShadowRenderBuffer.Reclaim(fence);
-    m_spotShadowRenderBuffer.Reclaim(fence);
-    m_pointShadowBuffer.Reclaim(fence);
+    m_lightBuffer.Reclaim(completedFence);
+    m_shadowSampleBuffer.Reclaim(completedFence);
+    m_dirShadowRenderBuffer.Reclaim(completedFence);
+    m_spotShadowRenderBuffer.Reclaim(completedFence);
+    m_pointShadowBuffer.Reclaim(completedFence);
 }
 
 // ============================================================================
@@ -466,14 +475,7 @@ void LightManager::RebuildLightConstants() {
         m_lightConstants.Lights[offset++] = light;
     }
 
-    // 渲染标志写入 LightConstants.Pad（与 lighting.hlsl cbLights 布局对齐）：
-    //   Pad[0] = gHasShadow （>0.5 → 采样 gShadowParams/gShadowMaps；否则 shader 跳过，无阴影）
-    // 2026-08-10 改造：Pad[1]/Pad[2]（gHasSsao/gHasEnvMap）已移除——SSAO/EnvMap 管理器
-    // get 返回默认纹理（white2D/blackCube）直采，标志不再需要；Pad 布局与 cbLights 对齐
-    // （gHasShadow 4B + gLightsPad[4] 16B = 20B，LightConstants.Pad[5]）
     m_lightConstants.Pad[0] = m_hasShadow ? 1.0f : 0.0f;
-
-    // 注意：不在此处清除 m_lightDirty，由 UpdateAndUpload 在上传完成后统一清除
 }
 
 void LightManager::RebuildShadowConstants(const Camera &camera) {
@@ -552,27 +554,54 @@ void LightManager::RebuildShadowConstants(const Camera &camera) {
     // [CullDiag] 内容安全断言：阴影采样参数不得超过 UPLOAD buffer 容量（MAX_LIGHTS × ShadowParams）
     // RebuildShadowConstants push_back 无显式上限，堆损坏/越界写会导致 size 异常 → memcpy 越界写 UPLOAD 堆
     assert(m_shadowParams.size() <= MAX_LIGHTS && "[CullDiag] shadowParams size > MAX_LIGHTS (heap corruption?)");
-    m_lightDirty = true;
 }
 
 void LightManager::ComputeDirShadowMatrix(const Light &light, ShadowParams &outParams, const Camera &mainCamera) {
     using namespace DirectX;
 
     // 1. 限制阴影覆盖距离（根据场景调整）
-    const float SHADOW_DISTANCE = 30.0f; // 相机前方 30 单位
-    const float MAX_RANGE = 35.0f;       // 最大覆盖范围 35x35
-    const float EXPAND = 1.0f;           // 包围盒扩大值
-
-    // 创建临时相机，限制远平面
-    Camera shadowCamera = mainCamera;
-    shadowCamera.FarPlane = SHADOW_DISTANCE;
+    // 2026-08-15 用户定案：范围大幅扩大（30→300），无需担心精度——方向光阴影覆盖全场景。
+    // 此前半宽 30 仅覆盖相机近旁小区域 → 场景大部分无阴影 + 相机移动时正交盒内容逐帧
+    // 剧烈变化（怪异）。扩大后盒子远大于场景局部，相机移动内容变化平滑（参考大型引擎
+    // UE CSM：跟随相机 + 范围覆盖足够大）。
+    const float SHADOW_DISTANCE = 300.0f; // 相机前方覆盖距离（跟随相机的远平面/盒半宽）
+    const float MAX_RANGE = 600.0f;       // 最大覆盖范围 600x600（范围扩大，精度不敏感）
+    const float EXPAND = 2.0f;            // 包围盒扩大值
 
     // 2. 构建视锥体并获取角点
+    // 2026-08-13 修复（用户方向）：方向光正交盒【固定到场景中心】——替代"每帧跟随相机"
+    // （shadowCamera=mainCamera 的视锥角点 AABB）。原实现相机移动时正交盒逐帧重建 →
+    // 阴影贴图内容逐帧变化 → 严重频闪 + 盒内背景像素误判阴影（黑色矩形块跟随相机）。
+    // 固定场景中心后：相机移动阴影贴图内容稳定（仅光源方向变），频闪消除。
+    // 2026-08-13 二次修复（矩形块轮廓）：固定盒半宽 SHADOW_DISTANCE*0.5=15 恰好等于 shadow_test
+    // 地面半宽（scale 30×30 → ±15）——地面边缘正落在正交盒边界 → 边缘像素 UV/z 越界/边界伪影
+    // → 矩形轮廓投射到地面。半宽扩大为 SHADOW_DISTANCE（30）覆盖地面 + 余量，消除边界伪影。
+    // 2026-08-15（用户定案）：半宽 30→300 再扩大——覆盖全场景（相机远离中心时阴影不消失），
+    // 无需担心精度（单级联方向光，texel 密度足够）；固定中心不跟随相机（对齐大型引擎方向光）。
     Frustum cameraFrustum;
-    cameraFrustum.BuildFromCamera(shadowCamera.Position, shadowCamera.Forward, shadowCamera.Up, shadowCamera.FOV,
-                                  shadowCamera.AspectRatio, shadowCamera.NearPlane, shadowCamera.FarPlane);
+    if (m_shadowCenterSet) {
+        // 固定场景中心立方体（半宽 SHADOW_DISTANCE，覆盖场景中心区域含地面边缘余量）
+        const float halfRange = SHADOW_DISTANCE;
+        const XMFLOAT3 &c = m_shadowCenter;
+        FrustumUtils::BuildFromMatrix(cameraFrustum, XMMatrixOrthographicOffCenterLH(
+                                                          c.x - halfRange, c.x + halfRange, c.y - halfRange,
+                                                          c.y + halfRange, c.z - halfRange, c.z + halfRange));
+    } else {
+        // 2026-08-15 回退分支（用户定案）：正交投影平移到相机观察点（偏移语义，方向光无位置）——
+        // 盒中心 = 相机观察点（每帧平移跟随），盒半宽固定 SHADOW_DISTANCE（不随视锥缩放），
+        // 盒方向由光源方向决定（后续 lightView 计算，与相机朝向无关）。对齐 UE CSM（级联盒跟随
+        // 相机位置 + texel 对齐）。替代原 BuildFromCamera 视锥角点 AABB——相机转动时视锥角点
+        // AABB 逐帧重建 → 正交盒 sub-texel 变化 → 阴影边缘错位/闪烁（texel 对齐缓解未根治）。
+        // 固定盒 + 中心跟随：相机移动只平移盒（方向不变），覆盖稳定。
+        const float halfRange = SHADOW_DISTANCE;
+        const XMFLOAT3 &camPos = mainCamera.Position;
+        FrustumUtils::BuildFromMatrix(cameraFrustum,
+                                      XMMatrixOrthographicOffCenterLH(camPos.x - halfRange, camPos.x + halfRange,
+                                                                      camPos.y - halfRange, camPos.y + halfRange,
+                                                                      camPos.z - halfRange, camPos.z + halfRange));
+    }
 
-    const auto &worldCorners = cameraFrustum.GetCorners();
+    const auto &worldCorners = cameraFrustum.corners;
 
     // 3. 光源方向
     XMVECTOR lightDir = XMLoadFloat4(&light.Direction);
@@ -589,7 +618,12 @@ void LightManager::ComputeDirShadowMatrix(const Light &light, ShadowParams &outP
     float distance = MAX_RANGE * 1.5f;
     XMVECTOR lightPos = XMVectorSubtract(centerVec, XMVectorScale(lightDir, distance));
     XMVECTOR target = centerVec;
+    // up 退化防御（2026-08-13 P0）：lightDir 与 up=(0,1,0) 平行反向时（垂直向下光源，
+    // 如旧硬编码 (0,-1,0)）XMMatrixLookAtLH 叉积退化为零 → 视图矩阵 NaN → 阴影贴图异常。
+    // 平行判定：|dot(lightDir, up)| > 0.999
     XMVECTOR up = XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f);
+    if (fabsf(XMVectorGetX(XMVector3Dot(lightDir, up))) > 0.999f)
+        up = XMVectorSet(1.0f, 0.0f, 0.0f, 0.0f); // 换 +X 为 up，消除退化
 
     XMMATRIX lightView = XMMatrixLookAtLH(lightPos, target, up);
 
@@ -637,15 +671,40 @@ void LightManager::ComputeDirShadowMatrix(const Light &light, ShadowParams &outP
     if (f <= n)
         f = n + 1.0f;
 
-    // 8. 构建正交投影矩阵
+    // 8. texel 对齐（2026-08-15 用户定案，UE PreShadowTranslation 同款）：正交盒中心 snap 到
+    // 阴影贴图像素网格——相机移动时正交盒逐 texel 整数步进，消除 sub-texel 投影移动
+    // → 阴影边缘错位/闪烁（此前"相机跟随怪异"根因是正交盒逐帧 sub-texel 变化）。
+    // texel 世界尺寸 = 正交盒范围 / 阴影贴图分辨率（2048），中心 round 到 texel 网格后
+    // 以 snappedCenter 重新计算边界（范围不变，仅平移对齐）。精度不敏感（范围大）。
+    {
+        const float shadowMapSize = 2048.0f; // 与 outParams.ShadowMapSize 一致（步骤 9）
+        const float texelWorldX = (r - l) / shadowMapSize;
+        const float texelWorldY = (t - b) / shadowMapSize;
+        const float centerX = (l + r) * 0.5f;
+        const float centerY = (b + t) * 0.5f;
+        const float snappedCenterX = std::round(centerX / texelWorldX) * texelWorldX;
+        const float snappedCenterY = std::round(centerY / texelWorldY) * texelWorldY;
+        const float halfX = (r - l) * 0.5f;
+        const float halfY = (t - b) * 0.5f;
+        l = snappedCenterX - halfX;
+        r = snappedCenterX + halfX;
+        b = snappedCenterY - halfY;
+        t = snappedCenterY + halfY;
+    }
+
+    // 9. 构建正交投影矩阵
     XMMATRIX lightProj = XMMatrixOrthographicOffCenterLH(l, r, b, t, n, f);
     XMMATRIX viewProj = XMMatrixMultiply(lightView, lightProj);
     XMStoreFloat4x4(&outParams.LightViewProj, viewProj);
 
-    // 9. 参数设置
+    // 10. 参数设置
     outParams.ShadowMapSize = 2048.0f;
-    outParams.Bias = 0.0001f;
-    outParams.NormalBias = 0.0001f;
+    // 2026-08-15 偏置调优（用户定案）：方向光偏置 0.0001 → 0.005/0.02（对齐点/聚光默认量级）——
+    // 此前 0.0001 过小 → 自阴影 acne + 阴影与本体贴合过紧（深度临界竞争）。调大后阴影略微
+    // 向外偏移（Sampling: offsetWorldPos += lightDir*NormalBias，变换前应用），消除 acne 且
+    // 阴影/本体分离清晰（PSO 已有 DepthBias=100/SlopeScaledDepthBias=10 光栅化偏置配合）。
+    outParams.Bias = 0.005f;
+    outParams.NormalBias = 0.02f;
     outParams.ShadowStrength = 1.0f;
     outParams.ShadowMapIndex = 0;
 }
@@ -1053,6 +1112,30 @@ void LightManager::ReleaseShadowMap(PointShadowResources &shadow, uint64_t compl
     }
 
     shadow = {};
+}
+
+// 方向光阴影 LightViewProj（阴影视锥来源，S7_ShadowCulling.md 2026-08-13）
+const DirectX::XMFLOAT4X4 &LightManager::GetDirShadowLightViewProj() const {
+    for (const auto &p : m_shadowParams) {
+        if (p.Type == 0) // Directional
+            return p.LightViewProj;
+    }
+    static const DirectX::XMFLOAT4X4 s_invalid = {};
+    return s_invalid;
+}
+
+// 聚光灯阴影 LightViewProj（同样供阴影视锥收集）
+const DirectX::XMFLOAT4X4 &LightManager::GetSpotShadowLightViewProj(uint32_t index) const {
+    uint32_t spotIdx = 0;
+    for (const auto &p : m_shadowParams) {
+        if (p.Type == 2) { // Spot
+            if (spotIdx == index)
+                return p.LightViewProj;
+            ++spotIdx;
+        }
+    }
+    static const DirectX::XMFLOAT4X4 s_invalid = {};
+    return s_invalid;
 }
 
 bool LightManager::HasShadow(LightType type) const {

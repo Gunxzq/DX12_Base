@@ -5,7 +5,7 @@
 > **阶段定位**：S0 总蓝图——三层模型 L1（S1 CPU 粗筛）/ L2（S5 GPU 剔除 CS）/ L3（S5 HZB 遮挡）。
 > 现行无桶流程阶段表（S1~S6 + S7 阴影）见本目录 `README.md`
 > 关联：`08_MapScenePipeline.md` §八（区块化聚合，500 单位块 + 实例矩阵数组）、
-> `../culling/OctreeCullingAndRaycaster.md`（空间哈希 + CulledSet）、
+> `../culling/S1_SpatialCulling.md`（空间哈希 + CulledSet）、
 > `BugFix_Editor_StaticDirtyState_And_OutlinerIssues.md` §六（CPU 剔除定稿）、
 > `BillboardSystemArchitecture.md`（公告牌/树 = 交叉 quad）
 >
@@ -22,6 +22,22 @@
 > 背景：City4 场景 15489 个 ECS 实体（tree 8404 + tree5/tree2 3383 + 广告牌 2798 + 建筑 ~900），
 > 94% 是树与广告牌；树本质是"略微旋转的交叉 quad"（~24 顶点/14 三角形），公告牌表达成立，
 > 是实例化 + GPU 剔除的理想输入。
+
+---
+
+## 阶段索引（2026-08-27 整理）
+
+| 节 | 主题 | 阶段 | 状态 |
+|:--|:--|:--:|:--|
+| 零 | 核心认知澄清（先纠偏，再谈层级） | S1~S3 认知 | 📋 蓝图 |
+| 一 | 期望层级划分（三层模型） | S0 三层模型（L1/S5/S5） | 📋 蓝图（L1✅/L2 已取代/L3✅） |
+| 二 | 动静分流（按"数据稳定性"分流） | S1 | 📋 蓝图 |
+| 三 | L2 数据流（待实现） | S5 数据流 | 🗄 历史归档（已移至文末，被 2026-08-18 无桶流程取代） |
+| 四 | 与现有架构的衔接 | S1/S2 | ✅ 现行参照 |
+| 五 | 实施阶段（L0 → L3） | S0~S5 | ✅ 进度核对 |
+| 六 | 关键权衡 | S5 | ✅ |
+| 七 | 自适应 HZB 切换策略 | S5 | 🗄 历史归档（已移至文末，2026-08-13 移除） |
+| 八 | 参考 | — | — |
 
 ---
 
@@ -84,41 +100,6 @@ L3 遮挡剔除（📋 2026-08-12 提前，原远期）
 2. **静态层不受交互影响**：树/建筑矩阵加载时烘焙进持久 GPU 缓冲；建筑损伤只更新"渲染项索引"（4 字节槽），不重传矩阵。
 3. **动态层每帧叠加**：机体等在静态绘制后按普通路径画，被静态世界遮挡但从不参与预计算遮挡。
 4. **相机静止缓存继续有效**：ViewProj 未变时 L1 coarse 与 L2 剔除结果均可复用（已有先例）。
-
----
-
-## 三、L2 数据流（待实现）⚠️ 具体形态已被无桶流程取代
-
-> **2026-08-27 注**：本节为 2026-08-06 蓝图期 L2 数据流（AppendBuffer 存活实例 ID + 每桶 IndirectArgs）。
-> 实际实现演进为：桶流程（L2c）→ **2026-08-18 无桶流程**——CPU 构建器按子网格产出完整绘制参数
-> （每 BatchKey 一条间接命令、`CullData.groupId` = 段内命令索引，CS 只原子累加 InstanceCount；
-> culldata 段表 + 批次段表两张 SRV + 一次 `ExecuteIndirect`）。"GPU 剔除 → 间接绘制"主线仍有效，
-> 下方数据流与缓冲布局要点为历史形态。详见 `Docs/snapshots/BindlessMerge_Snapshot_20260817.md` §十三、
-> `../rendering/RenderPipelineSpecification.md`。
-
-```
-BlockComponent（5 块，持实例矩阵数组，SOA 252KB）
-  │  加载时（仅一次）
-  ▼
-实例矩阵 + 实例包围球半径 → StructuredBuffer（StaticEntityPersistentBuffer 模式）
-  │  每帧（块进入 CulledSet）
-  ▼
-Compute 剔除 pass（每实例一个 thread）
-  ├─ 包围球 vs 视锥（半径 = 网格 localBounds × 实例缩放，转换器侧算好）
-  ├─ 可选：距离 LOD 选择（tree 近/远）
-  ▼
-AppendBuffer / Atomic 计数 → IndirectArgs
-  ▼
-DrawIndexedInstancedIndirect（一次提交，CPU 无需知道存活实例数）
-```
-
-### 缓冲布局要点
-
-| 缓冲 | 内容 | 更新 |
-|:--|:--|:--|
-| InstanceBuffer | 15489 × 矩阵（+ 半径 + 可选 LOD 层级） | 加载时一次（静态） |
-| 剔除结果位图/AppendBuffer | 存活实例 ID | 每帧（仅可见块） |
-| IndirectArgsBuffer | 绘制参数 | 每帧由 compute 生成 |
 
 ---
 
@@ -323,7 +304,7 @@ HLOD Cluster）。两种归属最终都汇入同一 `CulledSet`（块条目级�
 
 | 步骤 | 内容 | 状态 |
 |:--|:--|:--:|
-| 6a | HZB 深度遮挡（**双时域消费**：本帧 SSR/接触阴影 + 下一帧遮挡剔除） | ✅ 已接入（2026-08-12）：HZB 生成 + 下一帧 PrePass 遮挡剔除（朴素两趟——P0 近平面跳过/P1 膨胀/fovea/三档联动已注释停用，见 TwoPassHZB.md）；本帧 SSR 消费已实现（RenderPhase::SSR + 反射图 + 全场景合成）——接触阴影未实现（阴影剔除方案见 ShadowCullingGPUDriven.md） |
+| 6a | HZB 深度遮挡（**双时域消费**：本帧 SSR/接触阴影 + 下一帧遮挡剔除） | ✅ 已接入（2026-08-12）：HZB 生成 + 下一帧 PrePass 遮挡剔除（朴素两趟——P0 近平面跳过/P1 膨胀/fovea/三档联动已注释停用，见 S5_HZBOcclusion.md）；本帧 SSR 消费已实现（RenderPhase::SSR + 反射图 + 全场景合成）——接触阴影未实现（阴影剔除方案见 S7_ShadowCulling.md） |
 | 6b | 保守化 PVS 重做（只剔小物体、排除地块，上版教训见 `BugFix_Editor_StaticDirtyState_And_OutlinerIssues.md` §五） | 🔭 远期 |
 
 **HZB 双时域消费（2026-08-12 定案）**——HZB 不是"只给下一帧用"的单消费语义：
@@ -382,9 +363,51 @@ CullingLayer/          # 剔除层：CullingRenderer / CullingResourceManager / 
 
 ---
 
-## 七、自适应 HZB 切换策略（2026-08-12 记录，§7.2-7.4 已实施）
+## 归档（历史/桶时代内容，保留供参考——2026-08-27 整理归并）
 
-> 定案：这是一套**安全、稳健且自适应**的剔除策略——让 HZB 在擅长的场景（静态、缓慢运动）发挥最大效能，在不擅长的场景（剧烈旋转/俯仰）自动"退让"避免闪烁。**2026-08-12 注释停用 → 2026-08-13 已移除**（P0 近平面跳过 / P1 俯仰膨胀 / §7.3 相机联动三档 / fovea 屏幕感知——实测误判率高，仅保留朴素两趟 HZB，见 `TwoPassHZB.md`）；§7.1 物体分类标签（Static/Dynamic/Tiny）待后续按需实施。增强字段与分档逻辑已从 `CullParams`（176B ↔ HLSL 同步）与 `DispatchCulling` 签名删除，文档保留供恢复参考。
+> 以下节按原文编号保留（跨文档引用仍指向这些编号）；内容属历史形态，非现行架构。
+> 现行 L2/L5 数据流见 `CullingPipeline.md` §二（无桶流程）与 `Docs/snapshots/BindlessMerge_Snapshot_20260817.md` §十三。
+
+---
+
+## 三、L2 数据流（待实现）⚠️ 具体形态已被无桶流程取代
+
+> **2026-08-27 注**：本节为 2026-08-06 蓝图期 L2 数据流（AppendBuffer 存活实例 ID + 每桶 IndirectArgs）。
+> 实际实现演进为：桶流程（L2c）→ **2026-08-18 无桶流程**——CPU 构建器按子网格产出完整绘制参数
+> （每 BatchKey 一条间接命令、`CullData.groupId` = 段内命令索引，CS 只原子累加 InstanceCount；
+> culldata 段表 + 批次段表两张 SRV + 一次 `ExecuteIndirect`）。"GPU 剔除 → 间接绘制"主线仍有效，
+> 下方数据流与缓冲布局要点为历史形态。详见 `Docs/snapshots/BindlessMerge_Snapshot_20260817.md` §十三、
+> `../rendering/RenderPipelineSpecification.md`。
+
+```
+BlockComponent（5 块，持实例矩阵数组，SOA 252KB）
+  │  加载时（仅一次）
+  ▼
+实例矩阵 + 实例包围球半径 → StructuredBuffer（StaticEntityPersistentBuffer 模式）
+  │  每帧（块进入 CulledSet）
+  ▼
+Compute 剔除 pass（每实例一个 thread）
+  ├─ 包围球 vs 视锥（半径 = 网格 localBounds × 实例缩放，转换器侧算好）
+  ├─ 可选：距离 LOD 选择（tree 近/远）
+  ▼
+AppendBuffer / Atomic 计数 → IndirectArgs
+  ▼
+DrawIndexedInstancedIndirect（一次提交，CPU 无需知道存活实例数）
+```
+
+### 缓冲布局要点
+
+| 缓冲 | 内容 | 更新 |
+|:--|:--|:--|
+| InstanceBuffer | 15489 × 矩阵（+ 半径 + 可选 LOD 层级） | 加载时一次（静态） |
+| 剔除结果位图/AppendBuffer | 存活实例 ID | 每帧（仅可见块） |
+| IndirectArgsBuffer | 绘制参数 | 每帧由 compute 生成 |
+
+---
+
+## 七、自适应 HZB 切换策略（2026-08-12 记录，§7.2-7.4 已实施；2026-08-13 已移除）
+
+> 定案：这是一套**安全、稳健且自适应**的剔除策略——让 HZB 在擅长的场景（静态、缓慢运动）发挥最大效能，在不擅长的场景（剧烈旋转/俯仰）自动"退让"避免闪烁。**2026-08-12 注释停用 → 2026-08-13 已移除**（P0 近平面跳过 / P1 俯仰膨胀 / §7.3 相机联动三档 / fovea 屏幕感知——实测误判率高，仅保留朴素两趟 HZB，见 `S5_HZBOcclusion.md`）；§7.1 物体分类标签（Static/Dynamic/Tiny）待后续按需实施。增强字段与分档逻辑已从 `CullParams`（176B ↔ HLSL 同步）与 `DispatchCulling` 签名删除，文档保留供恢复参考。
 
 ### 7.1 物体分类（数据层面：剔除策略标签，加载时确定、运行时不变）
 
@@ -413,7 +436,7 @@ CullingLayer/          # 剔除层：CullingRenderer / CullingResourceManager / 
 
 > **❌ 2026-08-13 已移除（文档保留供恢复参考）**：三档判定在 Editor.cpp 已删除，`gHzbMode`/`gPitchExpand`/
 > `gHzbBias` 字段从 `CullParams` 与 `DispatchCulling` 签名移除。
-> 原因（两趟 HZB 定案，见 `TwoPassHZB.md`）：早期 HZB = 上一帧 HZB，本帧剔除直接消费；
+> 原因（两趟 HZB 定案，见 `S5_HZBOcclusion.md`）：早期 HZB = 上一帧 HZB，本帧剔除直接消费；
 > **新进入视野物体在其屏幕区域无深度记录 → HZB 采样 1.0（远）→ ObjNear < 1.0 不剔**，
 > 天然安全——无需相机运动退让（原先的"俯仰误剔"认知已修正，PrePassDepth 亦不需要）。
 > 保留内容：朴素遮挡测试（AABB 投影 → mip → 4 采样比较）+ HLSL 写死常量 `kHZBNearPlane = 0.5f`
@@ -471,5 +494,5 @@ else { bool occluded = false; }
 
 ## 八、参考
 
-- 大型引擎分层：UE（World Partition + GPUScene + Nanite cluster 剔除）、Unity（BRG + SRP Batcher）、id Tech（PVS 只覆盖静态）、CryEngine（VisArea+Portal 静态专用）——详见 `../culling/OctreeCullingAndRaycaster.md` §6、`RendererDataDriven.md`
-- 历史：`GPU-Drive.md` 早期版本为 AI 对话记录（程序化生成模式对比），已由本文取代
+- 大型引擎分层：UE（World Partition + GPUScene + Nanite cluster 剔除）、Unity（BRG + SRP Batcher）、id Tech（PVS 只覆盖静态）、CryEngine（VisArea+Portal 静态专用）——详见 `../culling/S1_SpatialCulling.md` §6、`RendererDataDriven.md`
+- 历史：`CullingBlueprint.md` 早期版本为 AI 对话记录（程序化生成模式对比），已由本文取代

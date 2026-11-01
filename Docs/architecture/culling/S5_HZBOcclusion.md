@@ -10,13 +10,29 @@
 > 本帧 PrePass 剔除直接消费；新进入视野物体天然安全（HZB 无记录区域采样 1.0 远值 → 不剔）。
 > **阶段定位**：S5 GPU 剔除（L3 HZB 遮挡层）——CS 逐实例视锥 + 消费上一帧 HZB 遮挡测试；
 > 阶段表见本目录 `README.md`
-> 关联：`GPU-Drive.md` §6（HZB 双时域消费）、`InstanceCullingSystem.md`（剔除管道）、
+> 关联：`CullingBlueprint.md` §6（HZB 双时域消费）、`CullingPipeline.md`（剔除管道）、
 > `AdaptiveFarPlane.md`（俯仰误剔处理）、`Docs/todos/SSR_Todo.md`（SSR 消费本帧 HZB）、
-> `ShadowCullingGPUDriven.md`（GPU 驱动阴影剔除方案——阴影剔除复用同一 CullData/候选集）。
+> `S7_ShadowCulling.md`（GPU 驱动阴影剔除方案——阴影剔除复用同一 CullData/候选集）。
 > 参考：Bevy PR #12899/#17413（两趟剔除 6 步流程）、VTK WebGPU Compute Occlusion Culler、
 > Vovan675/RenderingEngine（两趟 HiZ + Meshlet）。
 
 ---
+
+## 阶段索引（2026-08-27 整理）
+
+| 节 | 主题 | 阶段 | 状态 |
+|:--|:--|:--:|:--|
+| 一 | 背景与问题 | S5 背景 | ✅（含 2026-08-12/13 认知修正与防御状态） |
+| 二 | 开源参考 | 参考 | 📋 参考 |
+| 三 | 架构定案 | S5 架构 | ✅ 定案 |
+| 四 | 资源与数据流 | S5 资源 | ✅ |
+| 五 | 与现有策略的关系 | S5 策略关系 | ✅（2026-08-13 更新） |
+| 六 | 边界情况 | S5 边界 | ✅ |
+| 七 | 实施记录 | 实施记录 | ✅（2026-08-27 验证剔除正常化；SSR 收尾项挂起） |
+| 八 | 待决策项 | 远期 | 🔭 远期 |
+| 参考 | 参考 | — | 📋 参考 |
+
+> 本文为现行活跃文档，各节未移动。
 
 ## 一、背景与问题
 
@@ -138,6 +154,15 @@ PrePass（CS 剔除，消费【上一帧】HZB = 早期 HZB）
 
 ## 四、资源与数据流
 
+> **2026-08-27 注（阴影剔除改造定案）**：本节描述的 HZB 消费绑定（单张 `Texture2D<float> gHzb` +
+> CullParams 单值 `gHzbMipCount`）为**改前基线**。阴影剔除回归采用
+> `Texture2DArray<float> gHzbArray : register(t1)`（**Slice 索引 = 视口索引**，
+> `gHzbArray.Load(int3(px,py,slice), mip)` 单绑定槽）+ `ViewFrustumData` 每视口数组（`hzbIndex`
+> Slice 索引 + `hzbMipCount` 每视口层级数，`hzbIndex=0xFFFFFFFF` = 无 HZB 视口）——主视口语义不变
+> （hzbIndex=主 HZB Slice、viewBit=1u<<0），为阴影视口 HZB 预留。前提：数组 SRV 必须引用单一 2D 数组
+> 纹理（同格式/尺寸/Mip 数，不可跨独立资源），HZB 需预分配为数组纹理（当前 1 Slice = 主视口）。
+> mip 选择与 4 采样比较逻辑不变。详见 `S7_ShadowCulling.md`「改造定案（2026-08-27）」定案点二（待实施）。
+
 ### 4.1 单缓冲结论（2026-08-12 评估）
 
 **无需 gAppend/gIndirectArgs 双缓冲**：FrameDriver 严格顺序提交（PrePass → Opaque 同队列
@@ -248,7 +273,7 @@ FIFO），帧 N 的 PrePass 读 gAppend 时，内容天然是帧 N-1 CS_Culling 
 ## 八、待决策项（远期记录）
 
 1. **meshlet 级两趟剔除**（Vovan675/orbit 形态）：当前实体级剔除结构对齐，meshlet 拆分留待
-   GPU-Driven 深度演进（`GPU-Drive.md` §L2b 后续）；
+   GPU-Driven 深度演进（`CullingBlueprint.md` §L2b 后续）；
 2. **SPD 替换手写降采样**：Bevy 待办（Granite hiz.comp）；当前手写 CS 足够，成本已证可忽略；
 3. **阴影视图遮挡**：Bevy 明确"planned but not in this patch"——本设计同样不包含，记录；
 4. **PrePassDepth（Bevy 步骤 1）——后续优化，非渲染步骤**：其本质是**基于上一帧 HZB +
@@ -269,4 +294,4 @@ FIFO），帧 N 的 PrePass 读 gAppend 时，内容天然是帧 N-1 CS_Culling 
 - VTK：`WebGPU Occlusion Culling in VTK`（Kitware 2024-08-29，Tom Clabault）——两趟 + 4 采样比较 + 首帧全量
 - Vovan675/RenderingEngine / Thefefe/orbit / Eichenherz/HellTech-Engine / Unity VirtualMesh：
   两趟 HiZ + meshlet + SPD 降采样（Granite hiz.comp）共性参考
-- 本项目：`GPU-Drive.md` §6/§7、`InstanceCullingSystem.md`、`AdaptiveFarPlane.md`、`BugFix_L2c_InstanceCulling_ContentCorruption.md`
+- 本项目：`CullingBlueprint.md` §6/§7、`CullingPipeline.md`、`AdaptiveFarPlane.md`、`BugFix_L2c_InstanceCulling_ContentCorruption.md`
