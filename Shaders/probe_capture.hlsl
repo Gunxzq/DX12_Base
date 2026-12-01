@@ -19,15 +19,8 @@
 // =========================================================================
 // 实例数据（统一实例化模式）
 // =========================================================================
-struct InstanceData
-{
-    row_major float4x4 World;
-    row_major float4x4 WorldInvTranspose;
-    uint MaterialIndex;
-    uint ReceiveShadow;
-    uint ProbeIndex; // 捕获时忽略，仅保持结构对齐
-    float pad;
-};
+// 2026-08-15 公共结构抽离（用户定案）：InstanceData 定义移至 InstanceData.hlsl（统一对齐）
+#include "InstanceData.hlsl"
 
 StructuredBuffer<InstanceData> gInstanceData : register(t12, space1);
 
@@ -77,7 +70,7 @@ VertexOut VS(VertexIn vin, uint instanceID : SV_InstanceID)
     vout.WorldPos = worldPos.xyz;
     vout.WorldNormal = normalize(mul(vin.NormalL, (float3x3)worldInvTrans));
     vout.WorldTangent = normalize(mul(vin.TangentL, (float3x3)world));
-    vout.TexCoord = clamp(vin.TexCoord, 0.0f, 0.999f);
+    vout.TexCoord = vin.TexCoord; // 透传平铺 UV（clamp 会破坏 WRAP 平铺）
     return vout;
 }
 
@@ -191,7 +184,7 @@ float4 PS(GSOutput pin) : SV_Target
     float3 directLight = 0;
     uint totalLights = gNumDirLights + gNumPointLights + gNumSpotLights;
     for (uint i = 0; i < totalLights; ++i)
-        directLight += ComputePBR(gLights[i], mat, pin.WorldPos, N, V);
+        directLight += ComputeLightContribution(gLights[i], albedo, metallic, roughness, N, V, pin.WorldPos);
 
     // 无反射采样（探针捕获本身不能依赖探针）
     float3 litColor = ambient + directLight + emissive;

@@ -2,6 +2,7 @@
 #include "Common/ThrowHelper.h"
 #include "Logger/Logger.h" // 2026-08-19：Map 失败防御日志（统一 Map/Unmap 加固）
 #include "Renderer/Scene/CameraManager.h"
+#include "Renderer/RHI/DepthConvention.h" // Reversed-Z 投影封装（禁止直接调 XMMatrix*LH）
 #include "Resource/Core/DescriptorHeapCollection.h"
 #include "Resource/GpuResourceManager.h"
 #include "Resource/Struct/Descriptor.h"
@@ -310,6 +311,12 @@ void LightManager::SetDirectionalLight(const Light &light, uint32_t index) {
     Light fixedLight = light;
     fixedLight.Direction.w = 0.0f; // 确保 .w=0
 
+    // 方向光无距离衰减：falloff 统一归一为 0，语义是「未使用」。
+    // 类型判别唯一依据是 Type（2026-11-30 光源计算大一统），FalloffEnd 不再参与类型推断。
+    // 归一放在此处而非各调用点，是为一次性覆盖 Editor / Game 两条打包路径。
+    fixedLight.FalloffStart = 0.0f;
+    fixedLight.FalloffEnd = 0.0f;
+
     // 确保 m_dirLights 容量足够
     if (index >= m_dirLights.size()) {
         m_dirLights.resize(index + 1);
@@ -583,7 +590,7 @@ void LightManager::ComputeDirShadowMatrix(const Light &light, ShadowParams &outP
         // 固定场景中心立方体（半宽 SHADOW_DISTANCE，覆盖场景中心区域含地面边缘余量）
         const float halfRange = SHADOW_DISTANCE;
         const XMFLOAT3 &c = m_shadowCenter;
-        FrustumUtils::BuildFromMatrix(cameraFrustum, XMMatrixOrthographicOffCenterLH(
+        FrustumUtils::BuildFromMatrix(cameraFrustum, Depth::OrthographicOffCenterLH(
                                                           c.x - halfRange, c.x + halfRange, c.y - halfRange,
                                                           c.y + halfRange, c.z - halfRange, c.z + halfRange));
     } else {
@@ -596,7 +603,7 @@ void LightManager::ComputeDirShadowMatrix(const Light &light, ShadowParams &outP
         const float halfRange = SHADOW_DISTANCE;
         const XMFLOAT3 &camPos = mainCamera.Position;
         FrustumUtils::BuildFromMatrix(cameraFrustum,
-                                      XMMatrixOrthographicOffCenterLH(camPos.x - halfRange, camPos.x + halfRange,
+                                      Depth::OrthographicOffCenterLH(camPos.x - halfRange, camPos.x + halfRange,
                                                                       camPos.y - halfRange, camPos.y + halfRange,
                                                                       camPos.z - halfRange, camPos.z + halfRange));
     }
@@ -693,7 +700,7 @@ void LightManager::ComputeDirShadowMatrix(const Light &light, ShadowParams &outP
     }
 
     // 9. 构建正交投影矩阵
-    XMMATRIX lightProj = XMMatrixOrthographicOffCenterLH(l, r, b, t, n, f);
+    XMMATRIX lightProj = Depth::OrthographicOffCenterLH(l, r, b, t, n, f);
     XMMATRIX viewProj = XMMatrixMultiply(lightView, lightProj);
     XMStoreFloat4x4(&outParams.LightViewProj, viewProj);
 
@@ -724,7 +731,7 @@ void LightManager::ComputePointShadowMatrices(const Light &light, PointLightShad
         {{0, 1, 0, 0}}, {{0, 1, 0, 0}}, {{0, 0, -1, 0}}, {{0, 0, 1, 0}}, {{0, 1, 0, 0}}, {{0, 1, 0, 0}},
     };
 
-    XMMATRIX proj = XMMatrixPerspectiveFovLH(XM_PIDIV2, 1.0f, nearZ, range);
+    XMMATRIX proj = Depth::PerspectiveFovLH(XM_PIDIV2, 1.0f, nearZ, range);
 
     for (int face = 0; face < 6; ++face) {
         XMMATRIX view = XMMatrixLookAtLH(lightPos, XMVectorAdd(lightPos, faceDirs[face].v), faceUps[face].v);
@@ -756,7 +763,7 @@ void LightManager::ComputeSpotShadowMatrix(const Light &light, ShadowParams &out
     if (farPlane <= nearPlane + 0.001f)
         farPlane = nearPlane + 10.0f;
     float fov = XMConvertToRadians(45.0f); // 固定视场角 45°
-    XMMATRIX proj = XMMatrixPerspectiveFovLH(fov, 1.0f, nearPlane, farPlane);
+    XMMATRIX proj = Depth::PerspectiveFovLH(fov, 1.0f, nearPlane, farPlane);
     XMMATRIX vp = XMMatrixMultiply(view, proj);
 
     XMStoreFloat4x4(&outParams.LightViewProj, vp);
@@ -805,7 +812,7 @@ void LightManager::CreateShadowMapForDirectionalLight(uint32_t lightIndex, uint3
 
     D3D12_CLEAR_VALUE clearValue = {};
     clearValue.Format = DXGI_FORMAT_D32_FLOAT;
-    clearValue.DepthStencil.Depth = 1.0f;
+    clearValue.DepthStencil.Depth = 0.0f; // Reversed-Z：远值 = 0（与清除调用一致）
     dsDesc.clearValue = clearValue;
 
     m_dirShadow.handle = dsPool.Allocate(dsDesc, m_heapTag);
@@ -890,7 +897,7 @@ void LightManager::CreateShadowMapForSpotLight(uint32_t lightIndex, uint32_t res
 
     D3D12_CLEAR_VALUE clearValue = {};
     clearValue.Format = DXGI_FORMAT_D32_FLOAT;
-    clearValue.DepthStencil.Depth = 1.0f;
+    clearValue.DepthStencil.Depth = 0.0f; // Reversed-Z：远值 = 0（与清除调用一致）
     dsDesc.clearValue = clearValue;
 
     shadow.handle = dsPool.Allocate(dsDesc, m_heapTag);
@@ -977,7 +984,7 @@ void LightManager::CreateShadowMapForPointLight(uint32_t lightIndex, uint32_t re
 
     D3D12_CLEAR_VALUE clearValue = {};
     clearValue.Format = DXGI_FORMAT_D32_FLOAT;
-    clearValue.DepthStencil.Depth = 1.0f;
+    clearValue.DepthStencil.Depth = 0.0f; // Reversed-Z：远值 = 0（与清除调用一致）
     dsDesc.clearValue = clearValue;
 
     // 全数组 DSV（用于 ClearDepthStencilView）

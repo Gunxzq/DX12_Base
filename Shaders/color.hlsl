@@ -111,7 +111,10 @@ float3 NormalSampleToWorldSpace(float3 normalMapSample, float3 unitNormalW, floa
 // SV_Target0: Albedo       (R8G8B8A8_UNORM)
 // SV_Target1: Normal       (R16G16B16A16_FLOAT) — 世界空间法线
 // SV_Target2: Material     (R8G8B8A8_UNORM) — R=Metallic, G=Roughness, B=AO
-// SV_Target3: WorldPos     (R16G16B16A16_FLOAT)
+// SV_Target3: WorldPos     (R16G16B16A16_FLOAT) — 绝对世界坐标（VS: world × PosL），w 恒 1.0。
+//             半精度存储：City 级坐标（≈1700）量化步长约 1 世界单位 → 光照/SSR 均不读它，
+//             改从深度 + gInvViewProj 重建（lighting.hlsl:95-100、SSR.hlsl:47-51）。
+//             本目标当前仅用于世界坐标调试观察，勿作为运行时数据源依赖。
 // ========================================================================
 struct GBufferOutput
 {

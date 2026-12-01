@@ -182,12 +182,12 @@ void SkinnedRenderer::DrawItems(CommandList &cmdList, const TRenderQueue<Skinned
         if (!item.IsValid())
             continue;
 
-        const TriangleMesh *mesh = m_geometryManager->GetGeometry<TriangleMesh>(item.geometryHandle);
-        if (!mesh || !mesh->isGpuReady)
+        const auto *base = m_geometryManager->GetGeometryBase(item.geometryHandle);
+        if (!base || !base->isGpuReady)
             continue;
 
-        ID3D12Resource *vbResource = gpuMgr.GetResource(mesh->vertexBufferHandle);
-        ID3D12Resource *ibResource = gpuMgr.GetResource(mesh->indexBufferHandle);
+        ID3D12Resource *vbResource = gpuMgr.GetResource(base->vertexBufferHandle);
+        ID3D12Resource *ibResource = gpuMgr.GetResource(base->indexBufferHandle);
         if (!vbResource || !ibResource)
             continue;
 
@@ -199,20 +199,20 @@ void SkinnedRenderer::DrawItems(CommandList &cmdList, const TRenderQueue<Skinned
         // 顶点/索引缓冲区
         D3D12_VERTEX_BUFFER_VIEW vbView;
         vbView.BufferLocation = vbResource->GetGPUVirtualAddress();
-        vbView.StrideInBytes = mesh->vertexStride;
-        vbView.SizeInBytes = static_cast<UINT>(mesh->vertexCount * mesh->vertexStride);
+        vbView.StrideInBytes = base->vertexStride;
+        vbView.SizeInBytes = static_cast<UINT>(base->vertexCount * base->vertexStride);
         cmdList.Get()->IASetVertexBuffers(0, 1, &vbView);
 
         D3D12_INDEX_BUFFER_VIEW ibView;
         ibView.BufferLocation = ibResource->GetGPUVirtualAddress();
-        ibView.Format = mesh->indexFormat;
-        ibView.SizeInBytes = static_cast<UINT>(mesh->indexCount * (mesh->indexFormat == DXGI_FORMAT_R32_UINT ? 4 : 2));
+        ibView.Format = base->indexFormat;
+        ibView.SizeInBytes = static_cast<UINT>(base->indexCount * (base->indexFormat == DXGI_FORMAT_R32_UINT ? 4 : 2));
         cmdList.Get()->IASetIndexBuffer(&ibView);
-        cmdList.Get()->IASetPrimitiveTopology(mesh->topology);
+        cmdList.Get()->IASetPrimitiveTopology(base->topology);
 
         // BaseVertexLocation 恒为 0：dxmesh 索引已绝对化，startVertex 仅记录不参与绘制（见 SubMeshMaterialSlots.md
         // §2.3）
-        cmdList.Get()->DrawIndexedInstanced(item.indexCount > 0 ? item.indexCount : mesh->indexCount,
+        cmdList.Get()->DrawIndexedInstanced(item.indexCount > 0 ? item.indexCount : base->indexCount,
                                             item.instanceCount, item.startIndex, 0, 0);
     }
 }

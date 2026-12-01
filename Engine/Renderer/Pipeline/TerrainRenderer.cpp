@@ -68,7 +68,7 @@ void TerrainRenderer::DrawTerrain(CommandList &cmdList, const TerrainRenderItem 
         return;
     }
 
-    // 获取 PatchMesh（支持曲面细分）
+    // 获取 PatchMesh（支持曲面细分，保留特有拓扑），VB/IB 走基类统一访问
     const PatchMesh *mesh = m_geometryManager->GetGeometry<PatchMesh>(item.geometryHandle);
     if (!mesh) {
 
@@ -78,10 +78,13 @@ void TerrainRenderer::DrawTerrain(CommandList &cmdList, const TerrainRenderItem 
 
         return;
     }
+    const auto *base = m_geometryManager->GetGeometryBase(item.geometryHandle);
+    if (!base)
+        return;
 
     auto &gpuMgr = GpuResourceManager::GetInstance();
-    ID3D12Resource *vbResource = gpuMgr.GetResource(mesh->vertexBufferHandle);
-    ID3D12Resource *ibResource = gpuMgr.GetResource(mesh->indexBufferHandle);
+    ID3D12Resource *vbResource = gpuMgr.GetResource(base->vertexBufferHandle);
+    ID3D12Resource *ibResource = gpuMgr.GetResource(base->indexBufferHandle);
 
     if (!vbResource || !ibResource) {
         ErrorReporter::Report("TerrainRenderer::DrawTerrain - Invalid vertex or index buffer");
@@ -91,16 +94,16 @@ void TerrainRenderer::DrawTerrain(CommandList &cmdList, const TerrainRenderItem 
     // 设置顶点缓冲区
     D3D12_VERTEX_BUFFER_VIEW vbView;
     vbView.BufferLocation = vbResource->GetGPUVirtualAddress();
-    vbView.StrideInBytes = mesh->vertexStride;
-    vbView.SizeInBytes = static_cast<UINT>(mesh->vertexCount * mesh->vertexStride);
+    vbView.StrideInBytes = base->vertexStride;
+    vbView.SizeInBytes = static_cast<UINT>(base->vertexCount * base->vertexStride);
 
     // 设置索引缓冲区
     D3D12_INDEX_BUFFER_VIEW ibView;
     ibView.BufferLocation = ibResource->GetGPUVirtualAddress();
-    ibView.Format = mesh->indexFormat;
+    ibView.Format = base->indexFormat;
 
-    UINT indexCount = mesh->indexCount;
-    ibView.SizeInBytes = static_cast<UINT>(mesh->indexCount * (mesh->indexFormat == DXGI_FORMAT_R32_UINT ? 4 : 2));
+    UINT indexCount = base->indexCount;
+    ibView.SizeInBytes = static_cast<UINT>(base->indexCount * (base->indexFormat == DXGI_FORMAT_R32_UINT ? 4 : 2));
     cmdList.Get()->IASetPrimitiveTopology(mesh->GetPrimitiveTopology());
 
     cmdList.Get()->IASetVertexBuffers(0, 1, &vbView);
@@ -234,7 +237,7 @@ void TerrainRenderer::CreateRootSignature() {
                            D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_WRAP);
     staticSamplers[7].Init(11, D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_BORDER,
                            D3D12_TEXTURE_ADDRESS_MODE_BORDER, D3D12_TEXTURE_ADDRESS_MODE_BORDER, 0.0f, 0,
-                           D3D12_COMPARISON_FUNC_LESS_EQUAL, D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK, 0.0f, 0.0f,
+                           D3D12_COMPARISON_FUNC_GREATER_EQUAL, D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK, 0.0f, 0.0f,
                            D3D12_SHADER_VISIBILITY_PIXEL);
 
     CD3DX12_ROOT_SIGNATURE_DESC rootSigDesc(8, slotRootParameter, 8, staticSamplers,
@@ -281,7 +284,7 @@ void TerrainRenderer::CreatePSO() {
     D3D12_DEPTH_STENCIL_DESC depthStencilDesc = {};
     depthStencilDesc.DepthEnable = TRUE;
     depthStencilDesc.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-    depthStencilDesc.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+    depthStencilDesc.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;
     depthStencilDesc.StencilEnable = FALSE;
     psoDesc.DepthStencilState = depthStencilDesc;
 
@@ -336,7 +339,7 @@ void TerrainRenderer::CreateGBufferPSO() {
     D3D12_DEPTH_STENCIL_DESC dsDesc = {};
     dsDesc.DepthEnable = TRUE;
     dsDesc.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-    dsDesc.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+    dsDesc.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;
     dsDesc.StencilEnable = FALSE;
     psoDesc.DepthStencilState = dsDesc;
     psoDesc.VS = {m_vs->GetBufferPointer(), m_vs->GetBufferSize()};
@@ -358,25 +361,28 @@ void TerrainRenderer::DrawTerrainGBuffer(CommandList &cmdList, const TerrainRend
     const PatchMesh *mesh = m_geometryManager->GetGeometry<PatchMesh>(item.geometryHandle);
     if (!mesh || !mesh->isGpuReady)
         return;
+    const auto *base = m_geometryManager->GetGeometryBase(item.geometryHandle);
+    if (!base)
+        return;
 
     auto &gpuMgr = GpuResourceManager::GetInstance();
-    ID3D12Resource *vb = gpuMgr.GetResource(mesh->vertexBufferHandle);
-    ID3D12Resource *ib = gpuMgr.GetResource(mesh->indexBufferHandle);
+    ID3D12Resource *vb = gpuMgr.GetResource(base->vertexBufferHandle);
+    ID3D12Resource *ib = gpuMgr.GetResource(base->indexBufferHandle);
     if (!vb || !ib)
         return;
 
-    D3D12_VERTEX_BUFFER_VIEW vbView = {vb->GetGPUVirtualAddress(), (UINT)(mesh->vertexCount * mesh->vertexStride),
-                                       mesh->vertexStride};
+    D3D12_VERTEX_BUFFER_VIEW vbView = {vb->GetGPUVirtualAddress(), (UINT)(base->vertexCount * base->vertexStride),
+                                       base->vertexStride};
     D3D12_INDEX_BUFFER_VIEW ibView = {ib->GetGPUVirtualAddress(),
-                                      (UINT)(mesh->indexCount * (mesh->indexFormat == DXGI_FORMAT_R32_UINT ? 4 : 2)),
-                                      mesh->indexFormat};
+                                      (UINT)(base->indexCount * (base->indexFormat == DXGI_FORMAT_R32_UINT ? 4 : 2)),
+                                      base->indexFormat};
     cmdList.Get()->IASetPrimitiveTopology(mesh->GetPrimitiveTopology());
     cmdList.Get()->IASetVertexBuffers(0, 1, &vbView);
     cmdList.Get()->IASetIndexBuffer(&ibView);
     cmdList.Get()->SetPipelineState(m_gbufferPSO.Get());
     cmdList.Get()->SetGraphicsRootConstantBufferView(0, item.objectCBAddress);
     cmdList.Get()->SetGraphicsRootDescriptorTable(4, item.texTableSRV);
-    cmdList.Get()->DrawIndexedInstanced(mesh->indexCount, 1, 0, 0, 0);
+    cmdList.Get()->DrawIndexedInstanced(base->indexCount, 1, 0, 0, 0);
 }
 // ============================================================================
 // 辅助方法

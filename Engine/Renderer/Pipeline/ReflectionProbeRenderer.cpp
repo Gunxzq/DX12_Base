@@ -127,7 +127,7 @@ void ReflectionProbeRenderer::CreateRootSignature() {
                            D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
     staticSamplers[7].Init(11, D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_BORDER,
                            D3D12_TEXTURE_ADDRESS_MODE_BORDER, D3D12_TEXTURE_ADDRESS_MODE_BORDER, 0.0f, 0,
-                           D3D12_COMPARISON_FUNC_LESS_EQUAL, D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK, 0.0f, 0.0f,
+                           D3D12_COMPARISON_FUNC_GREATER_EQUAL, D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK, 0.0f, 0.0f,
                            D3D12_SHADER_VISIBILITY_PIXEL);
 
     CD3DX12_ROOT_SIGNATURE_DESC rootSigDesc(6, slotRootParameter, 8, staticSamplers,
@@ -173,7 +173,7 @@ void ReflectionProbeRenderer::CreatePSO() {
     D3D12_DEPTH_STENCIL_DESC depthStencilDesc = {};
     depthStencilDesc.DepthEnable = TRUE;
     depthStencilDesc.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-    depthStencilDesc.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+    depthStencilDesc.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;
     depthStencilDesc.StencilEnable = FALSE;
     psoDesc.DepthStencilState = depthStencilDesc;
 
@@ -198,7 +198,8 @@ void ReflectionProbeRenderer::BeginCapture(CommandList &cmdList, ID3D12Resource 
                                            D3D12_GPU_VIRTUAL_ADDRESS captureCBAddress,
                                            D3D12_GPU_VIRTUAL_ADDRESS lightCBAddress,
                                            D3D12_GPU_DESCRIPTOR_HANDLE materialBufferSRV,
-                                           D3D12_GPU_DESCRIPTOR_HANDLE textureHeapStart) {
+                                           D3D12_GPU_DESCRIPTOR_HANDLE textureHeapStart,
+                                           ID3D12Resource *depthResource) {
     if (!m_pso || !m_rootSignature) {
         ErrorReporter::Report("ReflectionProbeRenderer: PSO or RootSignature not initialized");
         return;
@@ -208,6 +209,7 @@ void ReflectionProbeRenderer::BeginCapture(CommandList &cmdList, ID3D12Resource 
     m_faceHeight = faceHeight;
     m_inCapture = true;
     m_captureResource = cubemapResource;
+    m_captureDepthResource = depthResource;
 
     // 将 Cubemap 从 COMMON 转换为 RENDER_TARGET 状态
     if (cubemapResource) {
@@ -218,6 +220,17 @@ void ReflectionProbeRenderer::BeginCapture(CommandList &cmdList, ID3D12Resource 
         barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
         barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         cmdList.Get()->ResourceBarrier(1, &barrier);
+    }
+
+    // 将深度缓冲从 COMMON 转换为 DEPTH_WRITE 状态
+    if (depthResource) {
+        D3D12_RESOURCE_BARRIER depthBarrier = {};
+        depthBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        depthBarrier.Transition.pResource = depthResource;
+        depthBarrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+        depthBarrier.Transition.StateAfter = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+        depthBarrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        cmdList.Get()->ResourceBarrier(1, &depthBarrier);
     }
 
     // 设置视口/裁剪
@@ -248,19 +261,32 @@ void ReflectionProbeRenderer::BeginCapture(CommandList &cmdList, ID3D12Resource 
     cmdList.Get()->OMSetRenderTargets(1, &cubemapRTV, FALSE, &depthDSV);
     const float clearColor[4] = {0.2f, 0.2f, 0.3f, 1.0f};
     cmdList.Get()->ClearRenderTargetView(cubemapRTV, clearColor, 0, nullptr);
-    cmdList.Get()->ClearDepthStencilView(depthDSV, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+    cmdList.Get()->ClearDepthStencilView(depthDSV, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0,
+                                          nullptr); // Reversed-Z：远值 = 0
 }
 
 void ReflectionProbeRenderer::EndCapture(CommandList &cmdList) {
-    if (m_inCapture && m_captureResource) {
-        D3D12_RESOURCE_BARRIER barrier = {};
-        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        barrier.Transition.pResource = m_captureResource;
-        barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
-        barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
-        barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        cmdList.Get()->ResourceBarrier(1, &barrier);
-        m_captureResource = nullptr;
+    if (m_inCapture) {
+        if (m_captureResource) {
+            D3D12_RESOURCE_BARRIER barrier = {};
+            barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            barrier.Transition.pResource = m_captureResource;
+            barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+            barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            cmdList.Get()->ResourceBarrier(1, &barrier);
+            m_captureResource = nullptr;
+        }
+        if (m_captureDepthResource) {
+            D3D12_RESOURCE_BARRIER depthBarrier = {};
+            depthBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            depthBarrier.Transition.pResource = m_captureDepthResource;
+            depthBarrier.Transition.StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+            depthBarrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+            depthBarrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            cmdList.Get()->ResourceBarrier(1, &depthBarrier);
+            m_captureDepthResource = nullptr;
+        }
     }
     m_inCapture = false;
 }
@@ -280,29 +306,29 @@ void ReflectionProbeRenderer::DrawInstanced(CommandList &cmdList, GeometryHandle
     // 纹理数组已在 BeginCapture 全局绑定 (slot 3)
 
     // 获取顶点/索引缓冲区并绘制
-    auto *mesh = m_geometryManager->GetGeometry<TriangleMesh>(geometryHandle);
-    if (!mesh || !mesh->isGpuReady)
+    const auto *base = m_geometryManager->GetGeometryBase(geometryHandle);
+    if (!base || !base->isGpuReady)
         return;
 
     auto &gpuMgr = GpuResourceManager::GetInstance();
-    ID3D12Resource *vbResource = gpuMgr.GetResource(mesh->vertexBufferHandle);
-    ID3D12Resource *ibResource = gpuMgr.GetResource(mesh->indexBufferHandle);
+    ID3D12Resource *vbResource = gpuMgr.GetResource(base->vertexBufferHandle);
+    ID3D12Resource *ibResource = gpuMgr.GetResource(base->indexBufferHandle);
     if (!vbResource || !ibResource)
         return;
 
     D3D12_VERTEX_BUFFER_VIEW vbView;
     vbView.BufferLocation = vbResource->GetGPUVirtualAddress();
-    vbView.StrideInBytes = mesh->vertexStride;
-    vbView.SizeInBytes = static_cast<UINT>(mesh->vertexCount * mesh->vertexStride);
+    vbView.StrideInBytes = base->vertexStride;
+    vbView.SizeInBytes = static_cast<UINT>(base->vertexCount * base->vertexStride);
     cmdList.Get()->IASetVertexBuffers(0, 1, &vbView);
 
     D3D12_INDEX_BUFFER_VIEW ibView;
     ibView.BufferLocation = ibResource->GetGPUVirtualAddress();
-    ibView.Format = mesh->indexFormat;
-    ibView.SizeInBytes = static_cast<UINT>(mesh->indexCount * (mesh->indexFormat == DXGI_FORMAT_R32_UINT ? 4 : 2));
+    ibView.Format = base->indexFormat;
+    ibView.SizeInBytes = static_cast<UINT>(base->indexCount * (base->indexFormat == DXGI_FORMAT_R32_UINT ? 4 : 2));
     cmdList.Get()->IASetIndexBuffer(&ibView);
-    cmdList.Get()->IASetPrimitiveTopology(mesh->topology);
-    cmdList.Get()->DrawIndexedInstanced(mesh->indexCount, instanceCount, 0, 0, 0);
+    cmdList.Get()->IASetPrimitiveTopology(base->topology);
+    cmdList.Get()->DrawIndexedInstanced(base->indexCount, instanceCount, 0, 0, 0);
 }
 
 } // namespace DX12Engine::Renderer

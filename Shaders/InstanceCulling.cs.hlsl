@@ -99,7 +99,7 @@ bool FrustumCullSphere(float3 center, float radius, float4 planes[6])
 // 只有足迹内全部为更近的遮挡面才剔。不需要"只剔小物体"阈值（2026-08-12 移除）。
 // mip0 = 深度图 1:1 拷贝（有效层级）——选层从 mip0 起，小物体用全分辨率最精确
 // 两趟 HZB 定案（2026-08-12，S5_HZBOcclusion.md）：朴素遮挡测试——早期 HZB = 上一帧 HZB，
-// 本帧剔除直接消费；新进入视野物体区域 HZB 采样 1.0（远）→ objNear < 1.0 不剔（天然安全）。
+// 本帧剔除直接消费；新进入视野物体区域 HZB 采样 0.0（Reversed-Z 远值）→ objNear 恒 > 0 → 不剔（天然安全）。
 // @return true = 完全被挡（应剔除）；false = 可见/保守保留
 bool HZBOcclusionTest(CullData inst, ViewFrustumData viewData)
 {
@@ -111,7 +111,8 @@ bool HZBOcclusionTest(CullData inst, ViewFrustumData viewData)
         return false;
 
     // ── AABB 8 角点投影（方案 A，2026-08-12）──
-    // 世界 AABB → clip → NDC → 屏幕包围盒 + 最近深度。objNear = 8 角点 z/w 最小值（真实前表面）。
+    // 世界 AABB → clip → NDC → 屏幕包围盒 + 最近深度。
+    // Reversed-Z（2026-11-30）：深度近=1 远=0，objNear = 8 角点 z/w 的【最大值】（真实前表面）。
     float3 corners[8] = {
         inst.aabbMin.xyz,
         float3(inst.aabbMax.x, inst.aabbMin.y, inst.aabbMin.z),
@@ -129,7 +130,7 @@ bool HZBOcclusionTest(CullData inst, ViewFrustumData viewData)
     const float kHZBNearPlane = 0.5f; // 对齐 Camera.h NearPlane=0.5（远近裁剪面上下限）
     bool nearClip = false;
     float2 ndcMin = 1e9f, ndcMax = -1e9f;
-    float objNear = 1e9f; // 最近点深度（8 角点 z/w 最小值 = 真实前表面）
+    float objNear = -1e9f; // 最近点深度（Reversed-Z：8 角点 z/w 最大值 = 真实前表面）
     for (int c = 0; c < 8; ++c)
     {
         float4 cp = mul(float4(corners[c], 1.0f), viewData.viewProj);
@@ -148,7 +149,7 @@ bool HZBOcclusionTest(CullData inst, ViewFrustumData viewData)
         float2 ndc = cp.xy / cp.w; // [-1,1]
         ndcMin = min(ndcMin, ndc);
         ndcMax = max(ndcMax, ndc);
-        objNear = min(objNear, cp.z / cp.w); // [0,1]（D3D 深度 0=近 1=远）
+        objNear = max(objNear, cp.z / cp.w); // [0,1]（Reversed-Z：1=近 0=远）
     }
 
     if (nearClip)
@@ -183,23 +184,24 @@ bool HZBOcclusionTest(CullData inst, ViewFrustumData viewData)
     mipMin = min(mipMin, (int2)mipDim - 1);
     mipMax = min(mipMax, (int2)mipDim - 1);
 
-    // 采样覆盖像素 2×2，取 max（最远遮挡面）——objNear ≥ 它才剔，保守不误剔
-    // （足迹含天空/空隙：该处 HZB=远面大值 → objNear < 它 → 保留）
+    // 采样覆盖像素 2×2，取 min（最远遮挡面）——Reversed-Z 下数值越小越远，min = 该区域最远面；
+    // objNear ≤ 它才剔，保守不误剔（足迹含天空/空隙：该处 HZB=0 → objNear 恒 > 0 → 保留）
     float h00 = gHzbArray.Load(int4(mipMin.x, mipMin.y, viewData.hzbIndex, mip));
     float h10 = gHzbArray.Load(int4(mipMax.x, mipMin.y, viewData.hzbIndex, mip));
     float h01 = gHzbArray.Load(int4(mipMin.x, mipMax.y, viewData.hzbIndex, mip));
     float h11 = gHzbArray.Load(int4(mipMax.x, mipMax.y, viewData.hzbIndex, mip));
 
-    float hzbOccluder = max(max(h00, h10), max(h01, h11));
+    float hzbOccluder = min(min(h00, h10), min(h01, h11));
 
-    // HZB 空数据/极端值防御（2026-08-13）：深度图无物体写入时 mip0 全 1.0（清屏远值）——
-    // 全可见渲染后下一帧又可能全 0（近值），HZB 在极端视角下会触发"全白↔全黑"2 帧振荡。
-    // 防御：采样极端值（≥0.999 全白 / ≤0.001 全黑）→ HZB 无有效遮挡信息 →
+    // HZB 空数据/极端值防御（2026-08-13）：Reversed-Z 下清屏远值 = 0.0（无物体写入时 mip0 全 0）——
+    // 全可见渲染后下一帧又可能全 1（近值），HZB 在极端视角下会触发"全黑↔全白"2 帧振荡。
+    // 防御：采样极端值（≥0.999 全近 / ≤0.001 全远）→ HZB 无有效遮挡信息 →
     // 跳过遮挡测试保守可见（不剔）——宁可多画不可漏画。
     if (hzbOccluder >= 0.999f || hzbOccluder <= 0.001f)
         return false; // 极端值：保守可见
 
-    if (objNear >= hzbOccluder)
+    // Reversed-Z：数值更小 = 更远。objNear ≤ 最远遮挡面 → 物体整体在遮挡物之后 → 剔除
+    if (objNear <= hzbOccluder)
         return true; // 完全被挡 → 剔除
 
     return false;

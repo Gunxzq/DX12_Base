@@ -71,7 +71,7 @@ static SamplerDesc MakePresetDesc(SamplerType type) {
         desc.addressU = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
         desc.addressV = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
         desc.addressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
-        desc.comparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+        desc.comparisonFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
         desc.borderColor[0] = 1.0f;
         desc.borderColor[1] = 1.0f;
         desc.borderColor[2] = 1.0f;

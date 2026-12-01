@@ -53,6 +53,15 @@ public:
     /// @param camera 已由调用方加工好的相机（如 CameraMgr 的预测相机）
     void SetFrustum(uint32_t key, const Camera &camera);
 
+    /// 同上，并附带 HZB 元数据（阶段一 CS 据此做屏幕空间遮挡剔除，2026-11-02 恢复接线）
+    /// @param hzbIndex    HZB 数组纹理的 Slice 索引（= 视口索引；主视口 = 0）。
+    ///                    0xFFFFFFFF = 该视口不做遮挡剔除（无 HZB / 首帧 / 尺寸未就绪）。
+    /// @param hzbMipCount HZB 的 mip 层级数（CS 夹取层索引，避免越界 Load）
+    /// 注意：调用方必须保证 HZB 资源已由 HzbManager 建好且 SRV 已绑定到阶段一 t1；
+    ///       HZB 由上一帧 Opaque 深度构建（RenderPhase::HZB_Build 在 Dispatch 之后），
+    ///       首帧/重建时 HZB 被清为远值 1.0 → 不会误剔。
+    void SetFrustum(uint32_t key, const Camera &camera, uint32_t hzbIndex, uint32_t hzbMipCount);
+
     /// 同上，但只更新已存在的槽位（不隐式新增；首帧请用 SetFrustum）
     void UpdateFrustum(uint32_t key, const Camera &camera);
 

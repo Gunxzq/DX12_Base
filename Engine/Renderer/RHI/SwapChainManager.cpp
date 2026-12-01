@@ -144,7 +144,7 @@ void SwapChainManager::CreateDepthStencilView(ID3D12Device *device) {
 
     D3D12_CLEAR_VALUE optClear = {};
     optClear.Format = m_params.depthStencilFormat;
-    optClear.DepthStencil.Depth = 1.0f;
+    optClear.DepthStencil.Depth = 0.0f; // Reversed-Z：远值 = 0
     optClear.DepthStencil.Stencil = 0;
 
     CD3DX12_HEAP_PROPERTIES heapProps(D3D12_HEAP_TYPE_DEFAULT);

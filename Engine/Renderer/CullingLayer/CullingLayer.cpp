@@ -38,12 +38,22 @@ void CullingLayer::Shutdown() {
  * @attention 可以直接传递相机，内部会构建出视锥体
  */
 void CullingLayer::SetFrustum(uint32_t key, const Camera &camera) {
+    // 无 HZB 元数据（0xFFFFFFFF）→ 阶段一 CS 跳过遮挡剔除，只做视锥剔除
+    SetFrustum(key, camera, 0xFFFFFFFFu, 0u);
+}
+
+void CullingLayer::SetFrustum(uint32_t key, const Camera &camera, uint32_t hzbIndex, uint32_t hzbMipCount) {
     if (!m_spatialIndex.IsInitialized())
         return;
 
     Renderer::Frustum frustum;
 
     Renderer::FrustumUtils::BuildFromCamera(frustum, camera);
+
+    // BuildFromCamera 会把 hzbIndex 复位成 0xFFFFFFFF（无 HZB 语义），此处按调用方意图覆写。
+    // 主视口：hzbIndex = HZB 数组纹理 Slice（= 视口索引，当前 1 Slice = 主视口 → 0）。
+    frustum.hzbIndex = hzbIndex;
+    frustum.hzbMipCount = (hzbIndex == 0xFFFFFFFFu) ? 0u : hzbMipCount;
 
     m_spatialIndex.SetFrustum(key, frustum);
 }
@@ -119,6 +129,17 @@ void CullingLayer::Upload(const CullParams &params, uint32_t CullDataCount, uint
     if (viewCount > 0)
         m_currentCtx.viewFrustumsSRV = m_resources.UploadViewFrustums(viewFrustums, viewCount);
 
+    // 2026-11-02 Step 1（阴影回归）：视口数改由「实际注册的视锥数」决定，覆写调用方传入值。
+    // 此前编辑器硬编码 params.gViewCount = 1，而光源视锥（key=1）早已注册并上传，
+    // 于是阶段一 CS 只循环视口 0 → 光源视口从未参与判定（可见掩码永远只有 bit0）。
+    // 单一真相源放在这里：注册了几个视锥就判定几个视口，调用方不必同步。
+    // 上限由 SpatialHashGrid 的 kMaxCachedFrustums 保证（1 主 + 8 光源），无需再夹取。
+    // 注意：本步只让「判定」覆盖全部视口；gGroupCounts/gDrawCommands 仍是单视口语义，
+    //      光源独有的可见实例会一并计入主视口计数（绘制时被视锥裁剪，画面不变但略有浪费），
+    //      这属于 Step 2（每视口计数与前缀和）要解决的问题。
+    CullParams effectiveParams = params;
+    effectiveParams.gViewCount = viewCount;
+
     // 诊断（2026-11-01，节流 120 帧，带 flush 保证崩溃前落地）：
     // 阶段一的可见性判定完全取决于这份输入——viewBit 必须为 1（主视口 1u<<0），
     // planes 必须是归一化的 6 个不同平面（法线朝内，w 为负的偏移量）。
@@ -128,11 +149,12 @@ void CullingLayer::Upload(const CullParams &params, uint32_t CullDataCount, uint
         if ((++s_vfDiag % 120) == 1) {
             const auto &f0 = viewFrustums[0];
             Logger::Logger::GetInstance()->Info(
-                "[CullingLayer][Diag] viewFrustums={} inst={} | f0 viewBit={} hzb={}/{} | "
+                "[CullingLayer][Diag] viewFrustums={} gViewCount={} inst={} | f0 viewBit={} hzb={}/{} | "
                 "p0=({:.4f},{:.4f},{:.4f},{:.4f}) p1=({:.4f},{:.4f},{:.4f},{:.4f}) "
                 "p2=({:.4f},{:.4f},{:.4f},{:.4f}) p3=({:.4f},{:.4f},{:.4f},{:.4f}) "
                 "p4=({:.4f},{:.4f},{:.4f},{:.4f}) p5=({:.4f},{:.4f},{:.4f},{:.4f})",
-                viewCount, CullDataCount, f0.viewBit, f0.hzbIndex, f0.hzbMipCount, f0.planes[0].x, f0.planes[0].y,
+                viewCount, effectiveParams.gViewCount, CullDataCount, f0.viewBit, f0.hzbIndex, f0.hzbMipCount,
+                f0.planes[0].x, f0.planes[0].y,
                 f0.planes[0].z, f0.planes[0].w, f0.planes[1].x, f0.planes[1].y, f0.planes[1].z, f0.planes[1].w,
                 f0.planes[2].x, f0.planes[2].y, f0.planes[2].z, f0.planes[2].w, f0.planes[3].x, f0.planes[3].y,
                 f0.planes[3].z, f0.planes[3].w, f0.planes[4].x, f0.planes[4].y, f0.planes[4].z, f0.planes[4].w,
@@ -146,7 +168,7 @@ void CullingLayer::Upload(const CullParams &params, uint32_t CullDataCount, uint
     // 三个阶段都以地址 0 绑定 b0 → 着色器读到的 gInstanceCount/gBatchCount 全是垃圾 →
     //   阶段一 dtid 边界失效（gCullData 越界读）
     //   阶段二 for (g < gBatchCount) 单线程串行循环跑飞 → GPU 空转 → DXGI_ERROR_DEVICE_HUNG
-    m_currentCtx.cullParamsAddr = m_resources.UploadCullParams(params);
+    m_currentCtx.cullParamsAddr = m_resources.UploadCullParams(effectiveParams);
     if (m_currentCtx.cullParamsAddr == 0) {
         static bool s_warnedOnce = false;
         if (!s_warnedOnce) {

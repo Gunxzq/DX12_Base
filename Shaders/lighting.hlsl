@@ -41,7 +41,8 @@ cbuffer cbLights : register(b2)
 Texture2D gAlbedoRT : register(t20);
 Texture2D gNormalRT : register(t21);
 Texture2D gMaterialRT : register(t22);
-Texture2D gWorldPosRT : register(t23);
+Texture2D gWorldPosRT : register(t23); // 仅占位（保持描述符表/根签名对齐），PS 不采样；
+                                       // 世界坐标由 PS 内 L97-100 从 gDepthMap + gInvViewProj 重建
 Texture2D gEmissiveRT : register(t24);
 Texture2D gDepthMap : register(t25); // 主相机深度（2026-08-13：worldPos 深度重建——标准延迟光照，光照 PASS 输入主深度）
 Texture2D gSsaoMap : register(t16);

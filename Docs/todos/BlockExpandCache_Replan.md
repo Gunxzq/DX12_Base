@@ -10,6 +10,14 @@
 > `Docs/architecture/rendering/RenderPipelineSpecification.md`（渲染管线规范）、
 > 2026-08-10 引用化改造（RenderSlotCache.cpp Bucket 指针化 + m_dispatchEntries reserve）
 
+> **状态（2026-12-01 查证）：✅ 已实施完成，本文档保留为历史记录。**
+> - 代码现状：`RenderSlotCache::Rebuild` 仍以 `view<BlockComponent>` 构建 `m_blockExpanded`，
+>   Dispatch 命中块实体时按 `shaderType` 分桶 push 缓存 Entry 指针（`RenderSlotCache.cpp:24-84`）——
+>   §二 描述的"失效现象"已不存在，全仓也无相关 TODO/告警残留；
+> - 帧率：2026-08-11 日志实证 City 53-60 / City4 39-51；后续 **2026-08-27 复测 City 稳定 60 /
+>   City4 稳定 50 FPS**（`S5_HZBOcclusion.md` §七），大场景帧率不再是问题；
+> - §五 最后一项"人工编译最终确认"：以 2026-08-27 的稳定运行结果视为达成，该项关闭。
+
 ---
 
 ## 一、现状（失效前的工作）
@@ -72,7 +80,8 @@
 - [x] **实施：RenderSlotCache::m_blockExpanded**（✅ 2026-08-11）：Rebuild `view<BlockComponent>` 构建（组件指针 + blockComp 固化），Dispatch push 缓存指针零拷贝零 getComp；
 - [x] **实施：CulledSet 简洁引用**（✅ 2026-08-11）：块条目 = 块实体 ID（不预展开成员），SpatialHashGrid 查询命中块实体输出块条目（O(命中格)）；
 - [x] **编译修复**（✅ 2026-08-11）：OpaqueRenderItemBuilder.cpp 两处 `fromBlock` → `blockComp`（恢复后 Entry 用 blockComp 指针）；
-- [ ] 验证（帧率恢复 53-60 FPS ✅ 日志实证 + 缓存正确性 + City4 大图查询效率 39-51 FPS ✅ 日志实证——**待人工编译最终确认**，项目规则 AI 不编译）。
+- [x] 验证（帧率恢复 53-60 FPS ✅ 2026-08-11 日志实证 + City4 大图查询效率 39-51 FPS ✅ 日志实证；
+      **2026-12-01 关闭**：代码仍在正常工作 + 2026-08-27 复测 City 60 / City4 50 FPS 稳定，无需再等编译确认）。
 
 > **2026-08-11 终版实施完成**：块 ECS 终版落地（10 文件恢复 + 1 处编译修复），日志实证
 > City 53-60 FPS / City4 39-51 FPS（coarse 2-5 块、readback ~950 可见）。快照见

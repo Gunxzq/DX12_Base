@@ -1,6 +1,19 @@
 //***************************************************************************************
 // LightingUtil.hlsl - PBR 版本
 //***************************************************************************************
+//
+// 光源计算大一统（2026-11-30）：
+//   * 类型判别唯一依据 = Light.Type（0=Directional / 1=Point / 2=Spot）。
+//     历史实现 ComputePBR 用 `if (L.FalloffEnd > 0.0f)` 推断类型，该约定已废弃——
+//     方向光一旦携带 falloff（如 City 场景 Sun 的 1.0/30.0）就会被误判成点光源，
+//     进而用 Position(0,0,0) 算距离 → 距离衰减截断为 0 → 方向光贡献恒 0。
+//   * FalloffStart/FalloffEnd 保留，但只参与点光/聚光的衰减曲线，
+//     不再承担任何类型判别职责（方向光侧由 C++ 统一置 0，含义为「未使用」）。
+//   * 逐光源计算只有一条实现：ComputeDirectionalLightDeferred / ComputePointLightDeferred /
+//     ComputeSpotLightDeferred，由 ComputeLightContribution 按 Type 分派；
+//     原 ComputePBR 与 ComputeDirectionalLight/ComputePointLight/ComputeSpotLight 三个封装已删除。
+//
+//***************************************************************************************
 
 #ifndef LIGHTING_UTIL_HLSL
 #define LIGHTING_UTIL_HLSL
@@ -80,80 +93,6 @@ float3 GetF0(float3 albedo, float metallic)
     return lerp(0.04f, albedo, metallic);
 }
 
-// 单光源 PBR 计算
-float3 ComputePBR(Light L, Material mat, float3 pos, float3 normal, float3 toEye)
-{
-    float3 lightVec;
-    float attenuation = 1.0f;
-    float ndotl;
-    float3 lightStrength = L.Strength.xyz;
-
-    // 判断光源类型
-    if (L.FalloffEnd > 0.0f)
-    {
-        // 点光源或聚光灯
-        lightVec = L.Position.xyz - pos;
-        float d = length(lightVec);
-        if (d > L.FalloffEnd)
-            return 0.0f;
-        lightVec /= d;
-        attenuation = saturate((L.FalloffEnd - d) / (L.FalloffEnd - L.FalloffStart));
-        ndotl = max(dot(lightVec, normal), 0.0f);
-        lightStrength *= ndotl * attenuation;
-
-        // 聚光灯因子
-        if (L.SpotPower > 0.0f)
-        {
-            float spotFactor = pow(max(dot(-lightVec, L.Direction.xyz), 0.0f), L.SpotPower);
-            lightStrength *= spotFactor;
-        }
-    }
-    else
-    {
-        // 方向光
-        lightVec = -L.Direction.xyz;
-        ndotl = max(dot(lightVec, normal), 0.0f);
-        lightStrength *= ndotl;
-    }
-
-    if (ndotl <= 0.0f)
-        return 0.0f;
-
-    // 计算 PBR 所需中间值
-    float3 albedo = mat.BaseColor.rgb;
-    float metallic = mat.Metallic;
-    float roughness = mat.Roughness;
-    float ambient = mat.Ambient;
-
-    float3 F0 = GetF0(albedo, metallic);
-    float3 H = normalize(toEye + lightVec);
-    float NdotV = max(dot(normal, toEye), 0.0f);
-    float NdotH = max(dot(normal, H), 0.0f);
-    float VdotH = max(dot(toEye, H), 0.0f);
-
-    // 1. Cook-Torrance BRDF 高光项
-    float NDF = DistributionGGX(normal, H, roughness);
-    float G = GeometrySmith(normal, toEye, lightVec, roughness);
-    float3 F = FresnelSchlick(VdotH, F0);
-
-    float3 numerator = NDF * G * F;
-    float denominator = 4.0f * NdotV * ndotl + 0.0001f;
-    float3 specular = numerator / denominator;
-
-    // 2. 漫反射项 (能量守恒)
-    float3 kD = (1.0f - F) * (1.0f - metallic);
-    float3 diffuse = kD * albedo / PI;
-
-    // 3. 最终贡献
-    return (diffuse + specular) * lightStrength;
-}
-
-// 方向光封装
-float3 ComputeDirectionalLight(Light L, Material mat, float3 normal, float3 toEye)
-{
-    return ComputePBR(L, mat, float3(0, 0, 0), normal, toEye);
-}
-
 // 方向光 PBR（延迟渲染专用，参数来自 G-buffer，不含 Material 结构体）
 float3 ComputeDirectionalLightDeferred(Light light, float3 albedo, float metallic, float roughness, float3 N, float3 V)
 {
@@ -215,20 +154,22 @@ float3 ComputeSpotLightDeferred(Light light, float3 albedo, float metallic, floa
     float3 spotDir = normalize(light.Direction.xyz);
     float cosAngle = max(dot(-L, spotDir), 0.0f);
     float spotCone = light.SpotPower > 0.0f ? pow(cosAngle, light.SpotPower) : 1.0f;
-    if (spotCone <= 0.0f) return 0.0f;
+    if (spotCone <= 0.0f)
+        return 0.0f;
     float atten = saturate((light.FalloffEnd - dist) / (light.FalloffEnd - light.FalloffStart));
-    if (atten <= 0.0f) return 0.0f;
+    if (atten <= 0.0f)
+        return 0.0f;
 
     float NdotL = max(dot(N, L), 0.0f);
     float3 H = normalize(V + L);
     float NdotH = max(dot(N, H), 0.0f);
     float NdotV_local = max(dot(N, V), 0.0f);
+    float NdotH2 = NdotH * NdotH;
     float3 radiance = light.Strength * atten * spotCone;
     float3 F0 = lerp(0.04f, albedo, metallic);
     float3 F = F0 + (1.0f - F0) * pow(1.0f - NdotH, 5.0f);
     float a = roughness * roughness;
     float a2 = a * a;
-    float NdotH2 = NdotH * NdotH;
     float D = a2 / (3.14159f * (NdotH2 * (a2 - 1.0f) + 1.0f) * (NdotH2 * (a2 - 1.0f) + 1.0f));
     float k = (roughness + 1.0f) * (roughness + 1.0f) / 8.0f;
     float G = (NdotV_local / (NdotV_local * (1.0f - k) + k)) * (NdotL / (NdotL * (1.0f - k) + k));
@@ -238,16 +179,31 @@ float3 ComputeSpotLightDeferred(Light light, float3 albedo, float metallic, floa
     return (diffuse + specular) * radiance * NdotL;
 }
 
-// 点光源封装
-float3 ComputePointLight(Light L, Material mat, float3 pos, float3 normal, float3 toEye)
+// ============================================================================
+// 统一光源计算入口 —— 所有逐光源路径（延迟光照 / 水面 / 公告牌 / 探针捕获 /
+// 地形 / 材质预览）共用，保证类型判别与 BRDF 只有一处实现。
+//
+// 分派依据：light.Type（唯一依据）
+//   0 → Directional（无衰减，读 Direction）
+//   1 → Point      （衰减读 FalloffStart/FalloffEnd，位置读 Position）
+//   2 → Spot       （衰减 + 锥体，锥体指数读 SpotPower）
+// 其它值按 Spot 处理（与 lighting.hlsl 的 else 分支保持一致）。
+// ============================================================================
+float3 ComputeLightContribution(Light light, float3 albedo, float metallic, float roughness,
+                                float3 N, float3 V, float3 worldPos)
 {
-    return ComputePBR(L, mat, pos, normal, toEye);
-}
-
-// 聚光灯封装
-float3 ComputeSpotLight(Light L, Material mat, float3 pos, float3 normal, float3 toEye)
-{
-    return ComputePBR(L, mat, pos, normal, toEye);
+    [branch] if (light.Type == 0.0f)
+    {
+        return ComputeDirectionalLightDeferred(light, albedo, metallic, roughness, N, V);
+    }
+    else if (light.Type == 1.0f)
+    {
+        return ComputePointLightDeferred(light, albedo, metallic, roughness, N, V, worldPos);
+    }
+    else
+    {
+        return ComputeSpotLightDeferred(light, albedo, metallic, roughness, N, V, worldPos);
+    }
 }
 
 #endif // LIGHTING_UTIL_HLSL

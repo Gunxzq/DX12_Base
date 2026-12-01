@@ -131,6 +131,16 @@ bool D3D12FeatureChecker::CreateDevice(int adapterIndex, D3D_FEATURE_LEVEL minFe
         // 简化起见，这里直接使用默认适配器或重新枚举
         // 实际生产中应保存 ComPtr 或重新 EnumAdapters
         ThrowIfFailed(m_factory->EnumAdapters(adapterIndex, &adapter));
+    } else {
+        // 2026-08-13 用户定案：自动选择偏好【独立 GPU】（DedicatedVideoMemory 最大）——集显压力大
+        // 导致 GPU 状态不稳定（阴影周期闪动嫌疑），切到 MX330 独显（Intel Iris Xe=集显内存小）。
+        // 原逻辑：adapterIndex=-1 → adapter 空 → D3D12CreateDevice(nullptr) 用系统默认（通常集显）。
+        int best = 0;
+        for (size_t i = 1; i < m_adapters.size(); ++i) {
+            if (m_adapters[i].desc.DedicatedVideoMemory > m_adapters[best].desc.DedicatedVideoMemory)
+                best = static_cast<int>(i);
+        }
+        ThrowIfFailed(m_factory->EnumAdapters(static_cast<UINT>(best), &adapter));
     }
 
     HRESULT hr = D3D12CreateDevice(adapter.Get(), minFeatureLevel, IID_PPV_ARGS(m_device.GetAddressOf()));

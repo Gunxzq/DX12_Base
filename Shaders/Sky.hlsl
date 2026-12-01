@@ -39,9 +39,14 @@ VertexOut VS(VertexIn vin)
 	// 始终让天空盒围绕相机 (天空盒随相机移动)
 	posW.xyz += gCameraPos;
 
-	// 关键技巧: 设置 z = w，使得 z/w = 1
-	// 这样天空盒始终位于远平面，不会被其他物体遮挡
-	vout.PosH = mul(posW, gViewProj).xyww;
+	// 关键技巧：把深度钉在【远平面】，天空盒才不会被其他物体遮挡。
+	// Reversed-Z（2026-11-30 迁移）：近=1 / 远=0，因此这里必须置 z = 0；
+	//   正常 Z 时代用的是 `.xyww`（z/w = 1 = 远平面），迁移后 1 变成近平面 →
+	//   天空盒会以最近深度通过 GREATER_EQUAL 并（深度写入 ALL）覆盖整个场景。
+	//   w 保持不变，透视插值/裁剪行为与原来一致。
+	float4 clipPos = mul(posW, gViewProj);
+	clipPos.z = 0.0f; // 远平面（Reversed-Z）
+	vout.PosH = clipPos;
 
 	return vout;
 }

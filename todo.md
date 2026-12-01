@@ -1,125 +1,68 @@
-# 待办清单
-
-> 根目录工作跟踪，详细文档见 `Docs/todos/`
+### 现存问题记录（2026-08-26）
 
 ---
 
-## 编辑器多堆策略（进行中）
+#### 一、已定位但未完全解决的核心问题
 
-### 设计决策
-
-**隐式多堆 + 运行时模式标志**：堆策略由 `HeapMode` 在初始化时决定，而非编译时。
-
-```
-                    Game 模式           Editor 模式
-    Debug           多堆 ✅             多堆 ✅
-    Release         单堆 ✅             多堆 ✅ (必须!)
-```
-
-- 调用方通过 `HeapTag` 枚举标识自己所属的堆域，不关心底层策略
-- `HeapMode::Single`：所有 `HeapTag` 映射到同一个全局物理堆（Release Game）
-- `HeapMode::Multi`：每个 `HeapTag` 对应独立物理堆（Editor / Debug Game）
-
-### 实现步骤
-
-| # | 步骤 | 说明 | 涉及文件 |
-|:-:|:-----|:------|:---------|
-| 1 | 定义 `HeapTag` 枚举 + `HeapMode` 枚举 | 标识各个堆域和运行模式 | `DescriptorHeapCollection.h` |
-| 2 | 改造 `DescriptorHeapCollection` | 内部支持 tag→多堆映射 + Mode 开关 | `DescriptorHeapCollection.h/.cpp` |
-| 3 | 迁移调用方 | 所有 `Allocate(PartitionType)` → `Allocate(HeapTag, PartitionType)` | 全局搜索 `Allocate` 调用点 |
-| 4 | 编辑器 Viewport Pass | `HeapTag::EditorViewport` 独立堆，离屏 RT + 渲染 | 新建 |
-| 5 | 验证 | 编辑器模式多堆分配 + 渲染正确性 | — |
-
-### 相关文档
-
-- `Docs/architecture/Editor.md` 第2节 — 多堆策略完整方案
-- `Engine/Resource/Core/DescriptorHeapCollection.h` — 当前实现
+**1. RingBuffer 回绕后描述符（SRV/UAV）未及时刷新**
+- **根因**：描述符（`FirstElement`）在创建时基于当时的物理偏移计算，回绕后数据写到新的物理地址，但描述符仍指向旧偏移，导致 GPU 读到错误数据。
+- **已修复部分**：描述符已改为每帧幂等重建（`Upload` 在 `FrameSync` 中 `SetCullData` 后执行），日志确认时序正确。
+- **遗留风险**：如果未来有新的 RingBuffer 消费者，必须同样遵循“分配 → Set地址 → Upload重建描述符”的时序。
 
 ---
 
-## 其他待办（摘要）
+#### 二、资源获取与匹配隐患
 
-详见 `Docs/todos/remaining_issues.md`。
+**2. `GetBufferResource` 与地址可能不匹配**
+- 当前实现中，`Upload` 使用 `frameResMgr->GetBufferResource("CullData")` 获取资源，但 `m_cullDataAddr` 可能属于其他段（如扩容后 `currentSegment` 改变）。
+- **潜在问题**：如果 `Allocate` 失败复用旧地址，但 `GetBufferResource` 返回新段，会导致描述符指向错误资源。
+- **建议**：添加按地址查找资源的方法，或用 `m_cullDataRes`（`SetCullData` 传入）代替。
 
-| 优先级 | 任务 |
-|:------:|:-----|
-| P1 | DxMeshLoader 完整实现（骨骼数据路径） |
-| P1 | 去掉 Shaders POST_BUILD 复制 |
-| P2 | 公告牌手动放置（JSON 驱动） |
-| P2 | AssetManager 注册表模式 |
-| P3 | 蒙皮角色 JSON 加载 |
-
----
-
-## 事件系统文档差异（待确认）
-
-Blog 事件系统文档（`blog/src/posts/DX12Engine/EventSystem/`）中描述的若干功能与实际代码存在差异，需在架构确定后统一修正：
-
-| 功能 | Blog 描述 | 实际状态 | 决策 |
-|:-----|:----------|:---------|:-----|
-| 协程挂起-唤醒 | `Schedule layer.md` 中描述 `ctx.suspend()` | 不存在，FrameDriver 无此机制 | ❓ 未来是否实现？ |
-| 双缓冲 Transform | `EventSystem.md` 中 `RenderTransform` + `std::swap(front, back)` | `TransformComponent` 为简单结构体，无双缓冲 | ❓ 未来是否引入？ |
-| 静态分片 | 按 Entity ID 哈希分片，零锁竞争 | 不存在 | ❓ 未来是否引入？ |
-| 渲染数据分级 | 🔴一级/🟡二级/🟢三级 分级策略 | 不存在 | ❓ 未来是否引入？ |
-| ECS 组件名称 | `Position`, `Velocity`, `RenderMesh`, `Health` | `TransformComponent`, `MeshComponent` 等 | ❓ 是否改名？ |
-| MessageDispatcher | 5 篇文章均未提及 | 事件系统对外唯一接口 | ✅ 需补充文档 |
-| API 名称 | `MessageBus.Post()` | `MessageDispatcher::PostEvent()` | ❓ 是否保留 Blog 的抽象名称？ |
-
-> **建议**：等功能架构确定后再统一修正，当前 Blog 文章可视为"设计蓝图"。
+**3. 扩容时地址切换的同步问题**
+- 扩容后，`FrameResourceManager::currentSegment` 更新，但 `CullingRenderer` 中缓存的 `m_cullDataAddr` 等可能仍是旧段地址（如果分配失败复用了旧值）。
+- **建议**：分配成功后立即更新 `m_cullDataAddr`，并确保 `GetBufferResource` 返回匹配的资源。
 
 ---
 
-## 资源系统文档差异（待确认）
+#### 三、数据残留与零初始化
 
-Blog 资源系统文档（`blog/src/posts/DX12Engine/ResourceSystem/ResourceManager.md`）描述的统一资源管理器与实际代码不符：
-
-| 功能 | Blog 描述 | 实际状态 | 决策 |
-|:-----|:----------|:---------|:-----|
-| 资源管理器架构 | 单一 `ResourceManager` + `HandlePool` + `DataPool` | 多个独立管理器：`TextureManager`、`GeometryResourceManager`、`MaterialManager`、`SkeletonManager` | ❓ 未来是否统一？ |
-| 句柄格式 | 18-bit Index + 10-bit Generation + 4-bit AllocatorID | 各管理器使用独立句柄类型（`TextureHandle`、`GeometryHandle`、`MaterialHandle`） | ❓ 是否统一句柄格式？ |
-| 数据池 | `DataPool` 大块内存页 + 碎片整理 | 无统一 DataPool，各管理器管理自己的数据 | ❓ 未来是否引入？ |
-| 与 GpuResourceManager 关系 | 未提及 | 实际是协作模式，资源管理器释放槽位，GpuResourceManager 统一释放 GPU 资源 | ❓ 是否补充？ |
-
-> **建议**：当前各独立管理器工作正常，统一方案需等架构决策。
+**4. RingBuffer 回绕后残留数据**
+- 回绕后，物理偏移 0 处可能残留旧帧数据，虽然描述符重建后指向新数据，但 UAV 缓冲（如 `DrawCommandsUAV`）的部分区域可能未被完全覆盖，导致间接绘制参数中包含垃圾值。
+- **建议**：在回绕分支中，对 `m_mappedData`（UPLOAD 堆）清零；对 DEFAULT 堆，使用 `ClearUnorderedAccessViewUint` 或 `CopyBufferRegion` 从零缓冲覆盖。
 
 ---
 
-## 渲染器文档差异（待确认）
+#### 四、LightManager 的独立 RingBuffer 问题
 
-Blog 渲染器文档（`blog/src/posts/DX12Engine/DX12Core/Renderer/Renderer.md`）列举的渲染器与实际代码不符：
-
-| 渲染器 | Blog 列出 | 实际存在 | 说明 |
-|:-------|:---------:|:--------:|:-----|
-| OpaqueRenderer | ✅ | ✅ | 匹配 |
-| ShadowRenderer | ✅ | ✅ | 匹配 |
-| SkyboxRenderer | ✅ | ✅ `SkyRenderer` | 名称不同 |
-| TransparentRenderer | ✅ | ❌ | 不存在 |
-| UIRenderer | ✅ | ❌ | 不存在 |
-| ParticleRenderer | ✅ | ❌ | 不存在 |
-| PostProcessRenderer | ✅ | ❌ | 不存在 |
-| SkinnedRenderer | ❌ | ✅ | Blog 未列出 |
-| LightingRenderer | ❌ | ✅ | Blog 未列出 |
-| SsaoRenderer | ❌ | ✅ | Blog 未列出 |
-| TerrainRenderer | ❌ | ✅ | Blog 未列出 |
-| WaterRenderer | ❌ | ✅ | Blog 未列出 |
-| BillboardRenderer | ❌ | ✅ | Blog 未列出 |
-| ReflectionProbeRenderer | ❌ | ✅ | Blog 未列出 |
-| GridRenderer | ❌ | ✅ | Blog 未列出 |
-
-> **建议**：Blog 的渲染器列表可能是早期设计，实际渲染器已大幅扩展。
+**5. LightManager 内部 RingBuffer 回收失效**
+- `LightManager::UpdateAndUpload` 中调用 `Reclaim(fence)` 使用当前帧 `fence`（未完成），导致回收无效。
+- 已通过外部 `BeginFrame(completedFence)` 修复，但 `LightManager` 仍每帧可能分配 `LightConstants`（由于 `m_lightDirty` 被错误置脏）。
+- **建议**：确保 `RebuildShadowConstants` 不再置脏 `m_lightDirty`，并检查 `SetAmbientLight` 等是否每帧无条件置脏。
 
 ---
 
-## 插值系统文档差异（待确认）
+#### 五、架构与代码质量
 
-Blog 插值系统文档（`blog/src/posts/DX12Engine/Interpolation.md`）描述的 `SynchronizationLayer` + 插值系统在当前代码中不存在：
+**6. 描述符重建与分配逻辑分散**
+- 当前 `Upload` 在 `Immediate` 和 `FrameSync` 两个地方调用，虽然已移除 `Immediate` 中的调用，但架构上仍易混淆。
+- **建议**：统一在 `FrameSync` 中完成所有 RingBuffer 分配、地址设置、描述符重建，避免时序依赖。
 
-| 功能 | Blog 描述 | 实际状态 | 决策 |
-|:-----|:----------|:---------|:-----|
-| SynchronizationLayer | 独立同步层，管理状态快照和 Fence 检查 | 不存在 | ❓ 未来是否实现？ |
-| InterpolationSystem | 双缓冲插值，TimeLerp 计算 | 不存在 | ❓ 未来是否实现？ |
-| 状态快照 | `GetStateSnapshot(sequenceId)` 接口 | 不存在 | ❓ 未来是否引入？ |
+**7. 缺乏自动化验证**
+- 没有单元测试或集成测试来验证 RingBuffer 回绕、扩容、描述符重建的正确性。
+- **建议**：添加模拟测试，检查 `byteOffset` 是否按 stride 对齐，以及回绕后 `firstElement` 是否正确。
 
-> **建议**：当前渲染使用 ECS 组件的直接数据，插值系统需等渲染管线稳定后再设计。
+---
 
+#### 六、性能与优化
 
+**8. 每帧全量重建描述符的性能开销**
+- 当前每帧重建所有描述符（CullData、DrawCommandsUAV、CompactInstanceData、段表 SRV），可能造成 CPU 开销。
+- **建议**：仅当分配地址变化时重建（但逻辑复杂），或接受当前开销。
+
+---
+
+### 优先级建议
+
+1. **高**（影响正确性）：资源匹配、数据残留、LightManager 回收。
+2. **中**（影响稳定性）：扩容同步、描述符重建统一。
+3. **低**（优化）：性能开销、自动化测试。

@@ -38,9 +38,21 @@ public:
         Albedo = 0,   // R8G8B8A8_UNORM
         Normal = 1,   // R16G16B16A16_FLOAT（世界空间法线）
         Material = 2, // R8G8B8A8_UNORM（R=Metallic, G=Roughness, B=AO）
-        WorldPos = 3, // R16G16B16A16_FLOAT
+        WorldPos = 3, // R16G16B16A16_FLOAT（绝对世界坐标，w 恒 1.0）
         Emissive = 4, // R11G11B10_FLOAT（自发光 HDR）
     };
+
+    // WorldPos 槽位的使用约束（2026-12-01 记录，勿据此槽位做数据依赖）：
+    //   - 内容是「世界矩阵 × 局部顶点位置」的**绝对**世界坐标（color.hlsl:69-70 → :170；
+    //     skinned.hlsl:71-73/:178、Terrain.hlsl:343-344/:452 同语义），w 通道恒 1.0（白耗 2B/px）。
+    //   - 格式 R16G16B16A16_FLOAT 是**半精度**（10 位尾数），绝对精度随坐标量级线性变差：
+    //     [16,32) → ULP 0.0156；[512,1024) → 0.5；[1024,2048) → 1.0。
+    //     City 级场景（X≈1309~1752）量化步长约 1 世界单位 → 不足以驱动光照/反射计算。
+    //   - 故 Lighting 与 SSR 均**不读**该槽位，一律从深度 + gInvViewProj 重建世界坐标
+    //     （lighting.hlsl:95-100、SSR.hlsl:47-51）——重建精度优于半精度存储且省一条 MRT 读取。
+    //   - 该槽位当前仅用于世界坐标调试的视觉验证（RenderDoc 观察），不承担运行时数据源职责。
+    //     若将来需要逐像素位置数据源，应改为存储**相机相对**坐标（worldPos - cameraPos，
+    //     量级通常 < 200，16F ULP 仅 0.03~0.12），而非扩大格式到 R32G32B32A32_FLOAT。
 
     /// 资源格式描述
     struct Desc {

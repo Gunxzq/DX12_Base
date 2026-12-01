@@ -4,6 +4,7 @@
 #include "Logger/Logger.h" // 诊断日志完整定义（2026-08-09；RendererInstance 无 GetLogging 接口）
 #include "Renderer/PipelineLayer/BindSlot.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
+#include "Renderer/RHI/DepthConvention.h" // Reversed-Z 投影封装（禁止直接调 XMMatrix*LH）
 #include "Renderer/RenderItemBuilder/OpaqueRenderItemBuilder.h" // OpaqueIndirectCommand + BuildOpaqueIndirectCommandSignatureDesc（2026-08-18 无桶流程：命令结构归属构建器）
 #include "Renderer/Utils/GeometryGenerator.h"
 #include "Renderer/Utils/ShaderUtils.h"
@@ -81,7 +82,7 @@ void OpaqueRenderer::OnResize(uint32_t width, uint32_t height) {
     }
 
     float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
-    m_projectionMatrix = XMMatrixPerspectiveFovLH(XM_PIDIV4, aspectRatio, 1.0f, 1000.0f);
+    m_projectionMatrix = Depth::PerspectiveFovLH(XM_PIDIV4, aspectRatio, 1.0f, 1000.0f);
 }
 
 void OpaqueRenderer::Update(float deltaTime) {

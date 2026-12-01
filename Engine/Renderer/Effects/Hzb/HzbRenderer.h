@@ -42,10 +42,16 @@ public:
      * @param mipCount  总 mip 层级数（含 mip0）
      * @param width     深度图宽度（mip0 尺寸）
      * @param height    深度图高度
+     * @param sliceCount    数组层数（= 视口数；当前 1。Dispatch 的 z 维度）
+     * @param reduction 归约运算（**直传着色器的 gReduction，本层不做语义推导**）：
+     *                  0 = Min → cell 内最远面（保守遮挡剔除；Reversed-Z 下数值越小越远）
+     *                  1 = Max → cell 内最近面（射线步进空域跳过；Reversed-Z 下数值越大越近）
+     * 内容恒为 **NDC 原样值**（2026-12-01 定案：构建端不做深度线性化，
+     * "是否需要线性化"由消费端在比较的那一刻自己处理）。
      */
     void Execute(CommandList &cmd, ID3D12Resource *depthRes, D3D12_GPU_DESCRIPTOR_HANDLE depthSRV,
                  ID3D12Resource *hzbRes, const std::vector<D3D12_GPU_DESCRIPTOR_HANDLE> &mipUAVs, uint32_t mipCount,
-                 uint32_t width, uint32_t height);
+                 uint32_t width, uint32_t height, uint32_t sliceCount = 1, uint32_t reduction = 0);
 
 private:
     bool CreatePipeline();

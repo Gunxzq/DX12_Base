@@ -123,6 +123,33 @@ gDrawCommands[groupId].drawArgs.startInstance = gGroupOffsets[groupId];  // Star
 > 已回退。命令签名去掉 CONSTANT 后 `pRootSignature` 必须传 `nullptr`，否则
 > `CreateCommandSignature` 直接失败（本次一并踩到并记录）。
 
+### 缺陷 6：HZB 遮挡剔除链路「断电」（hzbIndex 恒 0xFFFFFFFF + SRV 视图不匹配）
+
+`S5_HZBOcclusion.md` 记录 2026-08-27 时 HZB 剔除「✅ 完全正常化」，但迁移后的实现里
+**没有任何代码把 HZB 元数据写进视锥**：
+
+```cpp
+// Frustum.h:35        uint32_t hzbIndex = 0xFFFFFFFF;   // 默认「无 HZB」
+// Frustum.cpp:127     out.hzbIndex = 0xFFFFFFFF;        // 每次构建都复位
+// Frustum.cpp:280     data.hzbIndex = frustum.hzbIndex; // 原样传播
+// 全仓再无其它赋值点（HEAD 旧实现同样只有这三处）
+```
+
+于是阶段一 CS 的 `HZBOcclusionTest` 首行判断 `hzbIndex == 0xFFFFFFFF` 恒成立 →
+**直接返回 false，遮挡测试从未执行**。HZB 资源、SRV 绑定（阶段一 t1 ← 描述符表 2）、
+进入/退出屏障其实都接好了，唯独这个标志位没人写 —— 链路只差最后一环。
+
+排查中还发现一个**潜伏地雷**：CS 声明的是
+
+```hlsl
+Texture2DArray<float> gHzbArray : register(t1);
+... gHzbArray.Load(int4(px, py, viewData.hzbIndex, mip));
+```
+
+而 `HzbManager` 建的是 `D3D12_SRV_DIMENSION_TEXTURE2D`（非数组视图）。因为 `hzbIndex`
+恒为 0xFFFFFFFF，这段 Load 从未执行，所以问题一直没有暴露；一旦按设计把 `hzbIndex` 置为
+真实 Slice，就会对非数组 SRV 做数组 Load → GPU 校验报错/未定义行为。
+
 ## 修复
 
 | # | 缺陷 | 修复点 |
@@ -132,6 +159,7 @@ gDrawCommands[groupId].drawArgs.startInstance = gGroupOffsets[groupId];  // Star
 | 3 | CullData 布局 | 填充全部删除（C++/HLSL 同步）：`worldPos(0-15) viewMask(16-19) castsShadow(20-23) groupId(24-27) srcSlot(28-31) aabbMin(32-47) aabbMax(48-63)` = **64B**，两个 `float4` 天然 16B 对齐，无需任何填充；`static_assert(sizeof == 64)` |
 | 4 | 视锥平面 | `BuildFromMatrix` 改用**角点法**（逆 VP 反投影 8 角点 → `ComputePlanesFromCorners`）作权威来源，行提取仅保留为 `det==0` 的兜底 |
 | 5 | 偏移双通道 | 偏移只走 `startInst`（命令签名 CONSTANT → b4 `gStartInstance`），`StartInstanceLocation` 恒 0；`color.hlsl` 的 VS 读 `gCompactInstanceList[gStartInstance + instanceID]` |
+| 6 | HZB 链路断电 | ①`CullingLayer::SetFrustum` 新增带 `hzbIndex`/`hzbMipCount` 的重载（2 参版委托为 `0xFFFFFFFF`=禁用）；②`EditorOctreeCullingSystem` 注册主视锥时从 `HzbManager` 取 Slice=0 与 `mipCount`，未就绪则传 `0xFFFFFFFF` 安全降级；③`HzbManager` 新增 `Texture2DArray` 视图 SRV（`m_srvArraySlot` + `GetHzbArraySRV()`），剔除 dispatch 改绑该数组视图，SSR/水面继续用原 `Texture2D` 视图 |
 
 配套的构建器视锥注入口也做了自检清理：构建器视锥此前是 `Frustum &frustum;`（未初始化的引用）
 + 旧成员式 `BuildFromCamera` + 未定义的 `dt`，本次改为局部对象 + `FrustumUtils::BuildFromCamera`。

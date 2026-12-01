@@ -58,7 +58,8 @@ public:
     void BeginCapture(CommandList &cmdList, ID3D12Resource *cubemapResource, D3D12_CPU_DESCRIPTOR_HANDLE cubemapRTV,
                       D3D12_CPU_DESCRIPTOR_HANDLE depthDSV, uint32_t faceWidth, uint32_t faceHeight,
                       D3D12_GPU_VIRTUAL_ADDRESS captureCBAddress, D3D12_GPU_VIRTUAL_ADDRESS lightCBAddress,
-                      D3D12_GPU_DESCRIPTOR_HANDLE materialBufferSRV, D3D12_GPU_DESCRIPTOR_HANDLE textureHeapStart);
+                      D3D12_GPU_DESCRIPTOR_HANDLE materialBufferSRV, D3D12_GPU_DESCRIPTOR_HANDLE textureHeapStart,
+                      ID3D12Resource *depthResource = nullptr);
 
     /// 结束当前探针的捕获
     void EndCapture(CommandList &cmdList);
@@ -99,6 +100,7 @@ private:
     // 当前捕获状态
     bool m_inCapture = false;
     ID3D12Resource *m_captureResource = nullptr;
+    ID3D12Resource *m_captureDepthResource = nullptr;
     uint32_t m_faceWidth = 0;
     uint32_t m_faceHeight = 0;
 };

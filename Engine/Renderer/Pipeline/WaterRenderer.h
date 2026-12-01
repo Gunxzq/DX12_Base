@@ -32,7 +32,10 @@ public:
     void BeginFrame(CommandList &cmdList, D3D12_GPU_VIRTUAL_ADDRESS passConstantsAddress,
                     D3D12_GPU_VIRTUAL_ADDRESS lightCBAddress, D3D12_GPU_DESCRIPTOR_HANDLE materialBufferSRV,
                     D3D12_GPU_VIRTUAL_ADDRESS waterCBAddress, D3D12_GPU_DESCRIPTOR_HANDLE textureHeapStart,
-                    D3D12_GPU_DESCRIPTOR_HANDLE depthSRV = D3D12_GPU_DESCRIPTOR_HANDLE{});
+                    D3D12_GPU_DESCRIPTOR_HANDLE depthSRV = D3D12_GPU_DESCRIPTOR_HANDLE{},
+                    D3D12_GPU_DESCRIPTOR_HANDLE hzbSRV = D3D12_GPU_DESCRIPTOR_HANDLE{},
+                    D3D12_GPU_DESCRIPTOR_HANDLE sceneColorSRV = D3D12_GPU_DESCRIPTOR_HANDLE{},
+                    D3D12_GPU_DESCRIPTOR_HANDLE ssrReflectionSRV = D3D12_GPU_DESCRIPTOR_HANDLE{});
 
     void DrawWater(CommandList &cmdList, Resource::GeometryHandle geometryHandle, const DirectX::XMMATRIX &worldMatrix,
                    D3D12_GPU_VIRTUAL_ADDRESS objectCBAddress, D3D12_GPU_DESCRIPTOR_HANDLE envMapSRV);

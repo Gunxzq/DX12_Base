@@ -1,9 +1,14 @@
 # 两趟 HZB 遮挡剔除设计（Two-Pass HZB Occlusion Culling）
 
-> **状态（2026-08-27 更新）**：✅ **剔除能力完全正常化**（用户确认验证：运行时无异常；
-> **City 稳定 60 FPS**、**City4（未做块分割处理）稳定 50 FPS**）——§七 人工编译验证（剔除部分）
-> 与帧率复测两项就此关闭。⏸ **SSR 当前不可用**——HZB 消费端 SSR 暂不活跃（§4.3）；§七收尾项与
-> `SSR_Todo.md` P3（水面倒影视角稳定性重验证）挂起待 SSR 恢复。
+> **状态（2026-12-01，现行）**：
+> - **剔除能力已正常化**：2026-08-27 人工验证运行时无异常，City 稳定 60 FPS / City4 稳定 50 FPS，帧率复测关闭；
+> - **HZB 内容为深度图原样 NDC 值**（Reversed-Z：1=近、0=远），构建端不做深度线性化
+>   （`HzbDepthSpace` / `gStoreNearest` / `gLinearize` / 构建端 `depthMul`·`depthAdd` 已删除）；
+>   需要线性化的一方在**比较那一刻**自行转换（SSR 用 `LinearizeNdc` 转米）；
+> - **两条链的归约互不可替代**：剔除链 `Min`（Farthest = cell 内**最远**面）、SSR 射线链 `Max`
+>   （Nearest = cell 内**最近**面）。Reversed-Z 没有合并两者，只是把角色对调；
+> - **SSR 消费本帧射线链**：`RenderPhase::SSR` 以分层 DDA 做空域跳过（粗层整格跳过 + 格内逐 texel 精判），
+>   见 `Docs/todos/SSR_Roadmap_20261130.md` 阶段 B 与 `Docs/architecture/rendering/HzbChainModel.md`。
 >
 > 创建：2026-08-12。本设计为 GPU 驱动剔除的 L3 遮挡层方案——**确认当前架构即标准两趟
 > （早期/晚期 HZB）形态，无需 PrePassDepth**。早期 HZB = 上一帧 HZB（Opaque 后构建），
@@ -183,7 +188,7 @@ FIFO），帧 N 的 PrePass 读 gAppend 时，内容天然是帧 N-1 CS_Culling 
 | 消费者 | 版本 | 说明 |
 |:--|:--|:--|
 | CS_Culling（PrePass） | 上一帧 HZB（早期） | 核心消费方 ✅ |
-| SSR（Lighting 后） | 本帧 HZB（晚期，Opaque 后构建） | 含完整深度 ✅（2026-08-27：SSR 当前不可用，此消费者暂不活跃） |
+| SSR（Lighting 后） | 本帧 HZB（晚期，Opaque 后构建） | 含完整深度 ✅（SSR 已消费本帧射线链，见顶部状态） |
 | 接触阴影（未来） | 本帧 HZB | 同 SSR 语义 |
 
 ---
@@ -258,15 +263,11 @@ FIFO），帧 N 的 PrePass 读 gAppend 时，内容天然是帧 N-1 CS_Culling 
       清理旧字段注释逻辑——仅保留朴素 AABB 投影 → mip → 4 采样比较 + 写死 `kHZBNearPlane`。
       帧率回归（60→40-47 FPS）确认为多余字段填充 CPU 端开销，移除后恢复（§1.3/§五）；
 - [x] **人工编译验证**（项目规则 AI 不编译；**2026-08-27 用户确认**：运行时无异常、剔除能力完全正常化——
-      旋转/俯仰/高度跃升新物体不误剔、俯视远处物体不闪烁 ✅；⏸ SSR 合成（Y 翻转后）与 RenderDoc 确认
-      HZB 内容待办——SSR 当前不可用）；
+      旋转/俯仰/高度跃升新物体不误剔、俯视远处物体不闪烁 ✅；SSR 侧（生成链路 + HZB 消费）另行验证可用）；
 - [x] **帧率复测**（2026-08-13 诊断；**2026-08-27 关闭**：City 稳定 60 FPS、City4（未做块分割处理）
       稳定 50 FPS，帧率下降未复现）。原记录：City 场景帧率下降 60→40-47 FPS，疑为候选实例数激增
       （Verify total 354~467→1170~1404）——剔除率正常（41.7~64.4% vs 基线 28.8~65.1%），
-      非 HZB/SSR 回归（详见 SSR_Todo.md 帧率诊断记录）；
-- [ ] **验证后收尾**：若水面倒影视角稳定性恢复，关闭 SSR_Todo.md P3。
-      （2026-08-27：⏸ 挂起——剔除能力已完全正常化，但 SSR 当前不可用，水面倒影视角稳定性
-      （依赖 SSR）重验证挂起，SSR_Todo.md P3 保持开放）
+      非 HZB/SSR 回归；
 
 ---
 

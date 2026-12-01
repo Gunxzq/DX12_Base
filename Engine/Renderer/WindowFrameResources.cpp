@@ -255,7 +255,7 @@ void WindowFrameResources::AllocateResources(uint32_t width, uint32_t height) {
 
         D3D12_CLEAR_VALUE clearVal = {};
         clearVal.Format = m_desc.depthFormat;
-        clearVal.DepthStencil.Depth = 1.0f;
+        clearVal.DepthStencil.Depth = 0.0f; // Reversed-Z：远值 = 0（须与 ClearDepthStencilView 一致，否则驱动降速并告警）
         clearVal.DepthStencil.Stencil = 0;
 
         HRESULT hr =

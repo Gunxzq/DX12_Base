@@ -120,7 +120,7 @@ uint32_t ReflectionProbeManager::AddProbe(const DirectX::XMFLOAT3 &position, flo
 
         D3D12_CLEAR_VALUE clearValue = {};
         clearValue.Format = DXGI_FORMAT_D32_FLOAT;
-        clearValue.DepthStencil.Depth = 1.0f;
+        clearValue.DepthStencil.Depth = 0.0f; // Reversed-Z：远值 = 0
         depthDesc.clearValue = clearValue;
         depthDesc.name = L"Probe_Depth";
 

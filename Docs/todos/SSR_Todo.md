@@ -1,54 +1,41 @@
 # SSR（屏幕空间反射）待办与实施记录
 
-> **状态（2026-08-27）**：⏸ **SSR 当前不可用**——下文"已完成/修复"为历史记录；P1~P4 优化项与
-> 重验证项（含 P3 水面倒影视角稳定性）挂起待 SSR 恢复。关联帧率诊断（2026-08-13）已于 2026-08-27
-> 复测关闭（City 60 FPS 稳定 / City4 50 FPS 稳定，剔除能力完全正常化——见 `S5_HZBOcclusion.md` §七）。
->
-> 创建：2026-08-12。SSR PASS 已实现（RenderPhase::SSR 独立阶段 + 半分辨率反射图 + 全场景合成），
-> 本文件记录已完成项与后续优化项。相关：`Docs/architecture/rendering/RenderPipelineSpecification.md` §6、
-> `Docs/architecture/culling/CullingBlueprint.md` 阶段 6（L3 双时域消费）、`Docs/bugs/BugFix_HZB_NDC_UV_YFlip.md`。
+> 状态（2026-12-01 清理）：生成链路可用——`SSR.hlsl` 为**分层 DDA**（粗层按 cell 边界整格空域跳过 +
+> mip0 逐 texel 精判 + 段内二分 + 厚度/背面校验），HZB 射线链内容为深度图原样 NDC（`Nearest = max`）。
+> **全屏合成已打开**（`kSsrCompositeEnabled = true`，2026-12-01 验证无"颠倒/变灰"）；
+> **水面 SSR 已停用**（`water.hlsl` 用 `#if 0` 关闭——水面需要按自身法线/深度重算，见阶段 C）；
+> 合成权重已按现代引擎做法改为 Fresnel 驱动（移除固定的非金属 10% 折扣）。
+> 历史修复过程见 `Docs/bugs/BugFix_SSR_WaterGrayAndTrace_20261130.md`。
+> 关联：`Docs/todos/SSR_Roadmap_20261130.md`（三阶段路线）、`Docs/architecture/rendering/HzbChainModel.md`（HZB 链模型）、
+> `Docs/architecture/culling/S5_HZBOcclusion.md`（剔除侧 HZB）、`Docs/architecture/rendering/RenderPipelineSpecification.md` §6。
+> 创建：2026-08-12。
 
-## ✅ 已完成（2026-08-12）
+## ✅ 已实现
 
 | 项 | 内容 | 文件 |
 |:--|:--|:--|
 | SSR PASS | `RenderPhase::SSR` 独立阶段（Lighting 后、Transparent 前），FrameDriver 提交序列插入 | `Engine/Scheduler/RenderPhase.h`、`FrameDriver.cpp` |
 | 半分辨率反射图 | R8G8B8A8（RGB 反射色 + A 命中掩码），viewport/2，RTV/SRV（EditorViewport 堆） | `Engine/Renderer/Effects/SSR/SsrManager.h/.cpp` |
 | SSR 渲染器 | 全屏 quad（SV_VertexID，CullMode=NONE 规则 5），根签名 b0 CBV + t0-t4/t13/t14 SRV 表 | `Engine/Renderer/Effects/SSR/SsrRenderer.h/.cpp` |
-| HZB 层级步进 | 16 步像素步进（步长自适应）+ HZB mip 自适应 + 二分细化 3 次 + NDC 深度自适应误差（对齐 FlaxEngine） | `Shaders/SSR.hlsl` |
-| 命中质量 | 起点抖动（伪随机半像素）、屏幕边缘淡出（RayAttenBorder）、粗糙度阈值拒绝（0.4） | `Shaders/SSR.hlsl` |
-| 全场景合成 | `CompositePS`：基底 sceneColor 拷贝（预水快照复用）+ 反射图 + G-buffer 粗糙度 → 菲涅尔叠加写回 sceneColor | `Shaders/SSR.hlsl`、`Editor.cpp` |
-| 水面接入 | 水采样反射图（屏幕 UV 从 PosH 计算——修复世界 UV 错位根因）+ 镜面常数权重（kWaterRoughness=0.05，不依赖材质 roughness） | `Shaders/water.hlsl` |
+| **分层 DDA 遍历** | ① 粗层在 cell 边界上整格空域跳过（`dFar < cellNearest`，内容 NDC、比较前 `LinearizeNdc` 转米，跳过后基准免费标定）② 格内按 mip0 逐 texel 前进 + 符号翻转 + 二分 5 次 + 厚度/背面校验 | `Shaders/SSR.hlsl` |
+| 命中质量 | 屏幕边缘淡出（`RayAttenBorder`：`hitUV` 接近边界时掩码衰减，避免反射图边缘硬切；水侧平滑过渡到天空盒） | `Shaders/SSR.hlsl` |
+| **反射图 mip 链** | 反射图改为满链（`SsrManager`：`MipLevels` 满链 + `ALLOW_UNORDERED_ACCESS` + per-mip UAV）；`SsrMip.cs.hlsl` 逐级 2×2 盒式降采样（级间 UAV 屏障，对齐 `HzbBuild` 先例）；SRV 覆盖整链 | `SsrManager.h/.cpp`、`SsrRenderer.h/.cpp`、`Shaders/SsrMip.cs.hlsl` |
+| **粗糙度选层** | 消费端按粗糙度 `SampleLevel(..., roughness·(mipCount−1))`：合成用 `gSsrMipCount/gSsrMipScale`，水面用 `GetDimensions` 取 levels + `kWaterRoughness` | `Shaders/SSR.hlsl`、`Shaders/water.hlsl` |
+| **双边滤波上采样** | `CompositePS` 的 `BilateralReflection`：2×2 半分辨率 tap，权重取**同屏幕位置的全分辨率**法线/深度（joint bilateral：`exp(-|Δz|/tol)` × `dot(N)⁸`），压制边缘漏光 | `Shaders/SSR.hlsl` |
+| **屏幕外补偿** | 合成侧按 `(1−A)` 把环境 Cubemap 混入（根签名新增 t12 = `SkyboxManager::GetCubeSRV`，`gEnvEnabled` 门控）；水面侧原有天空盒回退本就等价于 `(1−A)` 权重 | `Shaders/SSR.hlsl`、`Shaders/water.hlsl`、`SsrRenderer.h/.cpp`、`SsrManager.h/.cpp` |
+| HZB 射线链 | `SsrManager::Initialize` 创建并持有 `Nearest(max)` 链（NDC / R32 / 全分辨率 / EveryFrame），`Shutdown` 归还 | `SsrManager.cpp`、`HzbManager.h/.cpp` |
+| 水面接入（**已停用**） | 水面 SSR 采样在 `water.hlsl` 用 `#if 0` 关闭（2026-12-01）——SSR 在水面像素拿到的是水下地面数据（水面单 RTV + `DepthWriteMask=ZERO` + SSR 在 Transparent 之前），需按阶段 C 重做；代码保留，一行可恢复 | `Shaders/water.hlsl` |
+| **全屏合成开启** | `kSsrCompositeEnabled = true`（2026-12-01 验证无历史"颠倒/变灰"）；合成权重改为 **Fresnel 驱动**（移除固定的非金属 10% 折扣），水泥正视近哑光、掠射出倒影 | `Editor/EditorLib/Core/Systems/EditorRenderPostProcessSystems.cpp`、`Shaders/SSR.hlsl` |
 | cbSSR 绑定 | root constants → CBV（UPLOAD 缓冲，RenderDoc 可见值） | `SsrManager.cpp`、`SsrRenderer.cpp` |
-| 屏障 | SSR 生成/合成/水系统全部规则 10 对称（COMMON↔PSR/RENDER_TARGET） | `Editor.cpp` |
-
-## ✅ 修复（2026-08-13）
-
-| 项 | 内容 | 文件 |
-|:--|:--|:--|
-| **SSR.hlsl Y 翻转修复** | `TraceReflection` 内 uv0/uvEnd 两处世界投影 clip→UV 加 NDC→UV Y 翻转（与 HZB 剔除同根因，见 BugFix_HZB_NDC_UV_YFlip.md）——消除"全屏 SSR 异常/颠倒" | `Shaders/SSR.hlsl` |
-| **SSR 合成重新打开** | `kSsrCompositeEnabled=true`——Y 翻转修复后重新验证全场景合成 | `Editor.cpp` |
+| 屏障 | SSR 生成/合成/水系统全部规则 10 对称（COMMON↔PSR/RENDER_TARGET） | `EditorRenderPostProcessSystems.cpp` |
 
 ## 📋 后续优化项（按优先级）
 
 | 优先级 | 项 | 说明 |
 |:--|:--|:--|
-| P1 | **双边滤波上采样** | 反射图半分辨率 → 全屏：法线/深度引导（角度差 >15° 不参与模糊），消除边缘漏光（外部参考方案 1 的"灵魂步骤"） |
-| P2 | **接触阴影** | HZB 本帧消费预留（双时域第二消费者，对齐 SSR 语义）——阴影系统接入 GPU 剔除后实施 |
-| P2 | **反射图 mip 链** | 当前 MipLevels=1（粗糙度模糊用 `1-roughness*1.2` 简化）——生成 mip 链 + 按粗糙度采样粗 mip（大型引擎标准） |
-| P3 | **屏幕外补偿** | SSR 无法覆盖屏幕外物体——边缘/未命中区域回退环境贴图增强（当前水已回退天空盒；全场景合成可加） |
-| P3 | **视角变化稳定** | 用户反馈"倒影受视角变化大"——判定为 HZB 剔除范畴；**两趟 HZB 定案（2026-08-12：早期 HZB = 上一帧 HZB，新物体区域无深度记录 → 采样 1.0 远值 → 不剔，天然安全；~~P1 俯仰膨胀保留~~〔2026-08-27 更正：P1 俯仰膨胀已于 2026-08-13 移除，见 S5_HZBOcclusion.md §1.3〕，三档联动注释停用）+ 2026-08-13 Y 翻转/角点守卫/近裁剪面/空数据防御修复 → 2026-08-27：HZB 剔除能力已完全正常化（根因已解决）；⏸ SSR 当前不可用，水面倒影视角稳定性重验证挂起（P3 保持开放）** |
-| P4 | **SSR 时序抗闪烁** | 半分辨率 + 抖动已缓解；如需更强可加时域重投影（temporal reprojection） |
+| P2 | **接触阴影** | HZB 本帧第二消费者（与射线链同源，`Nearest=max` 语义直接复用） |
+| P4 | **时域抗闪烁** | 当前无 TAA、无抖动；空间域（mip 链 + 双边滤波）已就位，时域重投影是下一顺位。顺序不能颠倒——半分辨率块状若先进历史缓冲会变拖影 |
 
-## 📋 帧率诊断记录（2026-08-13）
+## 已知问题（预期行为）
 
-- **现象**：City 场景帧率下降（SegDiag 推算 60 → 40-47 FPS），前段 60 FPS（DWM/Vsync 锁）后段走低；
-- **实证**：`Verify total` 354~467 → 1170~1404（候选实例数 3 倍激增）、`CullParams instances=1308`、Builder `bucketEntries=9005~9070/chunk`；**剔除率正常**（41.7~64.4% vs 基线 28.8~65.1%）；0 error/warning；
-- **结论**：帧率下降与**候选实例数激增**（相机进入密集区域/场景加载状态）重合，**非 HZB/SSR 代码回归**（本次 HLSL 改动均为每实例常量计算）；readback `visible > total`（255%/280%）为延迟 1 帧 + total 波动所致（非新缺陷）；
-- **待办**：同场景同相机位置复测确认；若确认为候选激增，可评估近裁剪面防御（`kHZBNearPlane=0.5`）是否过度保守导致可见数略增。（**2026-08-27 关闭**：City 稳定 60 FPS / City4 稳定 50 FPS，帧率下降未复现，剔除能力完全正常化）
-
-## 已知问题（验证中发现）
-
-- 水面倒影受视角变化影响大——判定为 HZB 剔除范畴；**两趟 HZB 定案 + 2026-08-13 Y 翻转/角点守卫/近裁剪面/空数据防御修复（见 S5_HZBOcclusion.md / BugFix_HZB_NDC_UV_YFlip.md）→ 2026-08-27：剔除能力完全正常化（根因已解决）；⏸ SSR 当前不可用，重验证挂起**；
-- SSR 反射图边缘淡出可见（预期行为，RayAttenBorder）；
 - `preWaterSceneColor`（预水快照）语义已从"水前场景"转为"SSR 合成基底"（水改用反射图，不再依赖快照）。

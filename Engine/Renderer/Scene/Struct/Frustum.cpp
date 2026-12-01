@@ -1,6 +1,7 @@
 #include "Frustum.h"
 #include "Renderer/Scene/Camera.h"
 #include "Renderer/Scene/LightManager/LightResourceTypes.h"
+#include "Renderer/RHI/DepthConvention.h" // Reversed-Z 投影封装（禁止直接调 XMMatrix*LH）
 #include <cmath>
 
 namespace DX12Engine::Renderer {
@@ -109,15 +110,15 @@ void FrustumUtils::BuildFromLight(Frustum &out, const Light &light) {
         // 方向光：正交投影（位置通常无意义，使用默认远平面大值）
         DirectX::XMVECTOR lightPos = DirectX::XMVectorSubtract(pos, DirectX::XMVectorScale(dir, range * 2.0f));
         view = DirectX::XMMatrixLookAtLH(lightPos, pos, up);
-        proj = DirectX::XMMatrixOrthographicLH(range, range, 0.1f, range * 3.0f);
+        proj = Depth::OrthographicLH(range, range, 0.1f, range * 3.0f);
     } else if (light.Type == 2.0f) {
         // 聚光：透视投影，FOV 为固定 45°（或可使用 SpotPower 推导）
         view = DirectX::XMMatrixLookAtLH(pos, DirectX::XMVectorAdd(pos, dir), up);
-        proj = DirectX::XMMatrixPerspectiveFovLH(XMConvertToRadians(45.0f), 1.0f, 0.1f, range);
+        proj = Depth::PerspectiveFovLH(XMConvertToRadians(45.0f), 1.0f, 0.1f, range);
     } else {
         // 点光（Type==1）：默认使用 90° 透视投影，面向一个面（相当于 6 面立方体贴图的一个面）
         view = DirectX::XMMatrixLookAtLH(pos, DirectX::XMVectorAdd(pos, dir), up);
-        proj = DirectX::XMMatrixPerspectiveFovLH(XM_PIDIV2, 1.0f, 0.1f, range);
+        proj = Depth::PerspectiveFovLH(XM_PIDIV2, 1.0f, 0.1f, range);
     }
 
     DirectX::XMMATRIX viewProj = DirectX::XMMatrixMultiply(view, proj);
@@ -159,10 +160,10 @@ void FrustumUtils::BuildFromCamera(Frustum &out, const Camera &cam) {
     if (cam.Type == ProjectionType::Orthographic) {
         // 【正交模式】使用 OrthoSize 和 AspectRatio 计算宽高
         float orthoWidth = cam.OrthoSize * cam.AspectRatio;
-        proj = DirectX::XMMatrixOrthographicLH(orthoWidth, cam.OrthoSize, nearZ, farZ);
+        proj = Depth::OrthographicLH(orthoWidth, cam.OrthoSize, nearZ, farZ);
     } else {
         // 【透视模式】默认路径
-        proj = DirectX::XMMatrixPerspectiveFovLH(cam.FOV, cam.AspectRatio, nearZ, farZ);
+        proj = Depth::PerspectiveFovLH(cam.FOV, cam.AspectRatio, nearZ, farZ);
     }
 
     // 5. 组合矩阵并调用通用构建方法（复用 BuildFromMatrix 提取平面）

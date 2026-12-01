@@ -1,5 +1,6 @@
 #include "CameraManager.h"
 #include "Boot/GameContext.h"
+#include "Renderer/RHI/DepthConvention.h" // Reversed-Z 投影封装（禁止再直接调 XMMatrix*LH）
 #include <DirectXMath.h>
 #include <stdexcept>
 
@@ -200,12 +201,12 @@ void CameraManager::CalculateMatrices(Camera &camera) {
     camera.ViewMatrix.r[2] = XMVectorSet(camera.Right.z, camera.Up.z, camera.Forward.z, 0.0f);
     camera.ViewMatrix.r[3] = XMVectorSet(x, y, z, 1.0f);
 
-    // 计算投影矩阵
+    // 计算投影矩阵（Reversed-Z：统一走 DepthConvention，禁止直接调 XMMatrix*LH）
     if (camera.Type == ProjectionType::Perspective) {
-        camera.ProjMatrix = XMMatrixPerspectiveFovLH(camera.FOV, camera.AspectRatio, camera.NearPlane, camera.FarPlane);
+        camera.ProjMatrix = Depth::PerspectiveFovLH(camera.FOV, camera.AspectRatio, camera.NearPlane, camera.FarPlane);
     } else {
         float orthoWidth = camera.OrthoSize * camera.AspectRatio;
-        camera.ProjMatrix = XMMatrixOrthographicLH(orthoWidth, camera.OrthoSize, camera.NearPlane, camera.FarPlane);
+        camera.ProjMatrix = Depth::OrthographicLH(orthoWidth, camera.OrthoSize, camera.NearPlane, camera.FarPlane);
     }
 
     // 计算 ViewProj 和逆矩阵

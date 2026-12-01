@@ -54,7 +54,8 @@ void WaterRenderer::EndFrame() {
 void WaterRenderer::BeginFrame(CommandList &cmdList, D3D12_GPU_VIRTUAL_ADDRESS passConstantsAddress,
                                D3D12_GPU_VIRTUAL_ADDRESS lightCBAddress, D3D12_GPU_DESCRIPTOR_HANDLE materialBufferSRV,
                                D3D12_GPU_VIRTUAL_ADDRESS waterCBAddress, D3D12_GPU_DESCRIPTOR_HANDLE textureHeapStart,
-                               D3D12_GPU_DESCRIPTOR_HANDLE depthSRV) {
+                               D3D12_GPU_DESCRIPTOR_HANDLE depthSRV, D3D12_GPU_DESCRIPTOR_HANDLE hzbSRV,
+                               D3D12_GPU_DESCRIPTOR_HANDLE sceneColorSRV, D3D12_GPU_DESCRIPTOR_HANDLE ssrReflectionSRV) {
     if (!m_pso || !m_rootSignature)
         return;
 
@@ -77,6 +78,18 @@ void WaterRenderer::BeginFrame(CommandList &cmdList, D3D12_GPU_VIRTUAL_ADDRESS p
     // 绑定场景深度 SRV (slot 7, t11,space0 — 岸线深度渐隐)
     if (depthSRV.ptr != 0) {
         cmdList.Get()->SetGraphicsRootDescriptorTable(7, depthSRV);
+    }
+    // 绑定 HZB SRV (slot 8, t12,space0 — 水面反射层级步进，HzbManager 提供)
+    if (hzbSRV.ptr != 0) {
+        cmdList.Get()->SetGraphicsRootDescriptorTable(8, hzbSRV);
+    }
+    // 绑定场景颜色 SRV (slot 9, t13,space0 — 水面反射交点采样)
+    if (sceneColorSRV.ptr != 0) {
+        cmdList.Get()->SetGraphicsRootDescriptorTable(9, sceneColorSRV);
+    }
+    // 绑定 SSR 反射图 SRV (slot 10, t14,space0 — 半分辨率反射图采样，SsrManager 生成，2026-08-12)
+    if (ssrReflectionSRV.ptr != 0) {
+        cmdList.Get()->SetGraphicsRootDescriptorTable(10, ssrReflectionSRV);
     }
 }
 
@@ -177,8 +190,11 @@ void WaterRenderer::CreateRootSignature() {
     //   slot 5: t0,space2           Texture2D gTextureMaps[] (SRV 描述符表——纹理堆)
     //   slot 6: t10,space0          环境贴图 SRV (描述符表)
     //   slot 7: t11,space0          场景深度 SRV (描述符表——岸线渐隐用)
+    //   slot 8: t12,space0          HZB SRV (描述符表——水面反射层级步进，2026-08-12)
+    //   slot 9: t13,space0          场景颜色 SRV (描述符表——水面反射交点采样，2026-08-12)
+    //   slot 10: t14,space0         SSR 反射图 SRV (描述符表——半分辨率反射图采样，SsrManager，2026-08-12)
     // ========================================================================
-    CD3DX12_ROOT_PARAMETER slotRootParameter[8];
+    CD3DX12_ROOT_PARAMETER slotRootParameter[11];
 
     CD3DX12_DESCRIPTOR_RANGE materialBufferRange;
     materialBufferRange.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 1, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND);
@@ -192,6 +208,15 @@ void WaterRenderer::CreateRootSignature() {
     CD3DX12_DESCRIPTOR_RANGE depthTable;
     depthTable.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 11, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND);
 
+    CD3DX12_DESCRIPTOR_RANGE hzbTable;
+    hzbTable.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 12, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND);
+
+    CD3DX12_DESCRIPTOR_RANGE sceneColorTable;
+    sceneColorTable.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 13, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND);
+
+    CD3DX12_DESCRIPTOR_RANGE ssrReflectionTable;
+    ssrReflectionTable.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 14, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND);
+
     slotRootParameter[0].InitAsConstantBufferView(0, 0, D3D12_SHADER_VISIBILITY_ALL);                   // b0
     slotRootParameter[1].InitAsConstantBufferView(1, 0, D3D12_SHADER_VISIBILITY_ALL);                   // b1
     slotRootParameter[2].InitAsConstantBufferView(2, 0, D3D12_SHADER_VISIBILITY_ALL);                   // b2
@@ -200,6 +225,9 @@ void WaterRenderer::CreateRootSignature() {
     slotRootParameter[5].InitAsDescriptorTable(1, &textureHeapRange, D3D12_SHADER_VISIBILITY_PIXEL);    // t0,space2
     slotRootParameter[6].InitAsDescriptorTable(1, &envMapTable, D3D12_SHADER_VISIBILITY_PIXEL);         // t10
     slotRootParameter[7].InitAsDescriptorTable(1, &depthTable, D3D12_SHADER_VISIBILITY_PIXEL);          // t11
+    slotRootParameter[8].InitAsDescriptorTable(1, &hzbTable, D3D12_SHADER_VISIBILITY_PIXEL);            // t12
+    slotRootParameter[9].InitAsDescriptorTable(1, &sceneColorTable, D3D12_SHADER_VISIBILITY_PIXEL);     // t13
+    slotRootParameter[10].InitAsDescriptorTable(1, &ssrReflectionTable, D3D12_SHADER_VISIBILITY_PIXEL); // t14
 
     // ========================================================================
     // 静态采样器 (与 OpaqueRenderer 一致)
@@ -221,7 +249,7 @@ void WaterRenderer::CreateRootSignature() {
     staticSamplers[6].Init(10, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP,
                            D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_WRAP);
 
-    CD3DX12_ROOT_SIGNATURE_DESC rootSigDesc(8, slotRootParameter, 7, staticSamplers,
+    CD3DX12_ROOT_SIGNATURE_DESC rootSigDesc(11, slotRootParameter, 7, staticSamplers,
                                             D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
 
     Microsoft::WRL::ComPtr<ID3DBlob> serializedRootSig = nullptr;
@@ -273,7 +301,7 @@ void WaterRenderer::CreatePSO() {
     D3D12_DEPTH_STENCIL_DESC depthStencilDesc = {};
     depthStencilDesc.DepthEnable = TRUE;
     depthStencilDesc.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO; // 关键：不写入深度
-    depthStencilDesc.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+    depthStencilDesc.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;
     depthStencilDesc.StencilEnable = FALSE;
     psoDesc.DepthStencilState = depthStencilDesc;
 

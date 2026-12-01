@@ -129,27 +129,17 @@ float4 PS(VSOutput input) : SV_TARGET {
 
     // ── 光照方向 ──
     float3 V = normalize(gCameraPos.xyz - input.worldPos);
-    // gLightDirection 是光照射方向（light-to-surface，如 {0,-1,0} 从上往下）
-    // ComputePBR 内部会取反得到 surface-to-light 方向用于 NdotL 计算
+    // gLightDirection 是光照射方向（light-to-surface，如 {0,-1,0} 从上往下），
+    // 方向光分支内部取反得到 surface-to-light 方向用于 NdotL 计算
     float3 L = normalize(gLightDirection.xyz);
 
-    // ── 方向光 PBR ──
-    Material mat;
-    mat.BaseColor = float4(albedo, 1.0f);
-    mat.Metallic = metallic;
-    mat.Roughness = roughness;
-    mat.Ambient = ao;
-    mat.Alpha = alpha;
-    mat.Emissive = gEmissive;
-    mat.AlphaCutoff = gExtra.x;
-
-    Light dirLight;
+    // ── 方向光 PBR（统一光源入口） ──
+    Light dirLight = (Light)0; // 预览只用方向光，其余字段显式归零避免读未初始化值
     dirLight.Strength = gLightStrength;
     dirLight.Direction = float4(L, 0.0f);
-    dirLight.FalloffEnd = 0.0f; // 方向光
-    dirLight.Type = 0;
+    dirLight.Type = 0.0f; // 类型判别唯一依据（不再用 FalloffEnd = 0 规避）
 
-    float3 direct = ComputeDirectionalLight(dirLight, mat, N, V);
+    float3 direct = ComputeLightContribution(dirLight, albedo, metallic, roughness, N, V, input.worldPos);
 
     // ── 环境反射（简化版） ──
     float3 F0 = GetF0(albedo, metallic);
