@@ -12,6 +12,115 @@
 > 另 2026-08-26 **方向定案**：4 行矩阵位置纹理（数据纹理 → 着色器实时采样解码）判定为**错误方向**，
 > 资产确定要调整——见「位置纹理定案」节。本文其余章节（二分法/方案一~三）保留为重新设计时的设计储备。
 
+> **状态（2026-12-01 更新，P0+P1 已落地）**：
+> - **几何展开由 GS 改为 VS**（`Shaders/Billboard.hlsl`）：每实例 12 顶点 = 2 平面 × 6 顶点（2 三角形），
+>   XCross 用满两个平面、其它模式第二平面退化为零面积；`BillboardRenderer` 的 PSO 去掉 GS 阶段、
+>   拓扑改 `TRIANGLE`、绘制改 `DrawInstanced(12, instanceCount)`。
+>   历史：原 GS 版本（`[maxvertexcount(8)]`）是照龙书（Frank Luna）教学写法特意实现的。
+> - **恢复可渲染（P0）**：新增 `EditorBuildBillboard`（PreRender/Worker）与
+>   `EditorBillboardRenderSystem`（`RenderPhase::Billboard`，深度**只测不写**）；
+>   `SceneConstructor` 现在从 `BillboardDesc` 建 `BillboardComponent` + `RenderSlotComponent`
+>   （单槽 `shaderType=Billboard`、空 `subMeshRanges`）。
+> - **桶模式（规则 24）**：`ShaderType::Billboard` 已进路由表（渲染器名 `billboard`），
+>   `BillboardRenderItemBuilder` 改为 `ForEachBucket("billboard")` 消费，不再用 ECS view 直接遍历。
+> - **纹理来源**：公告牌专用 `Texture2DArray`（t20）**没有供给链**（找不到 provider），PS 改为按
+>   `MaterialData.BaseColorTexIndex` 采样共享纹理堆 `gTextureMaps[]`（无贴图时纯色兜底）；
+>   专用数组的声明保留、暂未启用。
+> - **绘制形态**：**直接绘制**——不涉及间接绘制命令，与不透明实体的 `ExecuteIndirect` 完全隔离。
+> - **仍未做**：P2 GPU 剔除 + 间接入口、P3 资产化（复合资产 + City 树移出实体系统）、
+>   编辑器大纲数据视图 / 选中实体化属性卡。
+>
+> **2026-12-01 补充：公告牌是「组件标签 + JSON 校验配置」，不是按网格名识别**
+> - `SceneConstructor` **不再**按 `geometry ∈ {tree, tree2, tree5}` 之类硬编码判定（那类写法在水组件上也出现过、
+>   已被数据驱动取代）。现在只认组件：实体 JSON 里出现 `components.billboard` → 建 `BillboardComponent`
+>   + `RenderSlotComponent`（单槽 `shaderType=Billboard`）；与网格名无关。
+> - **尺寸不写死**：`billboard.width/height <= 0` 时由 `MeshComponent.localBounds × |transform.scale|` 推导
+>   （`GetBounds` 已在构造期可用），JSON 只需声明"这是公告牌"。
+> - **与网格共存的数据契约**：`mesh` 可保留（仅提供包围盒/回退），但 `mesh.materials` **必须为空**——
+>   否则会建 PBR 材质槽被网格路径绘制、公告牌不生效（`SceneConstructor` 会打 Warn 指明数据错误）。
+>   schema 已加该约束（`billboard` 存在 ⇒ `mesh.materials` maxItems 0），并放开 `mesh` + `billboard` 共存、
+>   去掉了公告牌强制 `transparent` 标签（改为按材质槽 `shaderType=Billboard` 路由）。
+> - **数据契约（schema 同步）**：`BillboardComponent` 新增/调整——`mode` 增加 `xcross`；`texture` 不再必填
+>   （纹理由材质提供）；`width/height` 默认 0 = 由网格 bounds 推导；新增 `minDistance/maxDistance`
+>   距离区间（植被必须显式给，对应网格路径的 `transform.cullDistance × maxScale`）；
+>   组件组合规则改为"`mesh` 可与 `billboard` 共存（仅提供包围盒/回退），但 `mesh.materials` 必须为空"，
+>   并去掉公告牌强制 `transparent` 标签。
+> - **City 树迁移**：3767 个树实体（tree 1393 / tree2 281 / tree5 2093）→ `mesh.materials` 清空 +
+>   `billboard: { mode: "xcross", material: "mat_5754a57993d4", minDistance: 10, maxDistance: cullDistance×maxScale }`。
+>   距离保真：原网格路径 `cullDistance = 50`（3767 个全部）→ 公告牌 `maxDistance ≈ 50`，不会因为默认 500 而多画远处树。
+>   数据产物先落 `Content/City/Scenes/City.scene.billboard.json`（自校验：3767 转换、差异仅树实体、
+>   非树实体 0 误伤、JSON 有效），由人工确认后替换 `City.scene.json`。
+> - **公告牌管理器目前不存在**（`Engine/Renderer/Scene/` 下无 `BillboardManager`）——它属于 P3 资产化那一侧
+>   （`billboardGroups` 复合资产、树移出实体系统），当前 A 阶段是"实体携带公告牌组件"的过渡形态。
+>
+> **2026-12-01 二次修正（视觉三问题）**
+> 1. **深度（已修）**：PSO 原本用 `CD3DX12_DEPTH_STENCIL_DESC(D3D12_DEFAULT)` ⇒ `DepthFunc = LESS`，
+>    但全引擎已迁移 **Reversed-Z**（`Renderer/RHI/DepthConvention.h`：比较一律 `GREATER`、远值 0）。
+>    深度测试方向反了 → 遮挡关系完全错（树穿到建筑/天空前）。现改为 `Depth::kDepthFunc`(=GREATER)，
+>    并把 `DepthWriteMask` 由 ZERO 改为 **ALL**（公告牌配合 alpha clip 视为不透明片，写深度才能树-树互相遮挡）；
+>    `RenderPhase::Billboard` 的深度屏障随之 `COMMON→DEPTH_WRITE→COMMON`（对称，规则 10）。
+> 2. **比例（已修，数据侧）**：宽高原先用 `MeshComponent.localBounds` AABB 推导，但 `tree5` 的 AABB 是
+>    **X=7.617 / Y=1.764**（顶点分布确认：120 个顶点沿 X 排成一条**横向树列**，约 10 棵），
+>    单张 XCross 套上去必然被拉扁。改为在数据里**显式写单片尺寸**（取自 `.dxmesh` 头 `boundsMin/Max`）：
+>    `tree: 1.671×1.770`、`tree2: 1.309×2.288`；**`tree5`（2093 个实体）回退为网格渲染**，
+>    留待按片拆分（每片一个公告牌实例）作为 P3 资产化的一部分。
+> 3. **颜色（已定位，待决策）**：公告牌 PS 绕过了延迟光照，二者项不一致：
+>    | 项 | 延迟光照（lighting.hlsl:141） | 公告牌 PS |
+>    |:--|:--|:--|
+>    | ambient | `ambient × albedo × ao × **ssao**` | 无 `ssao` 乘子 |
+>    | direct | ✅ | ✅ |
+>    | **reflection（环境反射）** | ✅ | ❌ 缺失 |
+>    | emissive | ✅（G-buffer Emissive 通道） | ✅ |
+>    另：`color.hlsl` 的 opaque 路径**不做 alpha clip**，公告牌 `clip(a-0.1)` → 边缘处理不一致；
+>    且树材质 `mat_5754a57993d4` 的 **`emissive = 0.54` 灰**（疑为转换把 diffuse 误当 emissive）会让树整体泛灰，
+>    在浅蓝天空背景上看起来"像和背景混色"。
+>    两条修法：**(a) 增量补**（公告牌 PS 加 SSAO t16 + 环境反射 t10，根签名加槽）或
+>    **(b) 架构对齐**（公告牌写 G-buffer 五通道 + alpha clip，由 Lighting 统一着色——颜色天然一致，且自动接入
+>    SSAO/SSR/雾；代价是 PSO 改多 MRT 并与 Opaque 同相位）。现代引擎（UE Foliage / Unity SpeedTree）走 (b)。
+>
+> **2026-12-01 三次修正（对齐"纹理色 × 光照 + 全部树公告牌化"）**
+> 1. **垂直对齐（已修，着色器）**：VS 由"以 position 为中心展开"改为**底部对齐**——
+>    `offset.y = (1 − uv.y) × height`（uv.y=1 底 → 0，顶部 → +H）。原因：网格原点在树根
+>    （`tree` 的 AABB y_min ≈ −0.03），居中展开等于把半棵树埋进地面。
+> 2. **光照结论（现代游戏对照，已按此落地）**：
+>    | 引擎 | 植被/公告牌光照 |
+>    |:--|:--|
+>    | UE Foliage / ISM（deferred） | 走 base pass **写 G-buffer** → 自动吃方向光/SSAO/反射/雾；远景 impostor 常用 Unlit |
+>    | Unity SpeedTree billboard | 默认 **Lit**（受光/雾/阴影），可切 Unlit 换性能 |
+>    ⇒ 树**应当被光照**（ambient + 方向光），但不需要 SSAO/环境反射这类细节。因此保持独立 lit PS
+>    （与延迟光照同源 `ComputeLightContribution`）是合理简化；**颜色不一致的主因是材质数据**
+>    ——`mat_5754a57993d4` 的 `emissive = 0.54` 灰（疑 X→场景转换把 diffuse 误判为 emissive），已置 **0**。
+>    若日后要求"树也吃 SSAO/SSR/雾"，再升级为 (b) 写 G-buffer。
+> 3. **全部树公告牌化（按纹理识别，已做数据侧）**：识别规则**按材质/纹理**而非几何名——
+>    凡使用 `mat_5754a57993d4`（baseColor 纹理 = `tree`）的实体一律视为树。实测该材质覆盖
+>    `tree 1393 + tree2 281 + tree5 2093`。
+>    - `tree/tree2`：原地转公告牌，尺寸 `1.671×1.770` / `1.309×2.288`。
+>    - **`tree5`（横向树列）**：120 顶点 = **5 棵 × 24 顶点**，单张 XCross 会被拉扁 →
+>      按棵**拆成 5 个实体**（局部 X 中心 −2.594 / −1.189 / −0.012 / 1.395 / 2.766，
+>      位置按 quaternion×scale 旋转缩放后叠加，尺寸 2.13~2.61 × 1.764）。
+>      副作用：实体数 6854 → **15226**（+2093×4）。彻底解法仍是 P3 资产化（一条实体 → 实例缓冲多实例）。
+>    - 校验：`billboard` 共 **12139**、仍走网格的树 **0**、非树实体未改动；源文件
+>      `City.scene.json` 未被脚本改动（产物另存 `City.scene.billboard.json`）。
+>      注：源文件本身已有 1 个重复 `persistentId`（`0000000000001be9`），非本次引入。
+>
+> **2026-12-01 四次修正：公告牌接回 GPU 剔除 + 间接绘制（与不透明实体同链路）**
+> 背景：树转公告牌后帧率跌到 30 FPS 以下。归因不是桶遍历（原 City 就有），而是**大量实体从
+> 「GPU 剔除（CullData → CS → 间接）」退回了「CPU 逐实例距离剔除 + 每帧独立实例数组上传」**。
+> 现已把公告牌接回同一条链路：
+> | 环节 | 改动 |
+> |:--|:--|
+> | 实例结构 | `InstanceData` 144→**160B**（加 `pad0` + `BillboardParams`：宽/高/模式/纹理切片），使公告牌与不透明实体**共用同一结构**（CS 阶段三按结构整体拷贝，必须同布局） |
+> | 着色器 | `Billboard.hlsl` 改读 `gCompactInstanceList[gStartInstance + instanceID]`（与 `color.hlsl` 同契约），位置取 `World[3].xyz`、宽高取 `BillboardParams`；新增 `cbuffer InstanceStart : register(b4)` |
+> | 命令 | 复用 56B `OpaqueIndirectCommand`（DRAW_INDEXED，`IndexCountPerInstance=12`）+ **静态 dummy VB/IB**（12 顶点/索引，VS 由 `SV_VertexID` 展开不读顶点数据）；命令签名唯一差异是 `CONSTANT` 目标 = 公告牌根签名 slot 9（→ b4 `gStartInstance`） |
+> | Builder | `BillboardRenderItemBuilder` 改为产出 `CullData`（球包围，中心上抬 H/2、`r=√(2W²+H²)/2`）+ `InstanceData[]` + 单条命令；`srcSlot` 在 FrameSync 合并时加不透明实例总数前缀 |
+> | FrameSync | 公告牌作为**独立段**追加 cullData/命令 + 两张段表；实例并入**同一个源实例段与紧凑列表**（CS 阶段三只绑一对 source/compact） |
+> | 渲染 | `RenderPhase::Billboard` 改 `ExecuteIndirect`（共享 `DrawCommandsUAV` 段 + 紧凑列表地址 + 对称屏障） |
+>
+> **仍需注意（未做）**：
+> - 公告牌相位仍在 **Lighting 之后** → 仍吃不到 SSAO/雾/环境反射（P3-B 决定）。
+> - CPU 侧每帧仍遍历桶并重建实例数组（12139×160B ≈ **1.9MB/帧** 上传，比旧的 388KB 更大）；
+>   要真正消除这部分，需要**静态实例缓冲（一次上传）**或资产化——即之前讨论的"数据归属"问题。
+
 ---
 
 ## 概述
@@ -49,6 +158,15 @@
 **架构归属**：
 - **LOD 代理公告牌** = 性能优化模块产物——归属 `LODComponent`（渲染系统按距离动态启用）
 - **环境装饰公告牌** = 场景美术资源——**视为一种资源**（公告牌管理器管理），非实体
+
+> ⚠ **2026-12-01 查证：LOD 代理能力目前并不存在。**
+> 全仓无 `LODComponent`（grep 为空）；`LODSystem` 只处理 `LODMeshHandle`/`lodChain`（**同一网格的多级 LOD**），
+> 没有"近处 3D 模型 ↔ 远处公告牌"的**渲染表示切换**。因此上表右列"归属 LODComponent"目前是**空头承诺**：
+> - 运行期无法区分"具备 LOD 能力的公告牌"与"纯公告牌"（组件里没有角色字段）；
+> - 编辑器也就无从区分（大纲/属性卡都没有依据）；
+> - ⇒ **资产化（billboardGroups 资源化）的前置条件未满足**：不知道该把哪些迁走。
+>
+> 推进顺序应当是：**先修性能（不依赖资产化）→ 再补 LOD 代理语义/机制 → 最后资产化**。
 
 
 ---

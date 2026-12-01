@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Renderer/FrameResources/Struct/FrameResourceTypes.h"
-#include "Resource/Struct/GeometryHandle.h"
+#include "Renderer/RenderItemBuilder/RenderItemCommon.h"
 #include <DirectXMath.h>
 #include <d3d12.h>
 
@@ -9,18 +9,12 @@ namespace DX12Engine::Renderer {
 
 // ============================================================================
 // 渲染项 - 统一实例化模式（单物体 instanceCount=1）
+// §4.2 渲染项自包含：VB/IB 地址等由 Builder 构建时固化，Draw 阶段零查询
+// §4.2a 组合约束：公共字段在 RenderItemCommon，差异字段（probeIndex）留在本类型
 // ============================================================================
-struct OpaqueRenderItem {
+struct OpaqueRenderItem : RenderItemCommon {
 
-    Resource::GeometryHandle geometryHandle;
-    uint32_t materialIndex;
-    D3D12_GPU_VIRTUAL_ADDRESS instanceBuffer; // InstanceData 数组 GPU 地址（FrameSync 填充）
-    uint32_t instanceCount;                   // 实例数量（单物体=1）
-    uint32_t probeIndex = UINT32_MAX;         // 反射探针索引 (UINT32_MAX = 无反射)
-    uint32_t startIndex = 0;                  // 索引缓冲起始偏移（子网格）
-    int32_t startVertex = 0;                  // 顶点缓冲起始偏移（子网格）
-    uint32_t indexCount = 0;                  // 绘制索引数（0 = 使用 mesh->indexCount）
-    uint32_t tempSlot = UINT32_MAX;           // 临时 InstanceData 槽位索引（FrameSync 解析）
+    uint32_t probeIndex = UINT32_MAX; // 反射探针索引 (UINT32_MAX = 无反射)
 
     bool IsValid() const { return geometryHandle.IsValid() && instanceCount > 0; }
 
@@ -28,7 +22,10 @@ struct OpaqueRenderItem {
     static OpaqueRenderItem Create(Resource::GeometryHandle geometry, uint32_t materialIdx,
                                    D3D12_GPU_VIRTUAL_ADDRESS instBuffer, uint32_t instCount,
                                    uint32_t probeIdx = UINT32_MAX, uint32_t startIdx = 0, int32_t startVtx = 0,
-                                   uint32_t idxCount = 0) {
+                                   uint32_t idxCount = 0, D3D12_GPU_VIRTUAL_ADDRESS vbAddr = 0, uint32_t vbStride_ = 0,
+                                   uint32_t vbSize = 0, D3D12_GPU_VIRTUAL_ADDRESS ibAddr = 0, uint32_t ibSize = 0,
+                                   DXGI_FORMAT idxFmt = DXGI_FORMAT_UNKNOWN,
+                                   D3D12_PRIMITIVE_TOPOLOGY topo = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST) {
         OpaqueRenderItem item;
         item.geometryHandle = geometry;
         item.materialIndex = materialIdx;
@@ -38,6 +35,13 @@ struct OpaqueRenderItem {
         item.startIndex = startIdx;
         item.startVertex = startVtx;
         item.indexCount = idxCount;
+        item.vbAddress = vbAddr;
+        item.vbStride = vbStride_;
+        item.vbSizeBytes = vbSize;
+        item.ibAddress = ibAddr;
+        item.ibSizeBytes = ibSize;
+        item.indexFormat = idxFmt;
+        item.topology = topo;
         return item;
     }
 };

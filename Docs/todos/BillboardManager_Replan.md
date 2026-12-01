@@ -3,6 +3,57 @@
 > 2026-08-15 会话定案：公告牌复合资产序列化已落地（Schema + 复合资产 JSON + 位置纹理 DDS），
 > 后续按以下待办推进。关联快照：`../snapshots/BillboardAsset_Snapshot_20260815.md`。
 
+> **状态（2026-12-01）：P0+P1 已落地；下方列表需按新方向重读。**
+> - 已完成：`ShaderType::Billboard` 材质路由 + `SceneConstructor` 构建路径（BillboardComponent +
+>   RenderSlotComponent 单槽）+ Builder 桶模式 + `EditorBuildBillboard` / `EditorBillboardRenderSystem`
+>   接线 + 着色器 **VS 展开替换 GS**（详见 `BillboardSystemArchitecture.md` 顶部状态）。
+> - **下方 P1「位置纹理引擎加载支持」与 P2 里的 4 行位置纹理 / 紧凑目标方案全部作废**：2026-08-26 已判定
+>   "数据纹理 → 着色器解码"是错误方向；现行数据形态是**实例缓冲**
+>   （`StructuredBuffer<BillboardInstanceData>`，t12 space1），与 `Billboard.hlsl` 一致。相关条目保留为历史。
+> - 仍有效：P2 的「可见性剔除」思路可继续（改为**实例缓冲 + CS + 间接绘制**，不是位置纹理）、
+>   P2 编辑器环境视口、P3 City 树迁移。
+>
+> **2026-12-01 补充：City 树已按「组件标签」方式迁移（A 阶段过渡形态）**
+> - 方案：**不在 SceneConstructor 里按 geometry 名硬编码识别**（组件系统应只认组件）；改为场景数据里给树实体
+>   加 `components.billboard = { mode: "xcross", material: "mat_5754a57993d4" }` 并清空 `mesh.materials`
+>   （mesh 保留只为包围盒/回退；有材质会被 PBR 槽抢占、公告牌不生效）。
+> - 尺寸：`billboard.width/height` 留空（=0）→ 运行时按 `MeshComponent.localBounds × |scale|` 推导。
+> - 距离：`billboard.minDistance/maxDistance` 由数据给；树按原网格路径语义保真
+>   （`transform.cullDistance = 50`（3767 个全部）× maxScale → `maxDistance ≈ 50`），
+>   否则默认 500 会凭空多画远处树。
+> - schema 已同步：`mode` 增加 `xcross`；`texture` 不再必填（纹理由材质提供）；`width/height` 默认 0=推导；
+>   新增 `minDistance/maxDistance`；放开 `mesh` + `billboard` 共存但要求 `mesh.materials` 为空；
+>   公告牌不再强制 `transparent` 标签。
+> - 数据产物：`Content/City/Scenes/City.scene.billboard.json`（3767 树实体转换、差异仅限树实体、
+>   非树实体 0 误伤、JSON 自校验通过）；需人工确认后替换 `City.scene.json`（源文件未被脚本改动）。
+> - 这仍是**过渡**：树依然是 ECS 实体（3767），只是绘制改为公告牌；"移出实体系统"仍属 P3 资产化。
+>
+> **2026-12-01 二次修正（实测视觉三问题，详见架构文档同名小节）**
+> 1. **深度**：PSO `DepthFunc` 由默认 LESS 改为 Reversed-Z 的 **GREATER**（`Depth::kDepthFunc`），
+>    `DepthWriteMask` ZERO → **ALL**；`RenderPhase::Billboard` 深度屏障改 `DEPTH_WRITE`（对称）。
+>    原因：深度测试方向反了 → 遮挡关系全错。
+> 2. **比例**：`tree5` 的 AABB 是 X=7.617 / Y=1.764（顶点确认是**横向树列**，约 10 棵并排），
+>    单张 XCross 必然拉扁 → **`tree5`（2093 实体）回退网格渲染**；`tree/tree2` 改用 `.dxmesh` 头 AABB
+>    的显式单片尺寸 `tree 1.671×1.770` / `tree2 1.309×2.288`。当前转换覆盖 **1674** 个实体。
+>    `tree5` 的彻底方案 = 按片拆成多实例（P3 资产化一并做）。
+> 3. **颜色（待决策）**：公告牌绕过延迟光照 → 缺 **SSAO 乘子** 与 **环境反射项**；opaque 路径不 alpha clip
+>    而公告牌 `clip(a-0.1)`；树材质 `emissive=0.54` 灰（疑转换误判）让树泛灰、在浅蓝天空上像"混色"。
+>    修法二选一：(a) 给公告牌 PS 补 SSAO(t16)+环境反射(t10)；(b) 公告牌改**写 G-buffer 五通道**，由 Lighting
+>    统一着色（现代引擎做法，颜色天然一致 + 自动接入 SSAO/SSR/雾）。
+>
+> **2026-12-01 三次修正（"纹理色 × 光照" + 全部树公告牌化）**
+> 1. **垂直对齐**：VS 改**底部对齐**（`offset.y = (1−uv.y)×height`），修掉"半棵树埋进地面"
+>    （网格原点在树根，此前按中心展开）。
+> 2. **光照结论**（UE Foliage 写 G-buffer 吃全光照 / Unity SpeedTree billboard 默认 Lit）：
+>    树应被 ambient+方向光照射，但不需要 SSAO/反射 → 保留独立 lit PS 属合理简化。
+>    **颜色主因是数据**：树材质 `emissive = 0.54` 灰（疑转换误判）已置 **0**。
+> 3. **全部树公告牌化（按纹理识别，不按 geometry 名）**：凡使用 `mat_5754a57993d4`（baseColor=tree）即视为树，
+>    覆盖 tree 1393 + tree2 281 + tree5 2093。
+>    - `tree5` 是**横向树列**（120 顶点 = 5 棵×24，单张 XCross 会扁）→ 按棵**拆 5 个实体**，
+>      位置按 quaternion×scale 叠加。**实体数 6854 → 15226**（+2093×4）；彻底解法属 P3 实例化。
+>    - 校验：billboard **12139**、仍走网格的树 **0**；源文件未改（产物 `City.scene.billboard.json` 待替换）；
+>      源文件自带 1 个重复 `persistentId`（`0000000000001be9`），非本次引入。
+
 ## 待办列表
 
 ### P1：node 重写序列化脚本（新终端 PATH 可用）

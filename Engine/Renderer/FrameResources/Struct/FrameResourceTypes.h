@@ -181,10 +181,14 @@ static_assert(sizeof(Particle) % 16 == 0,
 struct InstanceData {
     DirectX::XMFLOAT4X4 World;             // 物体变换矩阵 (offset: 0, 64B)
     DirectX::XMFLOAT4X4 WorldInvTranspose; // 物体逆变换矩阵的转置 (offset: 64, 64B)
-    uint32_t MaterialIndex;                // 材质索引-后续可改进为材质模板
-    uint32_t ReceiveShadow;                // 是否接收阴影
-    uint32_t ProbeIndex;                   // 反射探针索引 (UINT32_MAX = 无反射)
-    uint32_t pad0;                         // 16B 对齐补齐（140B → 144B）
+    uint32_t MaterialIndex;                // 材质索引 (offset: 128)
+    uint32_t ReceiveShadow;                // 是否接收阴影 (offset: 132)
+    uint32_t ProbeIndex;                   // 反射探针索引 (offset: 136, UINT32_MAX = 无反射)
+    uint32_t pad0;                         // 把 BillboardParams 顶到 16B 对齐 (offset: 140)
+    // 公告牌参数（不透明实体恒 0；公告牌实例：x=Width, y=Height, z=Mode, w=TextureArrayIndex）
+    // 2026-12-01 统一实例结构：公告牌复用同一条 CullData/三阶段紧缩/间接绘制链路
+    // （CS 阶段三按 InstanceData 整体拷贝，因此公告牌实例必须用同一结构）
+    DirectX::XMFLOAT4 BillboardParams; // offset: 144, 16B → 总 160B
 };
 
 static_assert(

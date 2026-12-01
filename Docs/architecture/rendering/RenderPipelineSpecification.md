@@ -9,7 +9,7 @@
 > - §10.6 桶编号/偏移铁律：**整节失效**——属 L2c 桶体系，被 **2026-08-18 无桶流程定案**取代（无桶/无槽、两张段表运行时生成、ExecuteIndirect 一次调用），保留为历史。
 > - §6.1/§6.2 RenderPhase 为 2026-08-12 快照；权威枚举以 **`Engine/Scheduler/RenderPhase.h`** 为准（后续新增 `Dispatch` GPU 剔除 + `DerivedCollect` 派生渲染项阶段，阴影等挂 DerivedCollect）。
 > - 公告牌：**环境公告牌管线**（EnvironmentBillboardRenderer）已废弃（2026-08-26）；`RenderPhase::Billboard` 阶段保留，标准公告牌构建器/管线属早期模式。
-> - §11 已知缺陷：#2（Game 透明队列无消费）/#5（Game/Editor 阶段不一致）**已修复**；#1/#3/#4/#6 仍未修复。
+> - §11 已知缺陷：`#2`（Game 透明队列无消费，**未实现·Game 端搁置**）、`#6`（水渲染持久 CB 旁路）仍未修复；`#1`/`#3`/`#4`/`#5` 已于 2026-12-01 复核确认修复并删除条目。
 > - §4.2 合批键：实际为 **5 字段 BatchKey**（含 startVertex）——CullData 不合批（1:1 实例），间接绘制命令按 key 合批（2026-08-27 用户确认）。
 
 ---
@@ -648,41 +648,16 @@ SystemRegistry::Register({
 
 ## 11. 已知缺陷登记
 
-### #1 Editor 水渲染录制在 Opaque 阶段
+> **2026-12-01 清理**：`#1`（Editor 水相位）、`#3`（`WaterRenderItemBuilder` 桶模式）、`#4`（`mesh.procedural` 接入）、
+> `#5`（Game/Editor 阶段一致）经代码复核均已修复，条目**已删除**；编号不重排，以保持既有引用（如 §11 #6）有效。
 
-- **文件**：`Editor/EditorLib/Core/Editor.cpp:1155-1190`
-- **问题**：`DrawWater` 被写在 `EditorOpaqueRenderSystem` 的命令列表内，和实体 G-buffer 同一阶段、同一命令列表
-- **影响**：透明物体被当不透明画进 G-buffer，混合/深度语义全错
-- **修复方向**：拆出独立 `EditorWaterRenderSystem`，注册 `RenderPhase::Transparent`
-- **优先级**：P1
+### #2 Game 端透明实体队列无消费系统（未实现 · Game 端搁置）
 
-### #2 Game 端透明实体队列无消费系统 ✅ 已修复（2026-08-27 用户确认）
-
-- **问题**：`m_transparentQueue` 由 `TransparentRenderItemBuilder` 构建 + `FrameSync` 上传 ObjectConstants，但**没有任何渲染系统消费它**（搜不到 `TransparentRenderSystem`）
-- **影响**：透明实体（玻璃等）JSON 定义后可见但永远不渲染
+- **问题**：`m_transparentQueue` 由 `TransparentRenderItemBuilder` 构建 + `FrameSync` 上传 ObjectConstants，但**没有任何渲染系统消费它**（`Game/` 下搜不到 `TransparentRenderSystem`）
+- **影响**：透明实体（玻璃等）JSON 定义后可见但永远不渲染；当前唯一透明物体是水，Editor 侧走 `EditorWaterRenderSystem`，故暂不影响画面
 - **修复方向**：实现 `TransparentRenderSystem` 消费 `m_transparentQueue`，注册 `RenderPhase::Transparent`
-- **优先级**：P1
-
-### #3 WaterRenderItemBuilder 未迁移桶模式
-
-- **问题**：`WaterRenderItemBuilder` 使用 `view<WaterComponent, MeshComponent, TransformComponent, TransparentTag>` 替代 `ForEachBucket("water")`
-- **影响**：水实体必须额外挂 `TransparentTag`，材质槽 `shaderType=Water` 被忽略
-- **修复方向**：迁移 `WaterRenderItemBuilder` 为桶消费模式，删除 `TransparentTag` 依赖
-- **优先级**：P1（与 #1/#2 联动）
-
-### #4 ProceduralGeometryDesc 未接入 MeshDesc
-
-- **问题**：`MeshDesc.geometry` 只支持 string key（依赖 .dxmesh），不支持 object（程序化网格）
-- **影响**：水实体 JSON 的 `mesh.procedural` 字段无法被 SceneConstructor 处理
-- **修复方向**：`GeometryProceduralTask` 实现后，`SceneConstructor::ConstructEntity` 增加 `mesh.procedural` 分支（生成→注册→挂组件）
-- **优先级**：P1
-
-### #5 Game 与 Editor 渲染阶段不一致 ✅ 已修复（2026-08-27 用户确认）
-
-- **问题**：Game 端水在 `RenderPhase::Transparent`，Editor 端水在 `RenderPhase::Opaque`
-- **影响**：相同场景在 Game 和 Editor 中渲染结果不同
-- **修复方向**：两端统一阶段语义
-- **优先级**：P2
+- **状态**：2026-08-27 曾记为"已修复"；2026-12-01 代码复核未找到消费点 → 回退为**未实现**，用户同日定案 Game 端整体搁置
+- **优先级**：P1（Game 端启动时再处理）
 
 ### #6 水渲染持久 CB 旁路（World 矩阵恒 0）
 

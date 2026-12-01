@@ -81,11 +81,11 @@ FrameViews / ViewportAggregator
 | 1 | **FOV / 角点外扩随重构丢失** | `FrustumUtils::BuildFromCamera` 直接用 `cam.FOV`；旧 `CullingSystem::m_cullFrustum` 的 1.1× 外扩全仓已搜不到 |
 | 2 | **旋转零补偿** | `CameraManager::GetPredictedCamera` 只做 `Position += Velocity × dt × factor` + `FOV × 1.05` |
 | 3 | **预测因子未配置化** | 已收敛为 `CameraManager::kDefaultPredictionFactor = 2.0f`（2026-11-01），但仍非配置项 |
-| 4 | **`viewBit` / `hzbIndex` 无分配者** | `SpatialHashGrid::SetFrustum/UpdateFrustum` 只存视锥，不分配元数据；阶段一 CS 依赖 `viewBit == 1u` 识别主视口 |
-| 5 | **主视口 HZB 遮挡未启用** | `Frustum` 的 `hzbIndex` 默认 `0xFFFFFFFF`（无 HZB），CS 跳过遮挡测试 |
+| 4 | ~~`viewBit` / `hzbIndex` 无分配者~~ **（2026-12-01 已核实解决，条目删除）** | ~~`SpatialHashGrid::SetFrustum/UpdateFrustum` 只存视锥~~：现由 `SpatialHashGrid.cpp:465-481` 分配 `viewBit`、`CullingLayer.cpp:45-55` 分配 `hzbIndex` |
+| 5 | ~~主视口 HZB 遮挡未启用~~ **（2026-12-01 已核实解决，条目删除）** | 运行日志实测主视口 `hzb=0/10`，`HZBOcclusionTest` 已参与剔除 |
 
-> 缺口 4 是**功能性缺陷**：`viewBit = 0` 会让阶段一的 `viewMask |= viewData.viewBit` 恒为 0，
-> 可见列表一条都写不进去。分配职责必须由聚合器承担，不能继续悬空。
+> 缺口 4/5 已于 2026-12-01 关闭。仍然成立的是缺口 1/2/3（FOV·角点外扩丢失、旋转零补偿、预测因子未配置化），
+> 以及"分配职责应收进聚合器"这一**架构诉求**（功能上已可用，聚合器化仍属本待办主体）。
 
 ## 五、短期已完成的四步（2026-11-01 ✅ 已实施）
 
@@ -132,9 +132,7 @@ public:
 短期四步落地后，系统处于「**纯函数即时取预测相机 + 主视锥正常注册**」的状态：
 
 - ✅ 不存在跨系统可变状态，不存在时序隐式依赖
-- ⚠️ `viewBit` 仍无分配者 → 阶段一 CS 的可见性判定无法成立（缺口 4，**阻断剔除链路**）
 - ⚠️ 无角度外扩 → 快速转头会漏剔（缺口 2）
-- ⚠️ 主视口无 HZB 遮挡 → 只做视锥剔除，不做遮挡（缺口 5）
 
 因此**缺口 4 必须优先于本待办解决**（哪怕先临时在 `SpatialHashGrid::SetFrustum` 里按 key
 分配 `viewBit`），否则剔除链路无法闭环。
