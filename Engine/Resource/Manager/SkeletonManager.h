@@ -30,6 +30,7 @@ public:
     // ========================================================================
     SkeletonHandle RegisterSkeleton(const SkeletonData &data);
     SkeletonHandle LoadFromM3d(const std::string &filepath);
+    SkeletonHandle LoadFromJSON(const std::string &bonePath);
 
     // ========================================================================
     // 查询

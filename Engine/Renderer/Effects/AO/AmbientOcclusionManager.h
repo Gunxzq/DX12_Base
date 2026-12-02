@@ -89,9 +89,6 @@ public:
     ID3D12Resource *GetAmbientResource0() const;
     ID3D12Resource *GetAmbientResource1() const;
 
-    // ---- 法线绘制 PSO/根签名（供 System 绘制场景几何体） ----
-    // （已废弃：AO 从 G-buffer 读取法线，不再自行绘制）
-
     // ---- 静态烘培（仅编辑器模式） ----
     bool IsBakingEnabled() const { return m_bakingEnabled; }
     void SetBakingEnabled(bool enabled) { m_bakingEnabled = enabled; }

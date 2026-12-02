@@ -12,7 +12,8 @@ using namespace DX12Engine::Renderer;
 // ========================================================================
 // SpatialHashGrid 实现（2026-08-10 完整迁移自 OctreeSystem.cpp，逻辑保留）
 //
-// 原文件：Engine/Renderer/Core/OctreeSystem.cpp（614 行，旧系统保留作参考，稳定后移除）
+// 原文件：Engine/Renderer/Core/OctreeSystem.cpp（614 行）——该文件已于 2026-08-10 删除，
+// 逻辑完整迁移至本文件（保留此说明仅作历史溯源）
 // 变更：namespace Culling + Renderer:: 前缀（CulledSet/Frustum）+ 类名 SpatialHashGrid
 // ========================================================================
 

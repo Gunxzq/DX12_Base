@@ -236,6 +236,31 @@ bool Bootstrap::InitializeD3DDeviceContext() {
     // 直接使用配置中已转换的枚举值
     params.backBufferFormat = rendererConfig.formats.BackBufferFormatEnum;
     params.depthStencilFormat = rendererConfig.formats.DepthStencilFormatEnum;
+    params.hdrExposure = rendererConfig.hdr.exposure;
+    params.hdrSaturation = rendererConfig.hdr.saturation;
+    params.hdrContrast = rendererConfig.hdr.contrast;
+    params.hdrSrgbEncode = rendererConfig.hdr.srgbEncode;
+    params.hdrDebugOverRange = rendererConfig.hdr.debugOverRange;
+    params.hdrEv = rendererConfig.hdr.ev;
+    params.hdrTonemapOperator = static_cast<uint32_t>(rendererConfig.hdr.TonemapOperatorEnum);
+    // 自动曝光（2026-12-02）：叠乘在手动 exposure 之上
+    params.hdrAutoExposure = rendererConfig.hdr.autoExposure;
+    params.hdrAutoKey = rendererConfig.hdr.autoKey;
+    params.hdrAutoMinScale = rendererConfig.hdr.autoMinScale;
+    params.hdrAutoMaxScale = rendererConfig.hdr.autoMaxScale;
+    params.hdrAutoSpeedBrighten = rendererConfig.hdr.autoSpeedBrighten;
+    params.hdrAutoSpeedDarken = rendererConfig.hdr.autoSpeedDarken;
+    params.hdrAutoDeadbandEV = rendererConfig.hdr.autoDeadbandEV;
+    params.hdrAutoMaxStepEV = rendererConfig.hdr.autoMaxStepEV;
+    params.hdrBloom = rendererConfig.hdr.bloom;
+    params.hdrBloomThreshold = rendererConfig.hdr.bloomThreshold;
+    params.hdrBloomSoftKnee = rendererConfig.hdr.bloomSoftKnee;
+    params.hdrBloomIntensity = rendererConfig.hdr.bloomIntensity;
+    params.hdrBloomUpsampleWeight = rendererConfig.hdr.bloomUpsampleWeight;
+    params.taaBlendWeight = rendererConfig.taa.blendWeight;
+    params.taaSharpen = rendererConfig.taa.sharpen;
+    params.taaVarianceGamma = rendererConfig.taa.varianceGamma;
+    params.taaNormalTol = rendererConfig.taa.normalThreshold;
 
     params.enableDebugLayer = rendererConfig.device.enableDebugLayer;
     params.enableGPUBasedValidation = rendererConfig.device.enableGPUBasedValidation;
@@ -245,6 +270,10 @@ bool Bootstrap::InitializeD3DDeviceContext() {
 
     // 使用已转换的 Feature Level
     params.minFeatureLevel = rendererConfig.device.FeatureLevelEnum;
+
+    // 2026-08-10：Vsync 配置接入（renderer.json swapChain.enableVsync）——false 时 Present(0,0) 打破 60 锁
+    params.enableVsync = rendererConfig.swapChain.enableVsync;
+    params.swapChainBufferCount = rendererConfig.swapChain.bufferCount;
 
     // 创建并初始化 D3D12 设备上下文
     m_deviceContext = std::make_unique<DX12Engine::Renderer::D3D12DeviceContext>();
@@ -499,6 +528,13 @@ void Bootstrap::InitializeModules() {
         m_skeletonManager.Initialize(128);
         EngineLogger::GetInstance()->Info("[Bootstrap] SkeletonManager initialized.");
 
+        // ====================================================================
+        // 初始化动画剪辑资源管理器
+        // ====================================================================
+        EngineLogger::GetInstance()->Info("[Bootstrap] Initializing AnimationManager...");
+        m_animationManager.Initialize(128);
+        EngineLogger::GetInstance()->Info("[Bootstrap] AnimationManager initialized.");
+
         m_lodSystem.SetLODConfig(LODConfig::GetDefault());
         m_lodSystem.SetCameraManager(&DX12Engine::Renderer::CameraManager::GetInstance());
         m_lodSystem.SetGeometryManager(&m_geometryResourceManager);
@@ -522,9 +558,9 @@ void Bootstrap::InitializeModules() {
 
         // 9. AssetManager（统一异步加载入口）
         EngineLogger::GetInstance()->Info("[Bootstrap] Initializing AssetManager...");
-        Resource::AssetManager::GetInstance().Initialize(m_deviceContext.get(), m_backgroundExecutor.get(),
-                                                         &m_geometryResourceManager, &m_materialManager,
-                                                         &m_textureManager, &m_descriptorHeaps);
+        Resource::AssetManager::GetInstance().Initialize(
+            m_deviceContext.get(), m_backgroundExecutor.get(), &m_geometryResourceManager, &m_materialManager,
+            &m_textureManager, &m_skeletonManager, &m_animationManager, &m_descriptorHeaps);
         EngineLogger::GetInstance()->Info("[Bootstrap] AssetManager initialized.");
 
         EngineLogger::GetInstance()->Info("[Bootstrap] Initializing GameNetworkingSockets...");
@@ -589,7 +625,11 @@ GameContext *Bootstrap::CreateContext() {
     m_context->CameraMgr = &DX12Engine::Renderer::CameraManager::GetInstance();
 
     // 初始化反射探针管理器
-    m_reflectionProbeManager.Initialize(m_deviceContext->GetDevice(), &m_descriptorHeaps);
+    {
+        bool isEditor = (m_projectConfig.Type == "editor");
+        m_reflectionProbeManager.Initialize(m_deviceContext->GetDevice(), &m_descriptorHeaps,
+                                            isEditor ? Resource::HeapTag::EditorViewport : Resource::HeapTag::Default);
+    }
 
     m_context->DescriptorHeaps = &m_descriptorHeaps;
     m_context->DepthStencilPool = &DepthStencilPool::GetInstance();
@@ -601,8 +641,10 @@ GameContext *Bootstrap::CreateContext() {
     m_context->MaterialMgr = &m_materialManager;
     m_context->TextureMgr = &m_textureManager;
     m_context->SkeletonMgr = &m_skeletonManager;
-    m_context->CullingSystem = &m_cullingSystem;
+    m_context->AnimationMgr = &m_animationManager;
     m_context->LODSystem = &m_lodSystem;
+    m_context->RenderSlotCache = &m_renderSlotCache;       // §4.1b/c/d 渲染槽位缓存表（CRUD 驱动重建）
+    m_sceneManager.SetRenderSlotCache(&m_renderSlotCache); // 实体 CRUD 时 MarkDirty
     // VisibleRaycaster 初始化由 SceneManager 在接管 Registry 后处理
     // m_visibleRaycaster.Initialize(registry.get());
     m_context->VisibleRaycaster = &m_visibleRaycaster;

@@ -4,20 +4,19 @@
 #include "ECS/Core/Entity.h"
 #include "GameTimer.h"
 #include "Logger/Logger.h"
-#include "Renderer/Core/CullingSystem.h"
-#include "Renderer/Core/LODSystem.h"
 #include "Renderer/Core/VisibleRaycaster.h"
 #include "Renderer/Scene/CameraManager.h"
-#include "Renderer/Scene/ReflectionProbeManager/ReflectionProbeManager.h"
-#include "Resource/Manager/SkeletonManager.h"
 #include "Resource/Struct/TextureHandle.h"
-#include "Resource/Texture/TextureManager.h"
 
 // 前向声明 Renderer 命名空间中的类型
 namespace DX12Engine::Renderer {
 class D3D12DeviceContext;
 class CameraManager;
 class AmbientOcclusionManager;
+class LODSystem;
+class VisibleRaycaster;
+class RenderSlotCache;
+class ReflectionProbeManager;
 template <D3D12_COMMAND_LIST_TYPE Type> class CommandAllocatorPool;
 template <D3D12_COMMAND_LIST_TYPE Type> class CommandListPool;
 class CommandList;
@@ -26,7 +25,7 @@ class CommandList;
 namespace DX12Engine {
 namespace Renderer {
 class FrameResourceManager;
-struct PredictedCameraData;
+struct RaycastResult;
 } // namespace Renderer
 
 namespace Resource {
@@ -35,6 +34,9 @@ class DepthStencilPool;
 class RenderTargetPool;
 class GeometryResourceManager;
 class MaterialManager;
+class SkeletonManager;
+class AnimationManager;
+class TextureManager;
 } // namespace Resource
 namespace Input {
 class InputManager;
@@ -115,18 +117,19 @@ public:
     Resource::TextureManager *TextureMgr = nullptr;
     Resource::GeometryResourceManager *GeometryResourceManager = nullptr;
     Resource::SkeletonManager *SkeletonMgr = nullptr;
+    Resource::AnimationManager *AnimationMgr = nullptr;
     Resource::DescriptorHeapCollection *DescriptorHeaps = nullptr;
     Resource::DepthStencilPool *DepthStencilPool = nullptr;
     Resource::RenderTargetPool *RenderTargetPool = nullptr;
 
     Input::InputManager *InputMgr = nullptr;
 
-    Renderer::PredictedCameraData predictedCameraData;
     Renderer::RaycastResult raycastResult;
 
-    Renderer::CullingSystem *CullingSystem = nullptr;
+    // 2026-08-10 清理：OctreeSystem 成员已删（空间索引走 Culling/SpatialHashGrid 门面）
     Renderer::LODSystem *LODSystem = nullptr;
     Renderer::VisibleRaycaster *VisibleRaycaster = nullptr;
+    Renderer::RenderSlotCache *RenderSlotCache = nullptr; // §4.1b/c/d 缓存表（CRUD 驱动重建，Builder 每帧检查脏）
 
     // ── 便捷访问方法 ──
     bool IsValid() const;
@@ -144,17 +147,7 @@ public:
     uint64_t GetNextFence() const;
 
     void FlushAllQueues();
-
-    /**
-     * @brief 等待 COPY 队列完成所有命令
-     * @note COPY 队列独立于 Graphics 队列，FlushCommandQueue() 不会等待 COPY 操作
-     */
     void FlushCopyQueue();
-
-    /**
-     * @brief 向 COPY 队列提交命令列表
-     * @note 适用于纯 Copy 操作（CopyBufferRegion/CopyTextureRegion），不包含 ResourceBarrier
-     */
     void SubmitToCopyQueue(Renderer::CommandList &cmdList);
 
     // ── 命令系统便捷方法（单一声明）──

@@ -1,4 +1,5 @@
 #include "SkeletonManager.h"
+#include "Asset/IO/Loader/SkeletonLoader.h"
 #include "Common/Common.h"
 #include <algorithm>
 #include <cassert>
@@ -254,8 +255,32 @@ SkeletonHandle SkeletonManager::LoadFromM3d(const std::string &filepath) {
 }
 
 // ============================================================================
-// 查询
+// LoadFromJSON — 从 .bone 骨架资产（JSON）加载
+//
+// 格式（CharacterAsset.md §四）：
+//   { "version": 1, "bones": [ { "name", "parentIndex", "position", "rotation", "scale" }, ... ] }
+//
+// 语义约定：
+//   - TRS 为引擎空间（Y-up）的 rest pose 局部变换，AssetTool 导出 .bone 时负责
+//     Z-up → Y-up 修正（Body_d offset + 层级累乘 + Ry180°），此处不做坐标系转换
+//     （与 LoadFromM3d 直接读 BoneOffsets 一致）。
+//   - BoneOffsets 由 rest pose 世界矩阵求逆得到，与 M3D 的偏移矩阵语义一致。
+//   - 兼容字段名：正式 .bone 用 parentIndex，hod.json 预览用 parent。
+//   解析逻辑见 Asset/IO/Loader/SkeletonLoader.h（ParseBoneFile），异步路径由
+//   SkeletonLoadTask 复用同一解析函数。
 // ============================================================================
+SkeletonHandle SkeletonManager::LoadFromJSON(const std::string &bonePath) {
+    if (!m_initialized) {
+        return SkeletonHandle::Invalid();
+    }
+
+    SkeletonData data;
+    if (!ParseBoneFile(bonePath, data)) {
+        return SkeletonHandle::Invalid();
+    }
+
+    return RegisterSkeleton(data);
+}
 
 const SkeletonData *SkeletonManager::GetSkeleton(SkeletonHandle handle) const {
     if (!IsValid(handle)) {

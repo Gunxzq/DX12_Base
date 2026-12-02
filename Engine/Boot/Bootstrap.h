@@ -9,15 +9,16 @@
 #include "DebugUI/DebugUIManager.h"
 #include "GameTimer.h"
 #include "Platform/Windows/Window.h"
-#include "Renderer/Core/CullingSystem.h"
 #include "Renderer/Core/LODSystem.h"
 #include "Renderer/Core/VisibleRaycaster.h"
 #include "Renderer/Effects/AO/AmbientOcclusionManager.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
 #include "Renderer/Material/MaterialManager.h"
+#include "Renderer/PipelineLayer/RenderSlotCache.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Scene/ReflectionProbeManager/ReflectionProbeManager.h"
 #include "Resource/Core/DescriptorHeapCollection.h"
+#include "Resource/Manager/AnimationManager.h"
 #include "Resource/Manager/GeometryResourceManager.h"
 #include "Resource/Manager/SkeletonManager.h"
 #include "Resource/Texture/TextureManager.h"
@@ -99,10 +100,11 @@ private:
     Resource::MaterialManager m_materialManager;
     Resource::TextureManager m_textureManager;
     Resource::SkeletonManager m_skeletonManager;
+    Resource::AnimationManager m_animationManager;
     Resource::DescriptorHeapCollection m_descriptorHeaps;
 
-    Renderer::CullingSystem m_cullingSystem;
     Renderer::LODSystem m_lodSystem;
+    Renderer::RenderSlotCache m_renderSlotCache; // §4.1b/c/d 渲染槽位缓存表（CRUD 驱动）
     Renderer::VisibleRaycaster m_visibleRaycaster;
     Renderer::ReflectionProbeManager m_reflectionProbeManager;
     Renderer::AmbientOcclusionManager m_ambientOcclusionManager;

@@ -118,12 +118,13 @@ void SkinnedRenderer::CreateGBufferPSO() {
     psoDesc.DepthStencilState = CD3DX12_DEPTH_STENCIL_DESC(D3D12_DEFAULT);
     psoDesc.SampleMask = UINT_MAX;
     psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    psoDesc.NumRenderTargets = 5;
+    psoDesc.NumRenderTargets = 6;
     psoDesc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
     psoDesc.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
     psoDesc.RTVFormats[2] = DXGI_FORMAT_R8G8B8A8_UNORM;
     psoDesc.RTVFormats[3] = DXGI_FORMAT_R16G16B16A16_FLOAT;
     psoDesc.RTVFormats[4] = DXGI_FORMAT_R11G11B10_FLOAT; // Emissive
+    psoDesc.RTVFormats[5] = DXGI_FORMAT_R16G16_FLOAT;    // Velocity（TAA P3，2026-12-02）
     psoDesc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     psoDesc.SampleDesc.Count = 1;
     // Input layout: 头部与静态一致 PosL(12) + NormalL(12) + TangentU(12) + TexC(8)，尾部蒙皮 BoneWeights(16) +

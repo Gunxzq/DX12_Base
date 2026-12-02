@@ -55,6 +55,8 @@ void SkyRenderer::BeginFrame(CommandList &cmdList, D3D12_GPU_VIRTUAL_ADDRESS pas
     cmdList.Get()->SetPipelineState(m_pso.Get());
     cmdList.Get()->SetGraphicsRootSignature(m_rootSignature.Get());
     cmdList.Get()->SetGraphicsRootConstantBufferView(1, passConstantsAddress);
+    // 天空亮度乘子（slot 3, b2）：0.35~5 典型区间，>1 即让天空进入 HDR
+    cmdList.Get()->SetGraphicsRoot32BitConstants(3, 1, &m_intensity, 0);
 
     // 绑定环境贴图 SRV (slot 2, t10)
     if (envMapSRV.ptr != 0) {
@@ -152,8 +154,9 @@ void SkyRenderer::CreateRootSignature() {
     //   slot 0: b0 cbPerObject      (CBV, 单位矩阵)
     //   slot 1: b1 cbPass           (CBV, 包含 gViewProj, gCameraPos)
     //   slot 2: t10                 环境贴图 SRV (描述符表)
+    //   slot 3: b2 天空亮度乘子      (root constants, 1 dword)
     // ========================================================================
-    CD3DX12_ROOT_PARAMETER slotRootParameter[3];
+    CD3DX12_ROOT_PARAMETER slotRootParameter[4];
 
     CD3DX12_DESCRIPTOR_RANGE envMapTable;
     envMapTable.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 10, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND);
@@ -161,6 +164,7 @@ void SkyRenderer::CreateRootSignature() {
     slotRootParameter[0].InitAsConstantBufferView(0, 0, D3D12_SHADER_VISIBILITY_ALL);           // b0: cbPerObject
     slotRootParameter[1].InitAsConstantBufferView(1, 0, D3D12_SHADER_VISIBILITY_ALL);           // b1: cbPass
     slotRootParameter[2].InitAsDescriptorTable(1, &envMapTable, D3D12_SHADER_VISIBILITY_PIXEL); // t10
+    slotRootParameter[3].InitAsConstants(1, 2, 0, D3D12_SHADER_VISIBILITY_PIXEL);               // b2: gSkyIntensity
 
     // ========================================================================
     // 静态采样器: s2 (线性环绕) 和 s4 (各向异性环绕)
@@ -174,7 +178,7 @@ void SkyRenderer::CreateRootSignature() {
                            D3D12_FILTER_ANISOTROPIC, D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_WRAP,
                            D3D12_TEXTURE_ADDRESS_MODE_WRAP);
 
-    CD3DX12_ROOT_SIGNATURE_DESC rootSigDesc(3, slotRootParameter, 2, staticSamplers,
+    CD3DX12_ROOT_SIGNATURE_DESC rootSigDesc(4, slotRootParameter, 2, staticSamplers,
                                             D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
 
     Microsoft::WRL::ComPtr<ID3DBlob> serializedRootSig = nullptr;
@@ -224,7 +228,7 @@ void SkyRenderer::CreatePSO() {
     psoDesc.SampleMask = UINT_MAX;
     psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     psoDesc.NumRenderTargets = 1;
-    psoDesc.RTVFormats[0] = m_context->GetBackBufferFormat();
+    psoDesc.RTVFormats[0] = m_context->GetSceneColorFormat(); // 跟随 HDR 开关（关闭时 == backBufferFormat）
     psoDesc.DSVFormat = m_context->GetDepthStencilFormat();
     psoDesc.SampleDesc.Count = m_context->Is4xMsaaEnabled() ? 4 : 1;
     psoDesc.SampleDesc.Quality = m_context->Is4xMsaaEnabled() ? (m_context->Get4xMsaaQuality() - 1) : 0;

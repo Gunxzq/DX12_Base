@@ -517,7 +517,7 @@ struct EntityDesc {
     bool transparent = false;
 
     std::vector<RelationshipDesc> relationships; // 实体关系列表
-    std::vector<EntityDesc> children;            // 已废弃，向后兼容
+    std::vector<EntityDesc> children;            // 实体子层级（包含/组合关系；SceneLoader 解析并递归构建）
 };
 
 inline void to_json(nlohmann::json &j, const EntityDesc &e) {

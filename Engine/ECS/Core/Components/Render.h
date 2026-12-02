@@ -24,6 +24,10 @@ struct MeshComponent {
     Resource::LODMeshHandle lodMeshHandle;
 
     bool receivesShadow = false; // 接收阴影（光照阶段采样阴影贴图）
+    // 2026-11-02 回退：默认改回【不投射】。原因：程序化几何（地面/水面）的组装路径
+    // 不经过 MeshDesc→组件 的 castsShadow 赋值，会直接吃到本默认值 —— 默认 true 时
+    // 地面与山体全都被画进阴影图（实测 shadow_test/City 地面均投影，阴影图被巨物占据）。
+    // 需要投影的网格必须由场景数据显式声明 castsShadow: true。
     bool castsShadow = false;    // 投射阴影（进入阴影剔除 → 阴影贴图渲染；地形/树/山可关闭）
 
     Math::BoundingVolumeVariant localBounds;

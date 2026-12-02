@@ -20,15 +20,8 @@ struct PassConstants
 };
 cbuffer cbPass : register(b1) { PassConstants gPass; };
 
-struct InstanceData
-{
-    row_major float4x4 World;
-    row_major float4x4 WorldInvTranspose;
-    uint MaterialIndex;
-    uint ReceiveShadow;
-    uint ProbeIndex;
-    float pad;
-};
+// 2026-08-15 公共结构抽离（用户定案）：InstanceData 定义移至 InstanceData.hlsl（统一对齐）
+#include "InstanceData.hlsl"
 StructuredBuffer<InstanceData> gInstanceData : register(t12, space1);
 StructuredBuffer<float4x4> gBoneTransforms : register(t13, space1);
 
@@ -141,6 +134,7 @@ struct GBufferOutput
     float4 Material : SV_Target2;
     float4 WorldPos : SV_Target3;
     float4 Emissive : SV_Target4; // 自发光（不参与光照，直接叠加）
+    float2 Velocity : SV_Target5; // 屏幕空间速度（UV 空间；TAA P3，2026-12-02）
 };
 
 GBufferOutput PS_GBuffer(VSOutput pin)
@@ -183,6 +177,18 @@ GBufferOutput PS_GBuffer(VSOutput pin)
     output.Normal = float4(N * 0.5f + 0.5f, 1.0f);
     output.Material = float4(metallic, roughness, ao, 0.0f); // probeIndex 暂为 0
     output.WorldPos = float4(pin.PosW, 1.0f);
+
+    // TAA 速度缓冲（P3）：屏幕空间速度 = 当前 UV − 上一帧 UV。
+    // 注意：蒙皮动画若没有"上一帧骨骼位姿"，这里退化为**相机运动**速度（当前工程动画管线未启用）。
+    {
+        const float4 curClip = mul(float4(pin.PosW, 1.0f), gPass.ViewProj);
+        const float4 prevClip = mul(float4(pin.PosW, 1.0f), gPass.PrevViewProj);
+        const float2 curUV =
+            float2(curClip.x, curClip.y) / max(abs(curClip.w), 1e-6f) * float2(0.5f, -0.5f) + 0.5f;
+        const float2 prevUV =
+            float2(prevClip.x, prevClip.y) / max(abs(prevClip.w), 1e-6f) * float2(0.5f, -0.5f) + 0.5f;
+        output.Velocity = clamp(curUV - prevUV, -0.5f, 0.5f);
+    }
     output.Emissive = float4(mat.Emissive.rgb, 1.0f); // 自发光（HDR），不参与光照
     return output;
 }

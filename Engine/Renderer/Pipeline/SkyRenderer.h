@@ -41,6 +41,10 @@ public:
 
     void EndFrame();
 
+    /// 天空亮度乘子（2026-12-02）：LDR 天空 ≤1，乘上后进入 HDR 区间；由场景 skybox.intensity 驱动
+    void SetIntensity(float intensity) { m_intensity = intensity; }
+    float GetIntensity() const { return m_intensity; }
+
 private:
     // ========================================================================
     // 内部初始化
@@ -60,6 +64,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState> m_pso;
 
     Resource::GeometryResourceManager *m_geometryManager = nullptr;
+    float m_intensity = 1.0f; // 天空亮度乘子（skybox.intensity，2026-12-02；接口在 public 段）
 
     Microsoft::WRL::ComPtr<ID3DBlob> m_vsBlob;
     Microsoft::WRL::ComPtr<ID3DBlob> m_psBlob;
