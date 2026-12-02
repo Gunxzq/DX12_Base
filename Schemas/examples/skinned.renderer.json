@@ -1,0 +1,41 @@
+{
+    "version": 1,
+    "name": "skinned",
+    "shaderFiles": {
+        "vs": "skinned.hlsl",
+        "ps": "skinned.hlsl"
+    },
+    "geometryConditions": {
+        "meshTypes": ["TriangleMesh"],
+        "requireSkinned": true,
+        "indexFormats": ["R16_UINT", "R32_UINT"]
+    },
+    "variants": [
+        {
+            "name": "gbuffer",
+            "shader": { "vs": "skinned.hlsl", "ps": "skinned.hlsl" },
+            "numRenderTargets": 5,
+            "rtvFormats": [
+                "R16G16B16A16_FLOAT",
+                "R16G16B16A16_FLOAT",
+                "R16G16B16A16_FLOAT",
+                "R16G16B16A16_FLOAT",
+                "R11G11B10_FLOAT"
+            ],
+            "dsvFormat": "D24_UNORM_S8_UINT",
+            "blend": "opaque",
+            "depthStencil": { "depthEnable": true, "depthWrite": true, "depthFunc": "lessEqual" },
+            "rasterizer": { "cullMode": "back", "fillMode": "solid" },
+            "rootSignature": {
+                "params": [
+                    { "slot": "PassConstants", "type": "CBV", "physicalIndex": 0 },
+                    { "slot": "MaterialBuffer", "type": "DescriptorTable", "physicalIndex": 2 },
+                    { "slot": "TextureHeap", "type": "DescriptorTable", "physicalIndex": 3 },
+                    { "slot": "InstanceBuffer", "type": "RootSRV", "physicalIndex": 4 },
+                    { "slot": "BoneBuffer", "type": "RootSRV", "physicalIndex": 5 }
+                ]
+            },
+            "conditions": { "shaderType": "Skinned", "blendMode": "opaque" }
+        }
+    ]
+}

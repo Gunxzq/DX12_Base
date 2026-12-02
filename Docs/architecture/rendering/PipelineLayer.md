@@ -21,24 +21,35 @@
 | `RenderSlotCache.h/.cpp` | **ECS → 材质槽表 → 按 shaderType 分桶**（渲染项的素材来源） | `Entry`（entity + RenderSlot + 组件指针，含 `billboardComp` 缓存）、`Bucket`、`Rebuild` / `MarkDirty` / `IsDirty` / `Dispatch` / `DispatchAll` / `ForEachBucket` / `GetBucket` | ECS（Registry/Components/Block）、`CulledSet`、`ShaderRoute.h` |
 | （三个 `.cpp`） | 上述实现；`PSOFactory.cpp` 还包含**格式名映射表**与未知格式告警、`RendererManager.cpp` 含加载诊断日志 | — | — |
 
+> **范围界定（2026-12-02 澄清）**：本目录 6 个文件里，**只有 4 个属于"渲染器数据驱动化"这条线**——
+> `BindSlot.h` → `PSOFactory` → `RendererManager`（+ `ShaderRoute.h` 提供材质路由）。
+> `RenderSlotCache` **不是为数据驱动化改造准备的**，它是**"展开（expansion）/ 材质槽分桶"层**：
+> 把实体展开成材质槽 `Entry`、把块展开成成员 `Entry`，再按 `shaderType` 分桶交给 Builder——
+> 对应 5 层模型的第 3 层「材质分桶层」。它放在 `PipelineLayer/` 只是**物理目录归属**，
+> 职责上与数据驱动无关（详见 `RenderPipelineSpecification.md` §3 与 `SceneRenderingFlow.md` §四）。
+
 ## 二、依赖关系
 
 ```
-             BindSlot.h                      ShaderRoute.h
-                 │                                 │
-                 ▼                                 ▼
-           PSOFactory.h ──────────────►    RenderSlotCache.h
-                 │                          (ECS + CulledSet)
-                 ▼
-         RendererManager.h
-         (RendererInstance)
-                 │
-                 ▼
-      Engine/Renderer/Pipeline/*Renderer.cpp
-      （当前仅 OpaqueRenderer 走这条路）
+  ┌── 数据驱动主线（本层真正的对象）──┐      ┌── 展开 / 材质分桶（5 层模型第 3 层）──┐
+  BindSlot.h                          │      ShaderRoute.h（材质路由表）
+      │                               │            │
+      ▼                               │            ▼
+  PSOFactory.h                        │      RenderSlotCache.h
+      │                               │      （ECS + CulledSet → 展开 → 分桶）
+      ▼                               │            │
+  RendererManager.h                   │            ▼
+  (RendererInstance)                  │      各 *RenderItemBuilder
+      │                               │      （ForEachBucket 消费桶）
+      ▼                               │
+  Engine/Renderer/Pipeline/*Renderer  │
+  （当前仅 OpaqueRenderer 走这条路）    │
+  └───────────────────────────────────┘      └──────────────────────────────────────┘
 ```
 
-- 内部**无环**：`BindSlot → PSOFactory → RendererManager`，`ShaderRoute → RenderSlotCache`；
+- **两条支线性质不同**：左边是"渲染器的管线对象怎么造"（数据驱动）；右边是"每帧把实体展开成条目并按材质分桶"
+  （渲染项准备），**`ShaderRoute` 只被右边消费**，它提供的是"材质 shaderType → 渲染器/变体"的路由表；
+- 内部**无环**：`BindSlot → PSOFactory → RendererManager`，`ShaderRoute → RenderSlotCache`；两条支线互不 include。
 - 两条支线互不依赖：左边是"管线对象怎么造"，右边是"每帧渲染哪些东西"；
 - 外部消费者（取证结果）：
   | 模块 | 谁在用 | 说明 |
@@ -123,11 +134,13 @@ RendererInstance { desc, rootSig, psoSet[], slotToIndex[], hasBindings }
 
 ## 七、与 5 层模型的关系 / 已知缺口
 
-- 在 `RenderPipelineSpecification.md` 的 5 层（ECS → 材质槽桶 → Builder → Renderer → FrameDriver）里，
-  本层**横跨 Builder 与 Renderer**：`RenderSlotCache`（桶）供 Builder 消费，`RendererInstance` 供 Renderer 消费；
+- 在 `RenderPipelineSpecification.md` 的 5 层（ECS → 材质槽桶 → Builder → Renderer → FrameDriver）里：
+  数据驱动主线服务 **Renderer 层**（`RendererInstance` 提供 PSO/根签名/绑定）；
+  同目录的 `RenderSlotCache` 服务**第 3 层「材质槽桶」**（展开 + 分桶），两者职责不重叠；
 - **已知缺口**：
   1. 仅 `opaque` 迁到数据驱动；其余渲染器仍手写 PSO/根签名，「渲染器差异」尚未真正统一；
   2. `Reload`（热重载）路径已存在但未接入编辑器热键/面板；
   3. `ShaderRoute` 的 `MaterialRoute` 是**静态表**（代码内），未进 JSON——shaderType 新增仍需改代码；
-  4. `RenderSlotCache` 的块展开（`m_blockExpanded`）是后期性能补丁，与"材质槽"职责混在一处
-     （见 `BlockExpandCache_Replan.md` 的历史讨论）。
+  4. `RenderSlotCache` 里的**块展开**（`m_blockExpanded`）按 `CullingBlueprint.md` 的 2026-08-10 定案
+     **本应迁到剔除层**（与空间哈希块并列），让 `RenderSlotCache` 回归"纯材质槽分桶"；
+     现状仍未迁移——这是**概念归属问题**，与数据驱动改造无关（详见 `BlockExpandCache_Replan.md`）。

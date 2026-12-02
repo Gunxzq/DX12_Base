@@ -64,16 +64,29 @@
 **两条链路的分工**：L1 决定"哪些实体进入构建"（CPU 侧、实体粒度）；L2 决定"哪些实例真正下发"（GPU 侧、实例粒度）。
 两者不是替代关系：L1 减少构建层工作量，L2 减少绘制量。
 
-## 四、构建层（CulledSet → 桶 → Builder → 间接命令）
+## 四、构建层（展开 → 分桶 → Builder → 间接命令）
+
+> **概念澄清（2026-12-02）**：这一层的核心是 **`RenderSlotCache` 的"展开 + 分桶"**，**不是"渲染器数据驱动化"**——
+> 数据驱动指的是"渲染器的 PSO/根签名/绑定由 JSON 描述驱动"（见 `PipelineLayer.md`），两者是不同维度的事。
+> `RenderSlotCache` 只是**物理上放在** `PipelineLayer/` 目录，职责属于 5 层模型的第 3 层「材质分桶层」。
 
 1. `EditorRenderBuilderSystems` 调 `RenderSlotCache::Dispatch(registry, m_octreeCoarse, filter)`；
 2. `Dispatch` 遍历 `CulledSet.entries`：
-   - 有 `BlockComponent` 的实体 → 展开 `m_blockExpanded` 缓存成员（块烘焙）；
+   - 有 `BlockComponent` 的实体 → 展开 `m_blockExpanded` 缓存成员（块烘焙；**按 `CullingBlueprint` 定案这块展开应归剔除层，尚未迁**）；
    - 否则查 `m_slotTable[entity]` 的材质槽，逐槽取组件指针构造 `Entry`；
    - 按 `entry.slot.shaderType` 放入 `m_buckets[ShaderType]`（越界夹到 `Unknown`，带断言）；
 3. Builder 只遍历**自己渲染器名对应的桶**：`m_cache->ForEachBucket("opaque", …)`；
 4. `OpaqueRenderItemBuilder::BuildOpaqueRenderItemIndirect()` 在桶内做精确视锥筛选 + 按 `BatchKey`（5 字段）聚合批次，
    生成 `m_indirectCullData` / `m_indirectDrawCommands`（每批连续实例数组，材质 ID 放回实例数据）。
+
+> **缓存粒度（易误解点）**：`RenderSlotCache` 缓存的**不是"渲染器"**，而是 **「(块)成员 × 材质槽」条目**——
+> `Entry{ entity, slot（含 shaderType 路由键）, 组件指针… }`，字段里**没有 renderer**。
+> - 块成员的条目在 `Rebuild` 时建好（`m_blockExpanded`，同时缓存组件指针，Builder 零 `TryGetComponent`）；
+> - 普通实体的条目每帧在 `Dispatch` 里构造（`m_dispatchEntries`，帧内有效，桶里存的是指针）；
+> - **渲染器是在消费时判定的**：`ForEachBucket("opaque", …)` 内部用 `FindMaterialRoute(shaderType)->renderer`
+>   与请求名比对，命中同一渲染器的桶才交给该 Builder。
+>
+> 一句话：它缓存的是"这个条目该怎么被路由"（材质槽 + 路由键 + 组件指针），而不是"由谁来画"。
 
 ## 五、渲染器选择（谁决定用哪个 PSO / 怎么画）
 

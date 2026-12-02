@@ -1,0 +1,200 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "$id": "https://dx12engine.dev/schemas/renderer.schema.json",
+    "title": "Renderer Description",
+    "description": "渲染器描述文件（数据驱动 PSO，2026-08-02 定稿，见 RendererDataDriven.md §2.1/§2.6/§8）。渲染器差异 = PSO 集合：几何条件共享 + 着色器变体各一。几何条件是硬性（不匹配 = 顶点输入布局错），材质变体是软性（决定 PSO 变体）。",
+    "type": "object",
+    "required": ["version", "name", "geometryConditions", "variants"],
+
+    "properties": {
+        "version": {
+            "description": "渲染器描述格式版本号",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1
+        },
+        "name": {
+            "description": "渲染器名称（如 opaque / skinned / terrain），与代码侧 RendererRegistry 键一致",
+            "type": "string"
+        },
+        "shaderFiles": {
+            "description": "着色器源文件（相对 Shaders/ 目录），供 PSO 工厂编译。变体可覆盖。",
+            "type": "object",
+            "properties": {
+                "vs": { "type": "string" },
+                "ps": { "type": "string" },
+                "gs": { "type": "string" },
+                "hs": { "type": "string" },
+                "ds": { "type": "string" }
+            },
+            "additionalProperties": false
+        },
+
+        "geometryConditions": {
+            "description": "几何条件（硬性）：渲染器接受哪些几何事实。UI 源头过滤 + 构建器兜底共用此数据源（§2.6）。",
+            "type": "object",
+            "properties": {
+                "meshTypes": {
+                    "description": "接受的网格子类型（TriangleMesh/PatchMesh/...）。空或缺省 = 不限。",
+                    "type": "array",
+                    "items": { "type": "string", "enum": ["TriangleMesh", "PatchMesh"] }
+                },
+                "requireSkinned": {
+                    "description": "要求 DxMeshFlag_Skinned（蒙皮）。false = 静态。缺省 false。",
+                    "type": "boolean",
+                    "default": false
+                },
+                "indexFormats": {
+                    "description": "接受的索引格式列表。空或缺省 = 不限。",
+                    "type": "array",
+                    "items": { "type": "string", "enum": ["R16_UINT", "R32_UINT"] }
+                }
+            },
+            "additionalProperties": false
+        },
+
+        "variants": {
+            "description": "着色器变体（PSO 集合成员，几何条件共享）。每个变体 = 一组 PSO 状态 + 触发条件。",
+            "type": "array",
+            "items": { "$ref": "#/definitions/Variant" }
+        }
+    },
+
+    "definitions": {
+        "Variant": {
+            "description": "单个着色器变体：着色器 + 固定功能状态 + 根签名 + 软性触发条件。",
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+                "name": {
+                    "description": "变体名（如 gbuffer / shadow / blur），代码侧查找键",
+                    "type": "string"
+                },
+                "shader": {
+                    "description": "变体着色器（覆盖 shaderFiles；未提供时继承顶层 shaderFiles）",
+                    "type": "object",
+                    "properties": {
+                        "vs": { "type": "string" },
+                        "ps": { "type": "string" },
+                        "gs": { "type": "string" },
+                        "hs": { "type": "string" },
+                        "ds": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                },
+                "numRenderTargets": {
+                    "description": "RT 数量（缺省 1）",
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 8
+                },
+                "rtvFormats": {
+                    "description": "RT 格式列表（长度 = numRenderTargets）",
+                    "type": "array",
+                    "items": { "type": "string" }
+                },
+                "dsvFormat": {
+                    "description": "深度模板格式（无 = 无 DSV）",
+                    "type": "string"
+                },
+                "blend": {
+                    "description": "混合状态：fixed（Opaque 默认）/ alphaBlend / additive。或自定义 per-RT。",
+                    "oneOf": [
+                        { "type": "string", "enum": ["opaque", "alphaBlend", "additive"] },
+                        {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "srcBlend": { "type": "string" },
+                                    "dstBlend": { "type": "string" },
+                                    "blendOp": { "type": "string" },
+                                    "srcBlendAlpha": { "type": "string" },
+                                    "dstBlendAlpha": { "type": "string" },
+                                    "blendOpAlpha": { "type": "string" }
+                                }
+                            }
+                        }
+                    ]
+                },
+                "depthStencil": {
+                    "description": "深度模板状态",
+                    "type": "object",
+                    "properties": {
+                        "depthEnable": { "type": "boolean", "default": true },
+                        "depthWrite": { "type": "boolean", "default": true },
+                        "depthFunc": { "type": "string", "default": "lessEqual" },
+                        "stencilEnable": { "type": "boolean", "default": false }
+                    }
+                },
+                "rasterizer": {
+                    "description": "光栅状态",
+                    "type": "object",
+                    "properties": {
+                        "cullMode": { "type": "string", "enum": ["none", "front", "back"], "default": "back" },
+                        "fillMode": { "type": "string", "enum": ["solid", "wireframe"], "default": "solid" }
+                    }
+                },
+                "rootSignature": {
+                    "description": "静态根签名描述：语义槽位 → 物理索引映射（BindSlot.h，§2.2/§8）。",
+                    "type": "object",
+                    "properties": {
+                        "params": {
+                            "type": "array",
+                            "items": { "$ref": "#/definitions/RootParam" }
+                        }
+                    }
+                },
+                "conditions": {
+                    "description": "软性触发条件（材质变体）：满足时使用本变体。",
+                    "type": "object",
+                    "properties": {
+                        "shaderType": {
+                            "description": "材质 shaderType（PBR/NPR/Skinned/...）",
+                            "type": "string"
+                        },
+                        "blendMode": {
+                            "description": "材质混合模式（opaque/transparent）",
+                            "type": "string"
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
+
+        "RootParam": {
+            "description": "根参数：语义槽位（BindSlot enum 名）+ 绑定类型 + 物理索引。",
+            "type": "object",
+            "required": ["slot", "type", "physicalIndex"],
+            "properties": {
+                "slot": {
+                    "description": "语义槽位（BindSlot.h：PassConstants/LightConstants/MaterialBuffer/TextureHeap/InstanceBuffer/BoneBuffer/...）",
+                    "type": "string"
+                },
+                "type": {
+                    "description": "绑定类型（BindType.h：CBV/DescriptorTable/RootSRV/RootUAV/Constants32）",
+                    "type": "string",
+                    "enum": ["CBV", "DescriptorTable", "RootSRV", "RootUAV", "Constants32"]
+                },
+                "physicalIndex": {
+                    "description": "物理根参数索引（0 起，对应根签名槽位布局）",
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "numConstants": {
+                    "description": "Constants32 数量（仅 type=Constants32 时）",
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "visibility": {
+                    "description": "着色器可见性（缺省 ALL）",
+                    "type": "string",
+                    "enum": ["ALL", "VS", "PS", "GS", "HS", "DS"]
+                }
+            },
+            "additionalProperties": false
+        }
+    }
+}
