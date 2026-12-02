@@ -14,6 +14,10 @@ namespace Boot {
 class GameContext;
 }
 
+namespace Renderer {
+class RenderSlotCache; // §4.1b/c/d 渲染槽位缓存（前向声明，指针成员）
+}
+
 namespace Scene {
 
 // ========================================================================
@@ -104,6 +108,9 @@ public:
     /// 移除所有实体（场景全量切换时使用）
     void RemoveAllEntities();
 
+    /// 设置渲染槽位缓存（§4.1b/c/d，CRUD 时 MarkDirty；Bootstrap 装配）
+    void SetRenderSlotCache(Renderer::RenderSlotCache *cache) { m_renderSlotCache = cache; }
+
     /// 获取实体组件（通过 World 访问）
     template <typename T> T *GetComponent(uint64_t entity) {
         return m_world ? m_world->GetComponent<T>(static_cast<ECS::Entity>(entity)) : nullptr;
@@ -154,6 +161,9 @@ protected:
 
     // World 引用（非拥有，由 Bootstrap 创建并传入）
     ECS::World *m_world = nullptr;
+
+    // 渲染槽位缓存（§4.1b/c/d：实体 CRUD 时 MarkDirty，非拥有，Bootstrap 装配）
+    Renderer::RenderSlotCache *m_renderSlotCache = nullptr;
 
     // 环境状态
     Resource::SkyboxDesc m_skybox;

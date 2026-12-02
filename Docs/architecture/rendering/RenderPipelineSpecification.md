@@ -11,6 +11,12 @@
 > - 公告牌：**环境公告牌管线**（EnvironmentBillboardRenderer）已废弃（2026-08-26）；`RenderPhase::Billboard` 阶段保留，标准公告牌构建器/管线属早期模式。
 > - §11 已知缺陷：`#2`（Game 透明队列无消费，**未实现·Game 端搁置**）、`#6`（水渲染持久 CB 旁路）仍未修复；`#1`/`#3`/`#4`/`#5` 已于 2026-12-01 复核确认修复并删除条目。
 > - §4.2 合批键：实际为 **5 字段 BatchKey**（含 startVertex）——CullData 不合批（1:1 实例），间接绘制命令按 key 合批（2026-08-27 用户确认）。
+> - **管线层（数据驱动）模块与依赖另见 `PipelineLayer.md`**（2026-12-02 建档）：本规范描述"流程与约定"，
+>   该文描述 `Engine/Renderer/PipelineLayer/` 六个模块的职责、include 关系、`renderer.json → RendererDesc →
+>   根签名/PSO → RendererInstance → ApplyBindList` 的数据流，以及"语义槽位 ↔ 物理根参数索引"的映射与硬约束。
+> - **全链路（剔除 → 构建 → 分桶 → 渲染器选择 → 绘制）见 `SceneRenderingFlow.md`**（2026-12-02 建档）：
+>   把剔除三层（L1 空间粗筛 / L2 GPU 三阶段 / L3 HZB）与 5 层模型的桶/Builder/Renderer 串在一条时间线上，
+>   含相位 → 系统 → 输入输出表与跨层约束。
 
 ---
 

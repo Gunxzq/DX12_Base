@@ -71,12 +71,12 @@ struct SceneConstructData {
     Resource::SceneEnvironment sceneEnvironment;
 
     // 块划分配置（UE World Partition 模式：JSON 显式配置或加载时推导——缺失则按实体世界范围
-    // 推导 cellSize = clamp(mapExtent / blocksPerAxis)；Phase C 区块划分消费，见 GPU-Drive.md §4.1）
+    // 推导 cellSize = clamp(mapExtent / blocksPerAxis)；Phase C 区块划分消费，见 CullingBlueprint.md §4.1）
     std::optional<Resource::BlockConfigDesc> blockConfig;
 
     // 空间索引世界范围（OctreeSystem：JSON 显式配置或加载时推导——缺失则按实体 worldBounds
     // 推导 worldSize = max(span)*1.2 + 中心；OctreeCullingSystem 初始化消费，见
-    // OctreeCullingAndRaycaster.md §7.5）
+    // S1_SpatialCulling.md §7.5）
     std::optional<Resource::WorldConfigDesc> worldConfig;
 
     // 天空盒 GPU 资源句柄（Tab 切换时重建天空盒用）

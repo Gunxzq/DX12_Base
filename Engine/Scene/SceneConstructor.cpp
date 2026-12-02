@@ -18,12 +18,12 @@
 #include "Event/MessageDispatcher.h"
 #include "Logger/Logger.h"
 #include "Renderer/Core/LODSystem.h"
-#include "Renderer/Core/RenderSlotCache.h"
-#include "Renderer/Core/ShaderRoute.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
 #include "Renderer/FrameResources/Struct/FrameResourceTypes.h"
 #include "Renderer/Material/MaterialManager.h"
 #include "Renderer/Material/MaterialResource.h"
+#include "Renderer/PipelineLayer/RenderSlotCache.h"
+#include "Renderer/PipelineLayer/ShaderRoute.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Scene/SkyboxManager.h"
 #include "Renderer/Scene/WaterManager.h"
@@ -33,8 +33,9 @@
 #include "Resource/GpuResourceManager.h"
 #include "Resource/Manager/GeometryResourceManager.h"
 #include "Resource/Texture/TextureManager.h"
-#include <algorithm> // std::clamp/std::min/std::max（blockConfig 推导，阶段 0c）
-#include <cmath>     // std::isfinite（worldConfig 推导防御，2026-08-10）
+#include "Scene/SceneManager.h" // 2026-08-17：ConstructEntity 分配实例槽位需 SceneManager 完整定义（AllocateInstanceData）
+#include <algorithm>            // std::clamp/std::min/std::max（blockConfig 推导，阶段 0c）
+#include <cmath>                // std::isfinite（worldConfig 推导防御，2026-08-10）
 #include <cstring>
 #include <filesystem>
 
@@ -42,6 +43,25 @@ namespace DX12Engine::Scene {
 
 using namespace DX12Engine::Resource;
 using namespace DX12Engine::Renderer; // ShaderType/ParseShaderType（材质路由，RendererDataDriven.md §4.1a）
+
+namespace {
+// 颜色类纹理（baseColor / emissive）应该是 **sRGB 格式**（D1 方案：色彩空间由 DDS 格式携带，
+// 硬件采样时自动线性化）。若拿到线性 UNORM，采样值会偏亮、暗部被抬平——
+// 旧的"贴图当线性 + 输出不编码"曾互相抵消，HDR + 输出编码之后就不再成立。
+bool IsSrgbTexFormat(DXGI_FORMAT format) {
+    switch (format) {
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_BC1_UNORM_SRGB:
+    case DXGI_FORMAT_BC2_UNORM_SRGB:
+    case DXGI_FORMAT_BC3_UNORM_SRGB:
+    case DXGI_FORMAT_BC7_UNORM_SRGB:
+        return true;
+    default:
+        return false;
+    }
+}
+} // namespace
 
 void SceneConstructor::LoadScene(const SceneDescription &desc, Boot::GameContext *context, HeapTag heapTag,
                                  Callback onComplete, const std::string &sceneFilePath) {
@@ -155,10 +175,14 @@ void SceneConstructor::OnDependenciesLoaded() {
     // Step 1: 建立 textureKey → SRV 索引映射
     // ================================================================
     std::unordered_map<std::string, uint32_t> texSrvMap;
+    std::unordered_map<std::string, DXGI_FORMAT> texFormatMap; // 供色彩空间校验（颜色槽必须 sRGB 格式）
     for (const auto &[key, path] : m_desc.dependencies.textures) {
         auto it = cache.find(path);
         if (it != cache.end() && it->second.success) {
             uint32_t srvIdx = m_context->TextureMgr->GetSRVIndex(it->second.textureHandle);
+            D3D12_RESOURCE_DESC texDesc{};
+            if (m_context->TextureMgr->GetTextureDesc(it->second.textureHandle, texDesc))
+                texFormatMap[key] = texDesc.Format;
             if (srvIdx != UINT32_MAX) {
                 texSrvMap[key] = srvIdx;
             }
@@ -229,20 +253,24 @@ void SceneConstructor::OnDependenciesLoaded() {
         data.occlusionTextureId = lookupSrvByKey(matDesc.textures.ao);
         data.emissiveTextureId = lookupSrvByKey(matDesc.textures.emissive);
 
-        // 调试日志
-        // char debugBuf[512];
-        // sprintf_s(debugBuf,
-        //     "[SceneConstructor] Material '%s' pre-register: id=0x%08x "
-        //     "color(%.2f,%.2f,%.2f,%.2f) metallic=%.2f rough=%.2f ao=%.2f "
-        //     "texSRV(base=%u norm=%u mr=%u occ=%u emis=%u)\n",
-        //     key.c_str(),
-        //     static_cast<uint32_t>(data.materialId),
-        //     data.baseColor.x, data.baseColor.y, data.baseColor.z, data.baseColor.w,
-        //     data.metallic, data.roughness, data.ambient,
-        //     data.baseColorTextureId, data.normalTextureId,
-        //     data.metallicRoughnessTextureId, data.occlusionTextureId,
-        //     data.emissiveTextureId);
-        // OutputDebugStringA(debugBuf);
+        // [ColorSpace] 颜色槽必须引用 sRGB 格式纹理（normal/MR/AO 必须保持线性，不要转）。
+        // 只报警一次/张，避免多材质复用时刷屏。
+        auto checkColorSpace = [&](const char *slot, const std::string &texKey) {
+            if (texKey.empty())
+                return;
+            auto fmtIt = texFormatMap.find(texKey);
+            if (fmtIt == texFormatMap.end() || IsSrgbTexFormat(fmtIt->second))
+                return;
+            static std::vector<std::string> s_warned;
+            if (std::find(s_warned.begin(), s_warned.end(), texKey) != s_warned.end())
+                return;
+            s_warned.push_back(texKey);
+            log->Warn("[SceneConstructor][ColorSpace] 材质 '{}' 的 '{}' 槽引用了**线性**格式纹理 '{}'（DXGI {}）："
+                      "颜色纹理应为 _SRGB 格式（DDS DX10 头），否则采样偏亮、暗部被抬平",
+                      key, slot, texKey, static_cast<int>(fmtIt->second));
+        };
+        checkColorSpace("baseColor", matDesc.textures.baseColor);
+        checkColorSpace("emissive", matDesc.textures.emissive);
 
         MaterialHandle matHandle = m_context->MaterialMgr->RegisterMaterial(data);
         if (matHandle.IsValid()) {
@@ -301,8 +329,10 @@ void SceneConstructor::OnDependenciesLoaded() {
 
                 if (texRes.IsValid() && skyGeo.IsValid()) {
                     Renderer::SkyboxManager::GetInstance().SetSkybox(texRes, skyGeo);
-                    log->Info("[SceneConstructor] Skybox set via SkyboxManager: tex='{}' geo=procedural({})",
-                              sb.texture, sb.procedural.type.empty() ? "cube" : sb.procedural.type);
+                    // 天空亮度乘子（skybox.intensity，2026-12-02）：LDR 天空 ≤1，乘上后进入 HDR 区间
+                    Renderer::SkyboxManager::GetInstance().SetIntensity(sb.intensity);
+                    log->Info("[SceneConstructor] Skybox set via SkyboxManager: tex='{}' geo=procedural({}) intensity={}",
+                              sb.texture, sb.procedural.type.empty() ? "cube" : sb.procedural.type, sb.intensity);
 
                     auto cubeSRV = Renderer::SkyboxManager::GetInstance().GetCubeSRV();
                     if (cubeSRV.ptr != 0) {
@@ -345,7 +375,7 @@ void SceneConstructor::OnDependenciesLoaded() {
     sceneData->sceneEnvironment = m_desc.sceneEnvironment;
     sceneData->waterBlocks = m_desc.waterBlocks; // 水块（邻接 Sea 合并——程序化水面四边形）
 
-    // 块划分配置（UE World Partition 模式，GPU-Drive.md §4.1）：
+    // 块划分配置（UE World Partition 模式，CullingBlueprint.md §4.1）：
     // JSON 显式配置（blockConfig.cellSize>0）直接用；缺失则按实体世界范围推导
     // cellSize = clamp(mapExtent / blocksPerAxis)，blocksPerAxis 默认 4，上下限 100~1000
     {
@@ -382,7 +412,7 @@ void SceneConstructor::OnDependenciesLoaded() {
         }
     }
 
-    // 空间索引世界范围（OctreeSystem，OctreeCullingAndRaycaster.md §7.5）：
+    // 空间索引世界范围（OctreeSystem，S1_SpatialCulling.md §7.5）：
     // JSON 显式配置（worldConfig.worldSize>0）直接用；缺失则按实体 worldBounds 全范围推导
     // worldSize = max(spanX,spanY,spanZ) * 1.2 + 包围盒中心（与 OctreeSystem::Build 阶段 1 同款，
     // 保证 Octree 初始化即覆盖全场景，逐实体 AddEntity 不再触发动态扩容 O(N²) 卡死）
@@ -500,8 +530,16 @@ void SceneConstructor::OnDependenciesLoaded() {
 
             // Map + memcpy
             auto *upRes = gpuMgr.GetResource(upH);
-            void *mapped;
-            upRes->Map(0, nullptr, &mapped);
+            void *mapped = nullptr;
+            HRESULT mapHr = upRes->Map(0, nullptr, &mapped);
+            // 2026-08-19 防御加固：Map 失败时绝不 Unmap（#310）/memcpy（写 0x0），释放资源并返回失败
+            if (FAILED(mapHr) || !mapped) {
+                Logger::Logger::GetInstance()->Warn("[SceneConstructor] upload buffer Map failed: hr=0x{:08X}",
+                                                    (unsigned)mapHr);
+                gpuMgr.Release(upH, 0);
+                gpuMgr.Release(bufH, 0);
+                return nullptr;
+            }
             memcpy(mapped, gpuData.data(), bufSize);
             upRes->Unmap(0, nullptr);
 
@@ -720,6 +758,7 @@ void SceneConstructor::ConstructEntity(ECS::Entity entity, const Resource::Entit
             lodMesh.lodChain = {geoHandle};
             meshComp.lodMeshHandle = context->LODSystem->RegisterLODMesh(lodMesh);
             meshComp.receivesShadow = m.receivesShadow;
+            meshComp.castsShadow = m.castsShadow; // 投射阴影（进入阴影剔除 → 阴影贴图渲染，2026-08-13）
 
             if (auto *bounds = geoMgr->GetBounds(geoHandle)) {
                 meshComp.localBounds = *bounds;
@@ -912,6 +951,95 @@ void SceneConstructor::ConstructEntity(ECS::Entity entity, const Resource::Entit
             }
         } else {
             log->Warn("[SceneConstructor] Water '{}' has no material, skipped", eDesc.name);
+        }
+    }
+
+    // 5b. 公告牌组件（BillboardComponent）——纯 VS 展开实例，无几何/子网格
+    //     桶模式（规则 24）：同时建 RenderSlotComponent 单槽（shaderType=Billboard），
+    //     Builder 走 ForEachBucket("billboard") 消费，不用 ECS view 直接遍历。
+    if (eDesc.billboard) {
+        const auto &bd = *eDesc.billboard;
+
+        ECS::BillboardMode bm = ECS::BillboardMode::AxisY;
+        if (bd.mode == "full")
+            bm = ECS::BillboardMode::Full;
+        else if (bd.mode == "spherical")
+            bm = ECS::BillboardMode::Spherical;
+        else if (bd.mode == "xcross")
+            bm = ECS::BillboardMode::XCross;
+
+        MaterialHandle billboardMat;
+        if (!bd.material.empty()) {
+            auto matIt = matMap.find(bd.material);
+            if (matIt != matMap.end() && matIt->second.IsValid())
+                billboardMat = matIt->second;
+            else
+                log->Warn("[SceneConstructor] Billboard '{}': material '{}' not found in scene materials", eDesc.name,
+                          bd.material);
+        }
+
+        // 尺寸：JSON 未显式给（<=0）→ 由网格 localBounds × |scale| 推导。
+        // 这样"声明为公告牌"是数据驱动的组件标签，尺寸不写死在 JSON 里、也不会与网格漂移。
+        float bbWidth = bd.width;
+        float bbHeight = bd.height;
+        if (bbWidth <= 0.0f || bbHeight <= 0.0f) {
+            const auto *meshComp = registry->TryGetComponent<ECS::MeshComponent>(entity);
+            const auto *xf = registry->TryGetComponent<ECS::TransformComponent>(entity);
+            const float sx = xf ? (xf->scale.x < 0.0f ? -xf->scale.x : xf->scale.x) : 1.0f;
+            const float sy = xf ? (xf->scale.y < 0.0f ? -xf->scale.y : xf->scale.y) : 1.0f;
+            if (meshComp) {
+                if (const auto *aabb = std::get_if<Math::BoundingAABB>(&meshComp->localBounds)) {
+                    const DirectX::XMFLOAT3 ext = aabb->GetExtents();
+                    if (bbWidth <= 0.0f)
+                        bbWidth = ext.x * 2.0f * sx;
+                    if (bbHeight <= 0.0f)
+                        bbHeight = ext.y * 2.0f * sy;
+                } else if (const auto *sphere = std::get_if<Math::BoundingSphere>(&meshComp->localBounds)) {
+                    if (bbWidth <= 0.0f)
+                        bbWidth = sphere->radius * 2.0f * sx;
+                    if (bbHeight <= 0.0f)
+                        bbHeight = sphere->radius * 2.0f * sy;
+                }
+            }
+            if (bbWidth <= 0.0f)
+                bbWidth = 2.0f;
+            if (bbHeight <= 0.0f)
+                bbHeight = 4.0f;
+        }
+
+        ECS::BillboardComponent bbComp;
+        bbComp.materialHandle = billboardMat;
+        bbComp.width = bbWidth;
+        bbComp.height = bbHeight;
+        bbComp.mode = bm;
+        bbComp.minDistance = bd.minDistance;
+        bbComp.maxDistance = bd.maxDistance;
+        // 纹理走材质（MaterialData.BaseColorTexIndex）——专用公告牌 Texture2DArray 的供给链尚未建立，
+        // 因此 textureArrayIndex 恒 0、textureHandle 暂不解析（Builder 以材质有效性为准）
+        bbComp.textureArrayIndex = 0;
+        registry->AddComponent<ECS::BillboardComponent>(entity, bbComp);
+
+        if (billboardMat.IsValid()) {
+            if (registry->HasComponent<ECS::RenderSlotComponent>(entity)) {
+                // 数据约定：公告牌实体不应再有 PBR 材质槽（否则只会被网格路径绘制、公告牌不生效）。
+                // 出现即说明场景数据里 mesh.materials 没清空——按数据错误提示，不静默双建。
+                log->Warn("[SceneConstructor] Billboard '{}': 实体已有 RenderSlotComponent（mesh.materials 非空）→ "
+                          "PBR 槽优先，公告牌不生效；请在场景数据中清空该实体的 mesh.materials",
+                          eDesc.name);
+            } else {
+                ECS::RenderSlotComponent slotComp;
+                ECS::RenderSlot slot;
+                slot.material = billboardMat;
+                slot.shaderType = ShaderType::Billboard;
+                // subMeshRanges 留空：公告牌没有几何，Builder 按实例缓冲 + VS 展开绘制
+                slotComp.slots.push_back(std::move(slot));
+                registry->AddComponent<ECS::RenderSlotComponent>(entity, std::move(slotComp));
+                log->Info("[SceneConstructor] Billboard '{}': mode={} {}x{} material='{}' → slot(billboard)",
+                          eDesc.name, bd.mode, bd.width, bd.height, bd.material);
+            }
+        } else {
+            log->Warn("[SceneConstructor] Billboard '{}': 无有效材质 → 不建渲染槽（仅保留 BillboardComponent）",
+                      eDesc.name);
         }
     }
 

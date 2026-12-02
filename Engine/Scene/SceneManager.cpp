@@ -2,6 +2,7 @@
 #include "Boot/GameContext.h"
 #include "ECS/World.h"
 #include "Renderer/Effects/AO/AmbientOcclusionManager.h"
+#include "Renderer/PipelineLayer/RenderSlotCache.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Scene/LightManager/LightManager.h"
 #include "Renderer/Scene/ReflectionProbeManager/ReflectionProbeManager.h"
@@ -51,6 +52,9 @@ uint64_t SceneManager::CreateEntity() {
         return UINT64_MAX;
 
     auto entity = m_world->CreateEntity();
+    // §4.1b/c/d：实体 CRUD → 缓存表 MarkDirty（下帧 Builder 检查后重建）
+    if (m_renderSlotCache)
+        m_renderSlotCache->MarkDirty();
     return static_cast<uint64_t>(entity);
 }
 
@@ -71,6 +75,9 @@ void SceneManager::RemoveEntity(uint64_t entity) {
         return;
 
     m_world->DestroyEntity(static_cast<ECS::Entity>(entity));
+    // §4.1b/c/d：实体 CRUD → 缓存表 MarkDirty
+    if (m_renderSlotCache)
+        m_renderSlotCache->MarkDirty();
 }
 
 void SceneManager::RemoveAllEntities() {
@@ -78,6 +85,9 @@ void SceneManager::RemoveAllEntities() {
         return;
 
     m_world->RemoveAllEntities();
+    // §4.1b/c/d：实体 CRUD → 缓存表 MarkDirty（场景切换全量清理）
+    if (m_renderSlotCache)
+        m_renderSlotCache->MarkDirty();
 }
 
 // ========================================================================
