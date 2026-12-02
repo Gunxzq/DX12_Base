@@ -63,7 +63,9 @@ public:
     void CollectFromECS(DX12Engine::ECS::Registry *registry);
 
     /// 更新波浪偏移 + 上传 WaterConstants CB（Immediate 回调调用）
-    void UpdateAndUpload(uint64_t fence);
+    /// 2026-12-02：新增 completedFence —— 内部 RingBuffer 必须按已完成 fence 回收，
+    /// 否则 64B/帧只进不出会把 64KB 环撑满（长跑 → 分配失败 → 绑地址 0 → 设备丢失）。
+    void UpdateAndUpload(uint64_t fence, uint64_t completedFence);
 
     /// 设置岸线渐隐距离（深度空间，>0 时 water.hlsl 采样场景深度做岸线渐隐）
     /// Game 端未绑定深度 SRV，保持默认 0 自动降级为纯色水

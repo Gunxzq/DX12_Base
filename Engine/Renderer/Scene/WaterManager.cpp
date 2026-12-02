@@ -11,6 +11,8 @@ using namespace DX12Engine::Resource;
 namespace DX12Engine::Renderer {
 
 static constexpr uint32_t WATER_BUFFER_SIZE = 64 * 1024; // 64KB
+// 2026-12-02：扩容硬上限（对齐 Frame.md 的"有界增长"策略——历史 bug 是 ×2 无上限膨胀到 1GB → TDR）
+static constexpr uint32_t WATER_BUFFER_MAX_SIZE = 1024 * 1024; // 1MB
 
 WaterManager &WaterManager::GetInstance() {
     static WaterManager instance;
@@ -70,7 +72,7 @@ void WaterManager::CollectFromECS(ECS::Registry *registry) {
     }
 }
 
-void WaterManager::UpdateAndUpload(uint64_t fence) {
+void WaterManager::UpdateAndUpload(uint64_t fence, uint64_t completedFence) {
     if (!m_initialized)
         return;
 
@@ -106,10 +108,39 @@ void WaterManager::UpdateAndUpload(uint64_t fence) {
     waterCB.UVTiling = m_uvTiling;   // 世界 UV 平铺（water.hlsl gUVTiling；纹理跨块连续）
 
     // 上传到 RingBuffer
+    // 2026-12-02 修复（长跑设备丢失链路的根因）：
+    //   此前**从不调用 Reclaim** → `tail` 恒为 0，64B/帧只进不出：64KB 环约 17s 撑满，
+    //   失败分支把环翻倍重建（实测日志 65536 → 131072），再过 ~35s 又满 →
+    //   AllocateUpload 返回 0 → 水面 pass 以 **CBV 地址 0** 绑定 → GPU 读地址 0 → DEVICE_REMOVED(0x887A0005)。
+    //   现在：①分配前按已完成 fence 回收；②失败先再回收重试一次；③仍失败才扩容，且有硬上限；
+    //   ④彻底失败时打印 Error 并保持 0，由消费端**跳过水面绘制**（绝不绑地址 0）。
+    m_waterBuffer.Reclaim(completedFence);
     m_waterCBAddress = m_waterBuffer.AllocateUpload(&waterCB, sizeof(WaterConstants), fence);
     if (m_waterCBAddress == 0) {
-        m_waterBuffer.Initialize(m_device, WATER_BUFFER_SIZE * 2, L"WaterManager_Buffer");
+        m_waterBuffer.Reclaim(completedFence); // 完成 fence 可能刚推进（本帧回收晚了一步）
         m_waterCBAddress = m_waterBuffer.AllocateUpload(&waterCB, sizeof(WaterConstants), fence);
+    }
+    if (m_waterCBAddress == 0 && m_waterBuffer.GetSize() < WATER_BUFFER_MAX_SIZE) {
+        uint32_t newSize = m_waterBuffer.GetSize() * 2u;
+        if (newSize > WATER_BUFFER_MAX_SIZE)
+            newSize = WATER_BUFFER_MAX_SIZE;
+        if (newSize <= m_waterBuffer.GetSize())
+            newSize = m_waterBuffer.GetSize() + WATER_BUFFER_SIZE;
+        Logger::Logger::GetInstance()->Warn(
+            "[WaterManager] WaterManager_Buffer 已满（{} B）→ 扩容到 {} B 重试（硬上限 {} B）", m_waterBuffer.GetSize(),
+            newSize, WATER_BUFFER_MAX_SIZE);
+        m_waterBuffer.Initialize(m_device, newSize, L"WaterManager_Buffer");
+        m_waterCBAddress = m_waterBuffer.AllocateUpload(&waterCB, sizeof(WaterConstants), fence);
+    }
+    if (m_waterCBAddress == 0) {
+        static bool s_allocFailedWarned = false;
+        if (!s_allocFailedWarned) {
+            s_allocFailedWarned = true;
+            Logger::Logger::GetInstance()->Error(
+                "[WaterManager] 水面常量缓冲分配失败（fence={} completedFence={} ringSize={} allocated={}）→ "
+                "跳过水面绘制，直到分配恢复（不再以地址 0 绑定，避免 GPU 页错误）",
+                fence, completedFence, m_waterBuffer.GetSize(), m_waterBuffer.GetAllocatedSize());
+        }
     }
 }
 

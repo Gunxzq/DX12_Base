@@ -11,6 +11,7 @@
 #include "Scheduler/TaskGraphBuilder.h"
 #include <Common/Common.h>
 #include <Common/d3dx12.h>
+#include <chrono>
 #include <thread>
 
 using namespace DX12Engine::Event;
@@ -316,7 +317,6 @@ void FrameDriver::WaitForTargetFPS() {
 }
 
 void FrameDriver::UpdateStats() {
-    m_stats.taskCount = static_cast<uint32_t>(m_taskGraph.GetTaskCount());
     // m_stats.activeEntities = m_registry.Alive();  // 需要 Registry 提供接口
 }
 

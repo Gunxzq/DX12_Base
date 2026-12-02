@@ -163,7 +163,7 @@ void BackgroundExecutor::ProcessGpuWork(const GpuWorkItemPtr &item) {
         auto copyCmdList = cmdMgr.GetCommandList<D3D12_COMMAND_LIST_TYPE_COPY>(item->copyCmdListHandle);
         if (copyCmdList.IsValid()) {
             cmdMgr.Submit(D3D12_COMMAND_LIST_TYPE_COPY, copyCmdList);
-            logger->Debug("[BackgroundExecutor] COPY command list submitted");
+            logger->Trace("[BackgroundExecutor] COPY command list submitted");
         }
     }
 
@@ -202,7 +202,7 @@ void BackgroundExecutor::ProcessGpuWork(const GpuWorkItemPtr &item) {
             }
 
             cmdMgr.Submit(D3D12_COMMAND_LIST_TYPE_DIRECT, directCmdList);
-            logger->Debug("[BackgroundExecutor] DIRECT command list submitted");
+            logger->Trace("[BackgroundExecutor] DIRECT command list submitted");
         }
     }
 
@@ -234,7 +234,7 @@ void BackgroundExecutor::ProcessGpuWork(const GpuWorkItemPtr &item) {
             std::lock_guard<std::mutex> lock(m_pendingCompletionMutex);
             m_pendingCompletion.push_back({item, directFenceValue});
         }
-        logger->Debug("[BackgroundExecutor] GPU submitted, pending fence={} (copyFence={})", directFenceValue,
+        logger->Trace("[BackgroundExecutor] GPU submitted, pending fence={} (copyFence={})", directFenceValue,
                       copyFenceValue);
     } else {
         // 没有 fence 值——理论上不应发生，直接回调
@@ -278,7 +278,7 @@ void BackgroundExecutor::Tick() {
     }
     if (!readyItems.empty()) {
         auto *logger = Logger::Logger::GetInstance();
-        logger->Debug("[BackgroundExecutor] Phase2: collected {} GPU work items", readyItems.size());
+        logger->Trace("[BackgroundExecutor] Phase2: collected {} GPU work items", readyItems.size());
     }
 
     // ── Phase 3: 统一提交 GPU 工作（只 Submit + Signal，不阻塞） ──
@@ -334,7 +334,7 @@ void BackgroundExecutor::CheckPendingCompletions() {
                 it->item->onComplete(true);
             }
 
-            logger->Debug("[BackgroundExecutor] GPU work completed (fence={})", it->directFenceValue);
+            logger->Trace("[BackgroundExecutor] GPU work completed (fence={})", it->directFenceValue);
             it = m_pendingCompletion.erase(it);
         } else {
             ++it;

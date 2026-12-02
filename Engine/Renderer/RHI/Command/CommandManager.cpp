@@ -71,11 +71,23 @@ void CommandManager::Shutdown() {
 
 void CommandManager::BeginFrame() {
 
-    uint32_t frameToWait = (m_currentFrame + m_frameCount - 1) % m_frameCount;
+    // ★★ 2026-12-02 已**改回原实现**，不要动 ★★
+    //   原写法等的是"上一帧"的槽（`-1`），作用是**强制等待上一帧完成**——这是帧驱动时序的
+    //   既定要求（帧资源/环段被复用时必须保证 GPU 已放过上一帧）。
+    //   曾尝试改成"等本帧要复用的槽"（把管线深度放到 m_frameCount 帧），结果**直接崩溃**
+    //   （上一帧仍在用的资源被复用）。3 帧缓冲有没有都不是关键，**强制等上一帧完成是必要的**。
+    const uint32_t frameToWait = (m_currentFrame + m_frameCount - 1) % m_frameCount;
 
     uint64_t fenceValue = m_frameResources[frameToWait].fenceValue;
 
     if (fenceValue > 0) {
+        // 等待诊断（节流 120 帧或单次 >5ms 必报）：**只观测，不改行为**。
+        // 目的：验证"等待量增长"的几种可能——
+        //   ① GPU 真落后：completedBefore 明显小于 targetFence；
+        //   ② 等待帧数/对象被放大：frameCount / 序号推进（seqNow - targetFence）随运行时间变大；
+        // 2026-12-02 清理：逐帧等待诊断（[FrameSync][Diag]）已移除 —— 帧率排查结束后属多余输出。
+        //   排查需要时恢复 QPC 计时 + 节流日志即可（历史记录见
+        //   Docs/architecture/rendering/EngineCoreFixedOverhead.md §十~§十二）。
         m_fenceManager.WaitForSequence(D3D12_COMMAND_LIST_TYPE_DIRECT, fenceValue);
     }
 

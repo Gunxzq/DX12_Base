@@ -58,6 +58,10 @@ public:
     /// 等待所有任务完成（屏障同步）
     void WaitForCompletion();
 
+    // worker 数恒定（构造期决定）；若"等待墙钟"随帧增长而任务数不变 → worker 被阻塞任务占住，
+    // 等价于"可用线程越来越少"。
+    size_t GetWorkerCount() const { return m_executor.num_workers(); }
+
     /// 获取 TaskFlow Executor（高级用法）
     tf::Executor &GetFlowExecutor() { return m_executor; }
 

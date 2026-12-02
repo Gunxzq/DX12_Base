@@ -71,7 +71,8 @@ bool BloomManager::CreatePipelines() {
     // 三段统一布局：[0]=根常量(8 dwords)，[1]=SRV/UAV 源表（bright 用 t0，其余用 u1），[2]=UAV 目标表(u0)
     auto buildRootSig = [&](bool srcIsSrv, ID3D12RootSignature **out) -> bool {
         CD3DX12_DESCRIPTOR_RANGE srcRange;
-        srcRange.Init(srcIsSrv ? D3D12_DESCRIPTOR_RANGE_TYPE_SRV : D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, srcIsSrv ? 0 : 1);
+        srcRange.Init(srcIsSrv ? D3D12_DESCRIPTOR_RANGE_TYPE_SRV : D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1,
+                      srcIsSrv ? 0 : 1);
         CD3DX12_DESCRIPTOR_RANGE dstRange;
         dstRange.Init(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0);
 
@@ -166,8 +167,8 @@ bool BloomManager::EnsureChain(uint32_t width, uint32_t height) {
     desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 
     CD3DX12_HEAP_PROPERTIES heapProps(D3D12_HEAP_TYPE_DEFAULT);
-    HRESULT hr = device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &desc,
-                                                 D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&m_chain));
+    HRESULT hr = device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
+                                                 nullptr, IID_PPV_ARGS(&m_chain));
     if (FAILED(hr) || !m_chain) {
         Logger::Logger::GetInstance()->Error("[Bloom] 链创建失败 {}x{} mips={} hr=0x{:X}", chainW, chainH, mipCount,
                                              static_cast<unsigned>(hr));
@@ -239,7 +240,8 @@ void BloomManager::Execute(CommandList &cmdList, D3D12_GPU_DESCRIPTOR_HANDLE sce
     if (!m_initialized) {
         if (!m_warnedNotInitialized) {
             m_warnedNotInitialized = true;
-            Logger::Logger::GetInstance()->Warn("[Bloom] Execute 跳过：管理器未初始化（PSO/根签名创建失败？见初始化日志）");
+            Logger::Logger::GetInstance()->Warn(
+                "[Bloom] Execute 跳过：管理器未初始化（PSO/根签名创建失败？见初始化日志）");
         }
         return;
     }
@@ -307,7 +309,9 @@ void BloomManager::Execute(CommandList &cmdList, D3D12_GPU_DESCRIPTOR_HANDLE sce
         cmd->SetPipelineState(m_downPso.Get());
         const uint32_t c[8] = {sw, sh, dw, dh, 0u, 0u, 0u, 0u};
         cmd->SetComputeRoot32BitConstants(0, 8, c, 0);
-        cmd->SetComputeRootDescriptorTable(1, m_uavs[i - 1]);
+        cmd->SetComputeRootDescriptorTable(1,
+                                           m_uavs[i - 1]); // 2026-12-02 更正：降采样 param 1 在着色器里是 **UAV**（GBV
+                                                           // 日志方向：堆 SRV/寄存器 UAV 说明上一轮改反了）
         cmd->SetComputeRootDescriptorTable(2, m_uavs[i]);
         cmd->Dispatch(GroupsFor(dw), GroupsFor(dh), 1);
         UavBarrier(cmd, m_chain.Get());
@@ -325,7 +329,8 @@ void BloomManager::Execute(CommandList &cmdList, D3D12_GPU_DESCRIPTOR_HANDLE sce
         cmd->SetComputeRoot32BitConstants(0, 4, c, 0);
         const float w = m_params.upsampleWeight;
         cmd->SetComputeRoot32BitConstants(0, 1, &w, 4);
-        cmd->SetComputeRootDescriptorTable(1, m_uavs[static_cast<uint32_t>(i) + 1u]);
+        cmd->SetComputeRootDescriptorTable(
+            1, m_uavs[static_cast<uint32_t>(i) + 1u]); // 2026-12-02 更正：上采样 param 1 同为 UAV
         cmd->SetComputeRootDescriptorTable(2, m_uavs[static_cast<uint32_t>(i)]);
         cmd->Dispatch(GroupsFor(dw), GroupsFor(dh), 1);
         UavBarrier(cmd, m_chain.Get());

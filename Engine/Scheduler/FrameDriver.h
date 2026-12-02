@@ -34,8 +34,6 @@ struct FrameStats {
     uint32_t taskCount = 0;
     uint32_t activeEntities = 0;
 
-    float cpuLogicTime = 0.0f;
-    float cpuRenderTime = 0.0f;
     float gpuTime = 0.0f;
 };
 
@@ -140,6 +138,7 @@ private:
     TaskExecutor m_executor;
     TaskGraph m_taskGraph;
     FrameStats m_stats;
+
     std::atomic<bool> m_running{false};
     uint32_t m_targetFPS = 0;
 

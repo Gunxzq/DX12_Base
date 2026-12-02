@@ -29,24 +29,22 @@ public:
     BloomManager(const BloomManager &) = delete;
     BloomManager &operator=(const BloomManager &) = delete;
 
-    bool Initialize(D3D12DeviceContext *context, Resource::DescriptorHeapCollection *heaps,
-                    Resource::HeapTag heapTag);
+    bool Initialize(D3D12DeviceContext *context, Resource::DescriptorHeapCollection *heaps, Resource::HeapTag heapTag);
     void Shutdown();
     bool IsInitialized() const { return m_initialized; }
 
     /// 参数（来自 hdr.bloom）
     struct Params {
-        float threshold = 1.0f;      // 亮度阈值（HDR 单位；天空 2~5 时 1.0 合适）
-        float softKnee = 0.5f;       // 软膝宽度
-        float intensity = 0.35f;     // Tonemap 合成权重（0 = 关闭）
+        float threshold = 1.0f;       // 亮度阈值（HDR 单位；天空 2~5 时 1.0 合适）
+        float softKnee = 0.5f;        // 软膝宽度
+        float intensity = 0.35f;      // Tonemap 合成权重（0 = 关闭）
         float upsampleWeight = 0.85f; // 逐级累加权重（越大光晕越强）
     };
     void SetParams(const Params &p) { m_params = p; }
     const Params &GetParams() const { return m_params; }
 
     /// 每帧调用（Tonemap 之前）：重建尺寸（若变化）+ 生成 bloom 链
-    void Execute(CommandList &cmdList, D3D12_GPU_DESCRIPTOR_HANDLE sceneColorSRV, uint32_t width,
-                 uint32_t height);
+    void Execute(CommandList &cmdList, D3D12_GPU_DESCRIPTOR_HANDLE sceneColorSRV, uint32_t width, uint32_t height);
 
     /// bloom mip0 的 SRV（Tonemap 的 t2）
     D3D12_GPU_DESCRIPTOR_HANDLE GetBloomSRV() const { return m_srv; }
@@ -71,11 +69,12 @@ private:
 
     Microsoft::WRL::ComPtr<ID3D12Resource> m_chain; // 半分辨率 mip 链（kMaxMips 级）
     uint32_t m_mipCount = 0;
-    uint32_t m_width = 0;  // 链 mip0 尺寸（= viewport/2）
+    uint32_t m_width = 0; // 链 mip0 尺寸（= viewport/2）
     uint32_t m_height = 0;
 
     uint32_t m_uavSlots[kMaxMips] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
     D3D12_GPU_DESCRIPTOR_HANDLE m_uavs[kMaxMips] = {};
+
     uint32_t m_srvSlot = UINT32_MAX;
     D3D12_GPU_DESCRIPTOR_HANDLE m_srv = {};
 
