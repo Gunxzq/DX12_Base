@@ -36,8 +36,10 @@ public:
     SsrManager &operator=(const SsrManager &) = delete;
 
     // ---- 生命周期 ----
+    /// @param sceneColorFormat 合成目标格式（session sceneColor；HDR 开启时为 R16G16B16A16_FLOAT）
     void Initialize(ID3D12Device *device, Resource::DescriptorHeapCollection *descriptorHeaps, uint32_t renderWidth,
-                    uint32_t renderHeight, Resource::HeapTag heapTag = Resource::HeapTag::Default);
+                    uint32_t renderHeight, Resource::HeapTag heapTag = Resource::HeapTag::Default,
+                    DXGI_FORMAT sceneColorFormat = DXGI_FORMAT_R8G8B8A8_UNORM);
     void Shutdown();
 
     // ---- 窗口缩放（反射图 = viewport/2，尺寸比对防重复重建，规则 9） ----
@@ -67,6 +69,11 @@ public:
 
     // ---- 资源访问（水/光滑表面采样） ----
     ID3D12Resource *GetReflectionResource() const { return m_reflectionRT.Get(); }
+    /// 随机采样相位（2026-12-02）：由渲染系统每帧喂入 FrameCount，与 TAA 的 Halton 相位同源
+    void SetFrameIndex(uint32_t index) { m_frameIndex = index; }
+    /// 锥抖动强度（粗糙度² × 该系数；0 = 关闭随机采样，退回确定性单射线）
+    void SetConeScale(float scale) { m_coneScale = scale; }
+    float GetConeScale() const { return m_coneScale; }
     /// 反射图 SRV（覆盖整条 mip 链——消费端按粗糙度 SampleLevel 选层）
     D3D12_GPU_DESCRIPTOR_HANDLE GetReflectionSRV() const { return m_srvHandle; }
     /// 反射图 mip 层级数（粗糙度选层的上界）
@@ -112,6 +119,9 @@ private:
     // 半分辨率反射图（R8G8B8A8，含 mip 链——粗糙度按层采样）
     Microsoft::WRL::ComPtr<ID3D12Resource> m_reflectionRT;
     uint32_t m_mipCount = 0;         // 完整 mip 层级数（mip0 = 渲染输出）
+    // 随机采样（2026-12-02）：帧相位（= FrameCount，与 TAA 同源）+ 锥抖动强度
+    uint32_t m_frameIndex = 0;
+    float m_coneScale = 0.5f;
     uint32_t m_rtvSlot = UINT32_MAX; // RTV 槽位（mip0 绘制输出）
     uint32_t m_srvSlot = UINT32_MAX; // SRV 槽位（覆盖整链，水/合成采样）
     D3D12_CPU_DESCRIPTOR_HANDLE m_rtvHandle = {};

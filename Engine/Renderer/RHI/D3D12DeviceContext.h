@@ -5,6 +5,7 @@
 #include "Common/d3dUtil.h"
 #include "D3D12FeatureChecker.h"
 #include "SwapChainManager.h"
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <wrl/client.h>
@@ -41,13 +42,40 @@ public:
         uint32_t clientHeight = 720; // 客户端高度
         DXGI_FORMAT backBufferFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
         DXGI_FORMAT depthStencilFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
-        bool enableDebugLayer = false;         // 是否启用调试层
-        bool enableGPUBasedValidation = false; // 是否启用 GBV 调试层（会显著影响性能）
-        bool enable4xMsaa = false;             // 是否启用 4x MSAA
+        bool enableDebugLayer = false;                              // 是否启用调试层
+        bool enableGPUBasedValidation = false;                      // 是否启用 GBV 调试层（会显著影响性能）
+        bool enable4xMsaa = false;                                  // 是否启用 4x MSAA
         D3D_FEATURE_LEVEL minFeatureLevel = D3D_FEATURE_LEVEL_11_0; // 最低功能级别
-        int adapterIndex = -1;             // 适配器索引，-1 表示自动选择最佳适配器
-        bool enableVsync = true;           // 是否启用垂直同步
-        uint32_t swapChainBufferCount = 2; // 交换链缓冲区数量
+        int adapterIndex = -1;                                      // 适配器索引，-1 表示自动选择最佳适配器
+        bool enableVsync = true;                                    // 是否启用垂直同步
+        uint32_t swapChainBufferCount = 2;                          // 交换链缓冲区数量
+        float hdrExposure = 1.0f;                                   // 曝光系数（Tonemap pass 消费）
+        float hdrSaturation = 1.0f;                                 // 饱和度补偿
+        float hdrContrast = 1.0f;                                   // 显示空间对比度
+        bool hdrSrgbEncode = true;                                  // tonemap 后做 sRGB 编码（LDR 靶为 UNORM 必须开）
+        bool hdrDebugOverRange = false;                             // 过曝可视化（>1 红 / >4 黄），排查 HDR 动态范围
+        float hdrEv = 0.0f;              // EV 补偿：有效曝光 = exposure × 2^ev（对齐大引擎 EV 语义）
+        uint32_t hdrTonemapOperator = 0; // 0=ACES 拟合 1=Reinhard 2=仅 clamp（由配置 tonemap 字符串推导）
+        // ── 自动曝光（2026-12-02）──
+        bool hdrAutoExposure = false;
+        float hdrAutoKey = 0.18f;
+        float hdrAutoMinScale = 0.5f;
+        float hdrAutoMaxScale = 2.0f;
+        float hdrAutoSpeedBrighten = 1.0f;
+        float hdrAutoSpeedDarken = 3.0f;
+        float hdrAutoDeadbandEV = 0.10f;
+        float hdrAutoMaxStepEV = 0.20f;
+        // ── Bloom（2026-12-02）──
+        bool hdrBloom = false;
+        float hdrBloomThreshold = 1.0f;
+        float hdrBloomSoftKnee = 0.5f;
+        float hdrBloomIntensity = 0.35f;
+        float hdrBloomUpsampleWeight = 0.85f;
+        // ── TAA（2026-12-02）──
+        float taaBlendWeight = 0.10f;  // 当前帧权重（0.05~0.25）
+        float taaSharpen = 0.30f;      // 细节恢复强度（0 = 关闭）
+        float taaVarianceGamma = 1.0f; // YCoCg 方差裁剪系数
+        float taaNormalTol = 0.90f;    // 法线点积阈值（P2 失配剔除）
     };
 
 public:
@@ -138,6 +166,65 @@ public:
 
     DXGI_FORMAT GetBackBufferFormat() const { return mBackBufferFormat; }
     DXGI_FORMAT GetDepthStencilFormat() const { return mDepthStencilFormat; }
+
+    bool IsHdrEnabled() const { return true; }
+    /// 有效曝光 = 线性倍率 × 2^EV（EV 语义对齐大引擎：EV 每 +1 画面亮一档）
+    float GetHdrExposure() const { return mHdrExposure * std::exp2(mHdrEv); }
+    float GetHdrEv() const { return mHdrEv; }
+    uint32_t GetHdrTonemapOperator() const { return mHdrTonemapOperator; }
+    void SetHdrTonemapOperator(uint32_t op) { mHdrTonemapOperator = op; }
+    float GetHdrSaturation() const { return mHdrSaturation; }
+    float GetHdrContrast() const { return mHdrContrast; }
+    bool IsHdrSrgbEncode() const { return mHdrSrgbEncode; }
+    bool IsHdrDebugOverRange() const { return mHdrDebugOverRange; }
+    // ── 自动曝光（2026-12-02）──
+    bool IsHdrAutoExposureEnabled() const { return mHdrAutoExposure; }
+    float GetHdrAutoKey() const { return mHdrAutoKey; }
+    float GetHdrAutoMinScale() const { return mHdrAutoMinScale; }
+    float GetHdrAutoMaxScale() const { return mHdrAutoMaxScale; }
+    float GetHdrAutoSpeedBrighten() const { return mHdrAutoSpeedBrighten; }
+    float GetHdrAutoSpeedDarken() const { return mHdrAutoSpeedDarken; }
+    float GetHdrAutoDeadbandEV() const { return mHdrAutoDeadbandEV; }
+    float GetHdrAutoMaxStepEV() const { return mHdrAutoMaxStepEV; }
+    // ── Bloom（2026-12-02）──
+    bool IsHdrBloomEnabled() const { return mHdrBloom; }
+    float GetHdrBloomThreshold() const { return mHdrBloomThreshold; }
+    float GetHdrBloomSoftKnee() const { return mHdrBloomSoftKnee; }
+    float GetHdrBloomIntensity() const { return mHdrBloomIntensity; }
+    float GetHdrBloomUpsampleWeight() const { return mHdrBloomUpsampleWeight; }
+    // ── TAA（2026-12-02）──
+    bool IsTaaEnabled() const { return true; } // 已锁死（2026-12-02）
+    float GetTaaBlendWeight() const { return mTaaBlendWeight; }
+    float GetTaaSharpen() const { return mTaaSharpen; }
+    float GetTaaVarianceGamma() const { return mTaaVarianceGamma; }
+    float GetTaaNormalTol() const { return mTaaNormalTol; }
+    // ── 运行时可调（2026-12-02 渲染参数面板）：Tonemap/AE 每帧从本类读取，Bloom/TAA 由面板推给各自管理器 ──
+    void SetHdrAutoExposureEnabled(bool v) { mHdrAutoExposure = v; }
+    void SetHdrAutoKey(float v) { mHdrAutoKey = v; }
+    void SetHdrAutoMinScale(float v) { mHdrAutoMinScale = v; }
+    void SetHdrAutoMaxScale(float v) { mHdrAutoMaxScale = v; }
+    void SetHdrAutoSpeedBrighten(float v) { mHdrAutoSpeedBrighten = v; }
+    void SetHdrAutoSpeedDarken(float v) { mHdrAutoSpeedDarken = v; }
+    void SetHdrAutoDeadbandEV(float v) { mHdrAutoDeadbandEV = v; }
+    void SetHdrAutoMaxStepEV(float v) { mHdrAutoMaxStepEV = v; }
+    void SetHdrBloomEnabled(bool v) { mHdrBloom = v; }
+    void SetHdrBloomThreshold(float v) { mHdrBloomThreshold = v; }
+    void SetHdrBloomSoftKnee(float v) { mHdrBloomSoftKnee = v; }
+    void SetHdrBloomIntensity(float v) { mHdrBloomIntensity = v; }
+    void SetHdrBloomUpsampleWeight(float v) { mHdrBloomUpsampleWeight = v; }
+    void SetTaaBlendWeight(float v) { mTaaBlendWeight = v; }
+    void SetTaaSharpen(float v) { mTaaSharpen = v; }
+    void SetTaaVarianceGamma(float v) { mTaaVarianceGamma = v; }
+    void SetTaaNormalTol(float v) { mTaaNormalTol = v; }
+    void SetHdrSaturation(float v) { mHdrSaturation = v; }
+    void SetHdrEv(float v) { mHdrEv = v; }
+    void SetHdrContrast(float v) { mHdrContrast = v; }
+    void SetHdrSrgbEncode(bool v) { mHdrSrgbEncode = v; }
+    void SetHdrDebugOverRange(bool v) { mHdrDebugOverRange = v; }
+    /// sceneColor（离屏渲染目标）格式：锁死后**恒为** R16G16B16A16_FLOAT（TAA/Bloom/SSR 的地基）。
+    /// 所有写 sceneColor 的 PSO 必须以它作为 RTV[0]。
+    DXGI_FORMAT GetSceneColorFormat() const { return DXGI_FORMAT_R16G16B16A16_FLOAT; }
+    void SetHdrExposure(float exposure) { mHdrExposure = exposure; }
     float GetAspectRatio() const { return static_cast<float>(mClientWidth) / static_cast<float>(mClientHeight); }
 
     // ── MSAA ──
@@ -177,6 +264,33 @@ private:
     UINT mClientHeight = 0;
     DXGI_FORMAT mBackBufferFormat = DXGI_FORMAT_UNKNOWN;
     DXGI_FORMAT mDepthStencilFormat = DXGI_FORMAT_UNKNOWN;
+    float mHdrExposure = 1.0f;
+    float mHdrEv = 0.0f;              // EV 补偿（有效曝光 = mHdrExposure × 2^mHdrEv）
+    uint32_t mHdrTonemapOperator = 0; // 0=ACES 拟合 1=Reinhard 2=仅 clamp
+    float mHdrSaturation = 1.0f;
+    float mHdrContrast = 1.0f;
+    bool mHdrSrgbEncode = true;
+    bool mHdrDebugOverRange = false;
+    // 自动曝光（2026-12-02）
+    bool mHdrAutoExposure = false;
+    float mHdrAutoKey = 0.18f;
+    float mHdrAutoMinScale = 0.25f;
+    float mHdrAutoMaxScale = 4.0f;
+    float mHdrAutoSpeedBrighten = 1.5f;
+    float mHdrAutoSpeedDarken = 5.0f;
+    float mHdrAutoDeadbandEV = 0.08f;
+    float mHdrAutoMaxStepEV = 0.25f;
+    // Bloom（2026-12-02）：配置链注入的泛光参数（初始化时由 params 覆盖，此处默认值仅占位）
+    bool mHdrBloom = false;
+    float mHdrBloomThreshold = 1.0f;
+    float mHdrBloomSoftKnee = 0.5f;
+    float mHdrBloomIntensity = 0.35f;
+    float mHdrBloomUpsampleWeight = 0.85f;
+    // TAA（2026-12-02 已锁死，无开关）
+    float mTaaBlendWeight = 0.10f;
+    float mTaaSharpen = 0.30f;
+    float mTaaVarianceGamma = 1.0f;
+    float mTaaNormalTol = 0.90f;
 
     // ── 命令管理器 ──
     CommandManager m_commandManager;

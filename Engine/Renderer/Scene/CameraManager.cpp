@@ -9,6 +9,21 @@ using namespace DirectX;
 namespace DX12Engine {
 namespace Renderer {
 
+namespace {
+/// Halton 低差异序列（TAA 亚像素抖动：index 从 1 开始，base 取 2/3）
+inline float HaltonSeq(uint32_t index, uint32_t base) {
+    float f = 1.0f;
+    float r = 0.0f;
+    uint32_t i = index;
+    while (i > 0) {
+        f /= static_cast<float>(base);
+        r += f * static_cast<float>(i % base);
+        i /= base;
+    }
+    return r;
+}
+} // namespace
+
 // ========================================================================
 // 单例实现
 // ========================================================================
@@ -28,6 +43,8 @@ void CameraManager::Initialize(uint32_t initialWidth, uint32_t initialHeight) {
     }
 
     // 初始化主相机默认参数
+    m_viewportWidth = initialWidth > 0 ? initialWidth : 1u;
+    m_viewportHeight = initialHeight;
     m_mainCamera.Type = ProjectionType::Perspective;
     m_mainCamera.FOV = XMConvertToRadians(60.0f);
     m_mainCamera.AspectRatio = static_cast<float>(initialWidth) / static_cast<float>(initialHeight);
@@ -138,6 +155,8 @@ void CameraManager::OnResize(uint32_t width, uint32_t height) {
         return;
 
     float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
+    m_viewportWidth = width > 0 ? width : 1u;
+    m_viewportHeight = height;
 
     // 更新主相机
     m_mainCamera.AspectRatio = aspectRatio;
@@ -209,8 +228,36 @@ void CameraManager::CalculateMatrices(Camera &camera) {
         camera.ProjMatrix = Depth::OrthographicLH(orthoWidth, camera.OrthoSize, camera.NearPlane, camera.FarPlane);
     }
 
-    // 计算 ViewProj 和逆矩阵
+    // ── TAA 抖动（2026-12-02）──
+    // 保留未抖动投影（重投影/TAA 用），再对渲染用的投影做 Halton(2,3) 亚像素平移。
+    // 相位来自**全局样本索引**（FrameCount），不随矩阵重算推进：
+    //   · 同一帧多次 CalculateMatrices（resize/输入更新）得到同一抖动；
+    //   · 将来的随机采样 SSR 用同一个 gFrameCount 取相位 → 两者时域对齐。
+    camera.ProjectionUnjittered = camera.ProjMatrix;
+
+    const uint32_t phase = m_sampleIndex & 7u;            // 0..7
+    const uint32_t prevPhase = (m_sampleIndex + 7u) & 7u; // 上一帧相位（index-1）
+    const float invW = 2.0f / static_cast<float>(m_viewportWidth > 1 ? m_viewportWidth : 1);
+    const float invH = 2.0f / static_cast<float>(m_viewportHeight > 1 ? m_viewportHeight : 1);
+    // Halton 值在 [0,1) → 减 0.5 得到 ±0.5 像素偏移，再换算到 NDC
+    const float px = HaltonSeq(phase + 1u, 2u) - 0.5f;
+    const float py = HaltonSeq(phase + 1u, 3u) - 0.5f;
+    const float ndcX = px * invW;
+    const float ndcY = py * invH;
+    camera.JitterX = ndcX;
+    camera.JitterY = ndcY;
+    camera.PrevJitterX = (HaltonSeq(prevPhase + 1u, 2u) - 0.5f) * invW;
+    camera.PrevJitterY = (HaltonSeq(prevPhase + 1u, 3u) - 0.5f) * invH;
+    const float projX = XMVectorGetX(camera.ProjMatrix.r[2]) + ndcX;
+    const float projY = XMVectorGetY(camera.ProjMatrix.r[2]) + ndcY;
+    camera.ProjMatrix.r[2] = XMVectorSetX(camera.ProjMatrix.r[2], projX);
+    camera.ProjMatrix.r[2] = XMVectorSetY(camera.ProjMatrix.r[2], projY);
+
+    // 计算 ViewProj 和逆矩阵（逆矩阵用**抖动后**的，保证与写入深度/GBuffer 的投影一致）
+    const XMMATRIX prevUnjitteredViewProj = camera.ViewProjUnjittered;
     camera.ViewProjMatrix = camera.ViewMatrix * camera.ProjMatrix;
+    camera.ViewProjUnjittered = camera.ViewMatrix * camera.ProjectionUnjittered;
+    camera.PrevViewProjUnjittered = prevUnjitteredViewProj; // 上一帧未抖动（TAA 重投影用）
     camera.InverseView = XMMatrixInverse(nullptr, camera.ViewMatrix);
     camera.InverseProj = XMMatrixInverse(nullptr, camera.ProjMatrix);
     camera.InverseViewProj = XMMatrixInverse(nullptr, camera.ViewProjMatrix);

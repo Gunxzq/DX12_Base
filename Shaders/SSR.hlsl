@@ -26,15 +26,15 @@
 //   6. 水/光滑表面在 Transparent 采样反射图
 // ========================================================================
 
-Texture2D gNormalMap : register(t0);       // G-buffer 法线
-Texture2D gSceneDepth : register(t1);      // G-buffer 深度（NDC）
-Texture2D gMaterialMap : register(t2);     // G-buffer 材质（G 通道粗糙度）
+Texture2D gNormalMap : register(t0);   // G-buffer 法线
+Texture2D gSceneDepth : register(t1);  // G-buffer 深度（NDC）
+Texture2D gMaterialMap : register(t2); // G-buffer 材质（G 通道粗糙度）
 // t3 HZB 射线链：NDC 原样值（Reversed-Z：1=近 0=远），Max 归约 = cell 内**最近面**。
 // 采样后须用 LinearizeNdc 转成视空间距离（米），才能与射线的米制深度比较。
 // slice 恒为 0（单视口）；完整层级数由 cbSSR.gHzbMipCount 下发。
 Texture2DArray<float> gHzb : register(t3);
-Texture2D gSceneColor : register(t4);      // Lighting 输出（反射交点采样）
-TextureCube gEnvMap : register(t12);       // 环境 Cubemap（未命中/出屏补偿；仅合成阶段采样）
+Texture2D gSceneColor : register(t4); // Lighting 输出（反射交点采样）
+TextureCube gEnvMap : register(t12);  // 环境 Cubemap（未命中/出屏补偿；仅合成阶段采样）
 
 // 合成 pass 输入（2026-08-12 全场景光滑表面）：
 Texture2D gSceneColorBase : register(t13); // 合成基底（sceneColor 拷贝——SSR 前场景，避免 RTV/SRV 同资源冲突）
@@ -58,7 +58,11 @@ cbuffer cbSSR : register(b0)
     float gSsrMipCount;              // 反射图 mip 层级数（<=1 → 固定 mip0；粗糙度选层上界）
     float gSsrMipScale;              // 粗糙度→mip 缩放（1 = 粗糙度铺满整链）
     float gEnvEnabled;               // 1 = t12 环境 Cubemap 已绑定（未命中/出屏补偿）
-    float gSsrPad1;                  // 对齐填充（cbSSR = 192B）
+    uint gSsrFrameIndex;             // 帧相位（= FrameCount）：随机采样的时间序列（2026-12-02）
+    float gSsrConeScale;             // 锥抖动强度（粗糙度² × 该系数；0 = 关闭随机采样）
+    float gSsrPad1;                  // 对齐填充
+    float gSsrPad2;                  // 对齐填充
+    float gSsrPad3;                  // 对齐填充（cbSSR = 208B = 13 × 16B）
 };
 
 // 纹理空间 UV（原点左上、+V 向下）→ NDC（+Y 向上）。与 lighting.hlsl:98 同式。
@@ -121,8 +125,7 @@ void DdaCellExit(float tCur, float2 uvStart, float2 uvDelta, float2 gridSize, ou
     const float2 pos = uvStart + uvDelta * tCur;
     cell = (int2)clamp(floor(pos * gridSize), float2(0.0f, 0.0f), gridSize - 1.0f);
     tExit = 1.0f;
-    [unroll]
-    for (int a = 0; a < 2; ++a)
+    [unroll] for (int a = 0; a < 2; ++a)
     {
         if (abs(uvDelta[a]) < 1e-8f)
             continue; // 该轴不动 → 不会从这个轴穿出
@@ -148,12 +151,13 @@ float TraceReflection(float3 worldPos, float3 N, float3 R, out float2 hitUV)
     hitUV = 0.0f;
 
     // ── 步进常量（必须在首个使用点之前声明：HLSL 无隐式声明提升，先用后声明 = X3004）──
-    const uint kMaxSteps = 128u;       // 迭代上限（结构性防御；实际步长由分层 DDA 的 cell 边界决定）
-    const uint kRefineIters = 5u;      // mip0 命中段内的二分次数
-    const float kNormalBias = 0.15f;   // 起点沿法线偏置（米）
-    const float kRayOffset = 0.02f;    // 再沿 R 微偏（米）
-    const float kMinThickness = 0.5f;  // 最小厚度（米）
-    const float kRelThickness = 0.02f; // 相对厚度（2% × 视空间深度）
+    const uint kMaxSteps = 128u;        // 迭代上限（结构性防御；实际步长由分层 DDA 的 cell 边界决定）
+    const uint kRefineIters = 5u;       // mip0 命中段内的二分次数
+    const float kNormalBias = 0.15f;    // 起点沿法线偏置（米）
+    const float kRayOffset = 0.02f;     // 再沿 R 微偏（米）
+    const float kMinThickness = 0.01f;  // 最小厚度（米）——2026-12-02 由 0.5 下调：
+                                        //   过厚会把"表面背后的物体"误判为命中（出现打到背后颜色的反射）
+    const float kRelThickness = 0.005f; // 相对厚度（1% × 视空间深度，原 2%）
 
     // 起点：沿【法线】偏置（自相交防护；沿 R 偏置无保证）+ 沿 R 微偏
     float3 rayOrigin = worldPos + N * kNormalBias + R * kRayOffset;
@@ -177,8 +181,7 @@ float TraceReflection(float3 worldPos, float3 N, float3 R, out float2 hitUV)
     float2 uvEnd = 0.0f;
     float wEnd = 0.0f;
     bool foundEnd = false;
-    [unroll]
-    for (uint k = 0u; k < 4u; ++k)
+    [unroll] for (uint k = 0u; k < 4u; ++k)
     {
         const float4 cE = mul(float4(rayOrigin + R * kSearchDist[k], 1.0f), gViewProj);
         if (cE.w <= 0.0f)
@@ -210,9 +213,9 @@ float TraceReflection(float3 worldPos, float3 N, float3 R, out float2 hitUV)
     // 并被「≤ 射线屏幕长度」与 maxMip 双重钳制——cell 比整条射线还大 ⇒ 一步跨过整个行程 ⇒ 必然漏检。
     const bool hzbUsable = (gHzbMipCount > 0.5f);
     const uint maxMip = hzbUsable ? (uint)(gHzbMipCount - 0.5f) : 0u;
-    const float kInitialCells = 48.0f;  // 起始层级：整条射线约切 48 格（≈ 迭代预算的一半留给精判）
-    const float kSkipMargin = 0.999f;   // 跳过相对余量：要求"明显更近"，浮点误差不得吃掉保守性
-    const uint kDenseRetryPx = 4u;      // 非空粗格内每前进 N 个 texel 重试一次粗层测试（掠过几何后恢复跳过）
+    const float kInitialCells = 48.0f; // 起始层级：整条射线约切 48 格（≈ 迭代预算的一半留给精判）
+    const float kSkipMargin = 0.999f;  // 跳过相对余量：要求"明显更近"，浮点误差不得吃掉保守性
+    const uint kDenseRetryPx = 4u;     // 非空粗格内每前进 N 个 texel 重试一次粗层测试（掠过几何后恢复跳过）
     uint startMip = 0u;
     if (hzbUsable)
     {
@@ -235,8 +238,7 @@ float TraceReflection(float3 worldPos, float3 N, float3 R, out float2 hitUV)
     float tPrevSample = 0.0f;      // 上一 texel 的出口参数（二分区间下端）
     bool hasPrev = false;          // 是否已有基准样本
 
-    [loop]
-    for (uint iter = 0u; iter < kMaxSteps; ++iter)
+    [loop] for (uint iter = 0u; iter < kMaxSteps; ++iter)
     {
         if (tCur >= 1.0f)
             break;
@@ -303,8 +305,7 @@ float TraceReflection(float3 worldPos, float3 N, float3 R, out float2 hitUV)
             // t 空间插值等价世界空间二分（uv 与 1/w 都是 t 的仿射函数），无需往返投影。
             float tLo = max(tPrevSample, tCur);
             float tHi = tExit;
-            [unroll]
-            for (uint b = 0u; b < kRefineIters; ++b)
+            [unroll] for (uint b = 0u; b < kRefineIters; ++b)
             {
                 const float tM = 0.5f * (tLo + tHi);
                 const float2 uvM = uvStart + uvDelta * tM;
@@ -378,6 +379,42 @@ VSOut VS(uint vertexID : SV_VertexID)
 // ========================================================================
 // PS：屏幕空间反射 → 半分辨率反射图
 // ========================================================================
+// ============================================================================
+// 随机采样工具（2026-12-02：stochastic SSR）
+//   相位 = 全局帧号（gSsrFrameIndex = FrameCount）→ 与 TAA 的 Halton 相位同源；
+//   像素 hash 再把同帧的各像素打散，避免整屏朝同一方向抖。
+//   单帧只有 1 条射线（抖动后），噪点靠 TAA 时域累积收敛（见 TemporalAA.md §8）。
+// ============================================================================
+float HaltonSeq(uint index, uint base)
+{
+    float f = 1.0f, r = 0.0f;
+    uint i = index;
+    while (i > 0)
+    {
+        f /= (float)base;
+        r += f * (float)(i % base);
+        i /= base;
+    }
+    return r;
+}
+
+float Hash12(float2 p)
+{
+    float3 p3 = frac(float3(p.xyx) * 0.1031f);
+    p3 += dot(p3, p3.yzx + 33.33f);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+// Duff 等人的正交基（无分支、数值稳定）：由单位向量 R 造切线 T/B
+void BuildTangentBasis(float3 R, out float3 T, out float3 B)
+{
+    const float s = (R.z >= 0.0f) ? 1.0f : -1.0f;
+    const float a = -1.0f / (s + R.z);
+    const float b = R.x * R.y * a;
+    T = float3(1.0f + s * R.x * R.x * a, s * b, -s * R.x);
+    B = float3(b, s + R.y * R.y * a, -R.y);
+}
+
 float4 PS(VSOut pin) : SV_Target
 {
     float2 uv = pin.UV;
@@ -396,6 +433,20 @@ float4 PS(VSOut pin) : SV_Target
     float3 worldPos = WorldPosFromDepth(uv, depth);
     float3 V = normalize(gCameraPos.xyz - worldPos);
     float3 R = reflect(-V, N);
+
+    // ── 随机采样（stochastic，2026-12-02）──
+    // 在粗糙度锥内抖动反射方向：相位来自全局帧号（与 TAA 同源），像素 hash 再打散。
+    // 粗糙度=0（镜面）时锥角为 0 → 仍完全确定；粗糙表面靠 TAA 时域累积收敛噪点。
+    if (gSsrConeScale > 0.0f)
+    {
+        const uint phase = gSsrFrameIndex & 15u; // 16 相位循环
+        float2 jr = float2(HaltonSeq(phase + 1u, 2u), HaltonSeq(phase + 1u, 3u));
+        jr = frac(jr + Hash12(uv * gHalfScreenSize)); // 同帧逐像素打散
+        float3 T, B;
+        BuildTangentBasis(R, T, B);
+        const float cone = roughness * roughness * gSsrConeScale;
+        R = normalize(R + (T * ((jr.x - 0.5f) * 2.0f) + B * ((jr.y - 0.5f) * 2.0f)) * cone);
+    }
 
     // 掠射角回退（反射方向与视线接近平行 → 屏幕步进退化）
     float NdotV = saturate(dot(N, V));
@@ -441,11 +492,9 @@ float4 BilateralReflection(float2 uv, float centerZ, float3 centerN, float mip)
     float sumMask = 0.0f;
     float sumWeight = 0.0f;
 
-    [unroll]
-    for (int y = 0; y < 2; ++y)
+    [unroll] for (int y = 0; y < 2; ++y)
     {
-        [unroll]
-        for (int x = 0; x < 2; ++x)
+        [unroll] for (int x = 0; x < 2; ++x)
         {
             const float2 tapUV = origin + float2((float)x, (float)y) * halfTexel;
             const float4 tap = gSsrReflection.SampleLevel(gSamplerLinearClamp, tapUV, mip);

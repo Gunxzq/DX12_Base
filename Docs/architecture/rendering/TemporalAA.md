@@ -137,6 +137,8 @@ RenderPhase::LdrProcess（下一相位，此时可并行挂其它后处理）：
 ```
 
 调参建议：糊 → 提 `sharpen`（0.3→0.5）或 `blendWeight`；鬼影 → 降 `varianceGamma`（1.0→0.5，更紧的裁剪）
+> 以上参数**现可在编辑器「渲染设置」面板实时调整**（`RenderSettingsPanel`，2026-12-02；无需重启），
+> `renderer.json` 仍作为启动初值。
 或降 `blendWeight`；两者此消彼长，先定 `blendWeight` 再调 `sharpen`。
 
 ### 5.3 P2：深度/法线失配剔除（2026-12-02 实施）

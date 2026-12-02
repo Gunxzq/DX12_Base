@@ -194,6 +194,12 @@ bool FrameDriver::Tick() {
     ExecuteRenderPhase(RenderPhase::Billboard, 0); // 复用 Opaque 深度，不写深度
     ExecuteRenderPhase(RenderPhase::Transparent, 0);
     ExecuteRenderPhase(RenderPhase::PostProcess, 0);
+    // TAA 阶段（2026-12-02 独立）：AE 测量 → TAA resolve，均在 HDR 空间。
+    // 独立出来后，LDR 处理阶段内部只剩 Bloom → Tonemap，可与其它后处理并行。
+    ExecuteRenderPhase(RenderPhase::TAA, 0);
+    // LDR 处理阶段：Bloom → Tonemap（阶段内由 AddDependency 排序）。
+    // 必须在 FSR3 超分与 UI 之前，否则 float 靶会直接进超分/被 ImGui 采样。
+    ExecuteRenderPhase(RenderPhase::LdrProcess, 0);
     ExecuteRenderPhase(RenderPhase::FSR3_Upscale, 0);
     ExecuteRenderPhase(RenderPhase::UI, 0);
 

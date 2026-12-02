@@ -31,15 +31,17 @@ namespace DX12Engine::Renderer {
 class WindowFrameResources {
 public:
     // G-buffer 数量（单一事实来源——替代散落的魔数 5；remaining_issues.md #64 待做项，2026-08-12 实施）
-    static constexpr int kGBufferCount = 5;
+    // 2026-12-02：5 → 6，新增 Velocity（TAA P3 速度缓冲）
+    static constexpr int kGBufferCount = 6;
 
-    // G-buffer 槽位语义（替代 GetGBufferSRV(0..4) 魔数索引；对齐 color.hlsl SV_Target0..4）
+    // G-buffer 槽位语义（替代 GetGBufferSRV(0..5) 魔数索引；对齐 color.hlsl SV_Target0..5）
     enum class GBufferSlot : int {
         Albedo = 0,   // R8G8B8A8_UNORM
         Normal = 1,   // R16G16B16A16_FLOAT（世界空间法线）
         Material = 2, // R8G8B8A8_UNORM（R=Metallic, G=Roughness, B=AO）
         WorldPos = 3, // R16G16B16A16_FLOAT（绝对世界坐标，w 恒 1.0）
         Emissive = 4, // R11G11B10_FLOAT（自发光 HDR）
+        Velocity = 5, // R16G16_FLOAT（**屏幕空间速度**，UV 空间，当前帧 - 上一帧；TAA P3）
     };
 
     // WorldPos 槽位的使用约束（2026-12-01 记录，勿据此槽位做数据依赖）：
@@ -62,6 +64,7 @@ public:
             DXGI_FORMAT_R8G8B8A8_UNORM,     // material
             DXGI_FORMAT_R16G16B16A16_FLOAT, // worldPos
             DXGI_FORMAT_R11G11B10_FLOAT,    // emissive（自发光，HDR）
+            DXGI_FORMAT_R16G16_FLOAT,       // velocity（UV 空间速度；TAA P3，2026-12-02）
         };
         DXGI_FORMAT sceneColorFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
         DXGI_FORMAT depthFormat = DXGI_FORMAT_D32_FLOAT;

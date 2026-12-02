@@ -13,7 +13,7 @@ namespace Renderer {
 
 // ========================================================================
 // cbSSR 布局（规则 13 四端同步：本结构 ↔ SSR.hlsl cbuffer cbSSR
-//   ↔ CreateCommittedResource 的 size（256B ≥ sizeof 且 16B 对齐）↔ memcpy sizeof）
+//   ↔ CreateCommittedResource 的 size（256B ≥ sizeof(208B) 且 16B 对齐）↔ memcpy sizeof）
 // 文件作用域：Execute（生成阶段写全量）与 Composite（合成阶段补 envEnabled）共用
 // ========================================================================
 struct SsrCB {
@@ -29,9 +29,13 @@ struct SsrCB {
     float ssrMipCount;                // 偏移 44：反射图 mip 层级数（粗糙度选层上界）
     float ssrMipScale;                // 偏移 45：粗糙度→mip 缩放（0 = 固定 mip0）
     float envEnabled;                 // 偏移 46：1 = 环境 Cubemap 已绑定（未命中/出屏补偿）
-    float ssrPad1;                    // 偏移 47：对齐填充（192B = 12 × float4）
+    uint32_t frameIndex;              // 偏移 47：帧相位（= FrameCount，随机采样序列，2026-12-02）
+    float coneScale;                  // 偏移 48：锥抖动强度（粗糙度² × 该系数；0 = 关闭随机采样）
+    float ssrPad1;                    // 偏移 49：对齐填充
+    float ssrPad2;                    // 偏移 50：对齐填充
+    float ssrPad3;                    // 偏移 51：补齐到 208B（= 13 × 16B，HLSL 常量缓冲按 16B 取整）
 };
-static_assert(sizeof(SsrCB) == 192, "SsrCB 布局必须与 SSR.hlsl cbSSR 一致（192B）");
+static_assert(sizeof(SsrCB) == 208, "SsrCB 布局必须与 SSR.hlsl cbSSR 一致（208B = 13 × 16B）");
 
 // 半分辨率反射图格式：R8G8B8A8（RGB=反射色 + A=命中掩码；mip 链供粗糙度模糊采样）
 static constexpr DXGI_FORMAT kReflectionFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -50,7 +54,8 @@ SsrManager &SsrManager::GetInstance() {
 // ========================================================================
 
 void SsrManager::Initialize(ID3D12Device *device, Resource::DescriptorHeapCollection *descriptorHeaps,
-                            uint32_t renderWidth, uint32_t renderHeight, Resource::HeapTag heapTag) {
+                            uint32_t renderWidth, uint32_t renderHeight, Resource::HeapTag heapTag,
+                            DXGI_FORMAT sceneColorFormat) {
     if (m_initialized) {
         Shutdown();
     }
@@ -70,6 +75,7 @@ void SsrManager::Initialize(ID3D12Device *device, Resource::DescriptorHeapCollec
     m_renderer.SetDevice(m_device);
     m_renderer.SetDescriptorHeaps(m_descriptorHeaps);
     m_renderer.SetHeapTag(m_heapTag);
+    m_renderer.SetSceneColorFormat(sceneColorFormat); // 合成 PSO 目标格式（HDR 开关）——必须在 Initialize 之前
     if (!m_renderer.Initialize()) {
         Logger::Logger::GetInstance()->Error("[SsrManager] SsrRenderer initialize failed");
         return;
@@ -239,12 +245,12 @@ void SsrManager::BuildResources(uint32_t width, uint32_t height) {
         "mip1..N-1=CS 降采样）",
         width, height, m_mipCount, static_cast<uint32_t>(m_mipUAVs.size()));
 
-    // ── cbSSR UPLOAD 缓冲（root constants → CBV；sizeof(SsrCB)=192B，按 256B 常量缓冲对齐分配） ──
+    // ── cbSSR UPLOAD 缓冲（root constants → CBV；sizeof(SsrCB)=208B，按 256B 常量缓冲对齐分配） ──
     {
         CD3DX12_HEAP_PROPERTIES uploadHeap(D3D12_HEAP_TYPE_UPLOAD);
         D3D12_RESOURCE_DESC cbDesc = {};
         cbDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        cbDesc.Width = 256; // ≥ sizeof(SsrCB)=192B（12 × float4）且满足常量缓冲 256B 对齐
+        cbDesc.Width = 256; // ≥ sizeof(SsrCB)=208B（13 × float4）且满足常量缓冲 256B 对齐
         cbDesc.Height = 1;
         cbDesc.DepthOrArraySize = 1;
         cbDesc.MipLevels = 1;
@@ -349,7 +355,11 @@ void SsrManager::Execute(Renderer::CommandList &cmd, D3D12_GPU_DESCRIPTOR_HANDLE
         cb.ssrMipScale = 1.0f;
         // 环境补偿开关：由 Composite 写入（此处置 0，避免 SSR 生成阶段误用未绑定的 t12）
         cb.envEnabled = 0.0f;
+        // 随机采样（2026-12-02）：帧相位与 TAA 共用 FrameCount；锥抖动按粗糙度² 缩放
+        cb.frameIndex = m_frameIndex;
+        cb.coneScale = m_coneScale;
         cb.ssrPad1 = 0.0f;
+        cb.ssrPad2 = 0.0f;
 
         void *mapped = nullptr;
         if (SUCCEEDED(m_cbUpload->Map(0, nullptr, &mapped))) {

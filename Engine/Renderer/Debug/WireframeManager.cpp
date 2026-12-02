@@ -28,12 +28,13 @@ WireframeManager &WireframeManager::GetInstance() {
 // 初始化 / 清理
 // ========================================================================
 
-void WireframeManager::Initialize(ID3D12Device *device, DXGI_FORMAT depthFormat) {
+void WireframeManager::Initialize(ID3D12Device *device, DXGI_FORMAT depthFormat, DXGI_FORMAT colorFormat) {
     if (m_initialized)
         return;
     if (!device)
         return;
     m_device = device;
+    m_colorFormat = colorFormat;
 
     // ── 动态线列表 VB（UPLOAD 堆，固定容量：64KB ≈ 2285 线段，调试线框量级足够） ──
     m_vbCapacityBytes = 64 * 1024;
@@ -329,7 +330,7 @@ void WireframeManager::CreatePSO(ID3D12Device *device, DXGI_FORMAT depthFormat) 
     psoDesc.SampleMask = UINT_MAX;
     psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
     psoDesc.NumRenderTargets = 1;
-    psoDesc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    psoDesc.RTVFormats[0] = m_colorFormat; // 跟随 HDR 开关（默认 R8G8B8A8_UNORM）
     psoDesc.DSVFormat = depthFormat;
     psoDesc.SampleDesc.Count = 1;
 

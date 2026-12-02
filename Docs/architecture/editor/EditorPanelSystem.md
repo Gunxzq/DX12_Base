@@ -441,3 +441,23 @@ ImGui::PopItemWidth();
 
 **前置依赖**：先把 HDR 参数从 `renderer.json` 迁到 `sceneEnvironment`（`HdrPipeline.md` §11），
 否则面板会出现"编辑了环境、实际生效的却是全局配置"的错位。
+---
+
+## 十、已实施面板：渲染设置（RenderSettings，2026-12-02）
+
+> 目的：把此前只能手改 `renderer.json` 的渲染参数搬到编辑器，**改完即时生效**（不需重启）。
+
+| 项 | 内容 |
+|:--|:--|
+| 文件 | `Editor/EditorLib/Panels/RenderSettingsPanel.h/.cpp` |
+| Dock | `DockWindowId::RenderSettings` → `DockZone::Right`（默认收起，避免挤占属性面板） |
+| 分区 | ①曝光与色调映射（HDR 已锁死，只暴露参数） ②自动曝光 ③Bloom ④TAA（恒开启） ⑤SSR |
+| 控件设计（2026-12-02） | 所有**数值项统一用 `SliderFloat` + 显式上下限 + `AlwaysClamp`**：既方便拖拽，也从控件层面挡住越界/非法值（键盘输入超界会被夹回） |
+| 不在此面板 | **相机裁剪面（near/far）不放这里**：相机在语义上是游戏实体，其 ECS 属性卡（`Properties/Editors/CameraEditor.cpp`，已是带上下限的滑块）才是正确入口——渲染面板只管"全局渲染参数"，不干预场景编辑器相机 |
+| 生效方式 | 面板 `Draw()` 末尾调用 `SyncManagers()`：每帧把 DeviceContext 的当前值推给 `AutoExposureManager` / `BloomManager` / `TaaManager` 的 `Params`，SSR 锥抖动推给 `SsrManager::SetConeScale` |
+| 参数归属 | **开关类**（AE/Bloom enabled）由 `DeviceContext` 持有、被渲染系统每帧读取；**数值类**经管理器 `Params` 热更新；`renderer.json` 仍是启动初值（改文件需重启，改面板即时） |
+| 硬编码项 | SSR 厚度（`SSR.hlsl` 的 `kMinThickness`/`kRelThickness`）与 `ssrMipScale` 是编译期常量，面板只做说明不提供控件 |
+| 语言 key | `render_settings` + `rs_*`（`editor_strings_zh-CN.json` / `editor_strings_en-US.json`，各 34 条；仓库现有语言即这两种） |
+| 规则遵循 | 控件 ID 全部硬编码 `##xxx`（规则 22）；显示文本走 `EditorStrings::Get`（规则 18）；继承 `IEditorPanel`、由 `EditorLayout` 按 `DockZone` 泛化 Dock（规则 21） |
+
+**调参顺序建议**：先用「曝光/EV」把画面定到目标亮度 → 需要自适应再开自动曝光并调 `key` / 死区 / 步进 → Bloom 阈值与天空强度配合 → 最后动 TAA 的 blend/sharpen（二者此消彼长）。

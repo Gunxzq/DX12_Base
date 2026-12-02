@@ -231,7 +231,7 @@ void BillboardRenderer::CreatePSO() {
     psoDesc.SampleMask = UINT_MAX;
     psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE; // VS 展开：每实例 2 个三角形
     psoDesc.NumRenderTargets = 1;
-    psoDesc.RTVFormats[0] = m_context->GetBackBufferFormat();
+    psoDesc.RTVFormats[0] = m_context->GetSceneColorFormat();
     psoDesc.DSVFormat = m_context->GetDepthStencilFormat();
     psoDesc.SampleDesc.Count = m_context->Is4xMsaaEnabled() ? 4 : 1;
     psoDesc.SampleDesc.Quality = m_context->Is4xMsaaEnabled() ? (m_context->Get4xMsaaQuality() - 1) : 0;

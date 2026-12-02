@@ -38,7 +38,9 @@ public:
     WireframeManager() = default;
     ~WireframeManager() = default;
 
-    void Initialize(ID3D12Device *device, DXGI_FORMAT depthFormat);
+    /// @param colorFormat 颜色目标格式（HDR 开启时为 R16G16B16A16_FLOAT；默认 LDR）
+    void Initialize(ID3D12Device *device, DXGI_FORMAT depthFormat,
+                    DXGI_FORMAT colorFormat = DXGI_FORMAT_R8G8B8A8_UNORM);
     void Shutdown();
     bool IsInitialized() const { return m_initialized; }
 
@@ -129,6 +131,8 @@ private:
     float m_referenceDistance = 100.0f; // 距离自适应参考距离：此距离内保持基础宽，越远越粗（上限见 shader distScale）
 
     ID3D12Device *m_device = nullptr;
+    // 颜色目标格式（跟随 HDR 开关；PSO 的 RTVFormats[0]）
+    DXGI_FORMAT m_colorFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
     bool m_initialized = false;
 };
 

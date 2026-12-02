@@ -51,6 +51,15 @@ struct Camera {
     XMMATRIX InverseViewProj;
     XMMATRIX PrevViewProjMatrix;
 
+    // ── TAA 抖动（2026-12-02）──
+    // ProjMatrix/ViewProjMatrix 是**抖动后**的（渲染用）；下面两份是未抖动版本，供 TAA 重投影。
+    XMMATRIX ProjectionUnjittered;   // 未抖动投影
+    XMMATRIX ViewProjUnjittered;     // 未抖动 ViewProj（当前帧）
+    XMMATRIX PrevViewProjUnjittered; // 未抖动 ViewProj（上一帧）
+    // 抖动量（**NDC 单位**，已含像素→NDC 换算）；
+    float JitterX = 0.0f, JitterY = 0.0f;         // 当前帧
+    float PrevJitterX = 0.0f, PrevJitterY = 0.0f; // 上一帧（TAA 抵消位移用）
+
     struct {
         bool bFollowTarget : 1;   // 是否跟随某个实体（第三人称）
         bool bLockPitch : 1;      // 是否锁定俯仰角（FPS 常用）

@@ -25,6 +25,10 @@ enum class RenderPhase : uint8_t {
     Billboard,         // 公告牌渲染（独立阶段，避免与透明物体屏障冲突）
     Transparent,       // 透明物体
     PostProcess,       // 后处理 天空盒
+    TAA,               // **TAA resolve 阶段**（2026-12-02 独立）：AE 测量 + TAA 时域累积（HDR 空间）
+                       //   独立成阶段后，其后阶段内的特效可并行（不与该阶段争夺历史缓冲/相机抖动状态）
+    LdrProcess,        // **LDR 处理阶段**（2026-12-02）：Bloom 合成 + Tonemap（HDR → LDR），FSR3 之前
+                       //   阶段内只剩 Bloom → Tonemap（TAA 已在上一阶段完成，故此处可并行挂其它后处理）
     FSR3_Upscale,      // FSR3 超采样
     UI,                // 界面
     Count

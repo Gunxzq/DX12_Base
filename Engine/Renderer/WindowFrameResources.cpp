@@ -77,6 +77,7 @@ void WindowFrameResources::AllocateResources(uint32_t width, uint32_t height) {
         L"WindowFrameResources_GBufferMaterial",
         L"WindowFrameResources_GBufferWorldPos",
         L"WindowFrameResources_GBufferEmissive",
+        L"WindowFrameResources_GBufferVelocity",
     };
 
     for (int i = 0; i < kGBufferCount; ++i) {

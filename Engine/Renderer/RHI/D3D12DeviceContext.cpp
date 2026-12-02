@@ -32,6 +32,30 @@ bool D3D12DeviceContext::Initialize(const InitParams &params) {
     mClientHeight = params.clientHeight;
     mBackBufferFormat = params.backBufferFormat;
     mDepthStencilFormat = params.depthStencilFormat;
+    mHdrExposure = params.hdrExposure;
+    mHdrSaturation = params.hdrSaturation;
+    mHdrContrast = params.hdrContrast;
+    mHdrSrgbEncode = params.hdrSrgbEncode;
+    mHdrDebugOverRange = params.hdrDebugOverRange;
+    mHdrEv = params.hdrEv;
+    mHdrTonemapOperator = params.hdrTonemapOperator;
+    mHdrAutoExposure = params.hdrAutoExposure;
+    mHdrAutoKey = params.hdrAutoKey;
+    mHdrAutoMinScale = params.hdrAutoMinScale;
+    mHdrAutoMaxScale = params.hdrAutoMaxScale;
+    mHdrAutoSpeedBrighten = params.hdrAutoSpeedBrighten;
+    mHdrAutoSpeedDarken = params.hdrAutoSpeedDarken;
+    mHdrAutoDeadbandEV = params.hdrAutoDeadbandEV;
+    mHdrAutoMaxStepEV = params.hdrAutoMaxStepEV;
+    mHdrBloom = params.hdrBloom;
+    mHdrBloomThreshold = params.hdrBloomThreshold;
+    mHdrBloomSoftKnee = params.hdrBloomSoftKnee;
+    mHdrBloomIntensity = params.hdrBloomIntensity;
+    mHdrBloomUpsampleWeight = params.hdrBloomUpsampleWeight;
+    mTaaBlendWeight = params.taaBlendWeight;
+    mTaaSharpen = params.taaSharpen;
+    mTaaVarianceGamma = params.taaVarianceGamma;
+    mTaaNormalTol = params.taaNormalTol;
     m4xMsaaState = params.enable4xMsaa;
 
     // 创建并初始化功能检测器

@@ -52,6 +52,13 @@ VertexOut VS(VertexIn vin)
 }
 
 // =================================================================================================
+// 天空亮度乘子：LDR 天空贴图 ≤1，乘上后进入 HDR 区间，tonemap 才有高光可压
+cbuffer SkyParams : register(b2)
+{
+	float gSkyIntensity; // 1.0 = 原样；游戏常用 2~5
+	float3 gSkyPad;
+};
+
 // 像素着色器
 // =================================================================================================
 
@@ -59,5 +66,5 @@ float4 PS(VertexOut pin) : SV_Target
 {
 	// 使用局部位置作为方向向量采样立方体贴图
 	// 注意: 使用各向异性或线性采样，避免马赫带
-	return gEnvMap.Sample(gSamplerAnisotropicWrap, pin.PosL);
+	return gEnvMap.Sample(gSamplerAnisotropicWrap, pin.PosL) * gSkyIntensity;
 }

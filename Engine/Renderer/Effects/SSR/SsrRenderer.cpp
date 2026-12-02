@@ -172,7 +172,7 @@ bool SsrRenderer::CreatePipeline() {
         compDesc.SampleDesc.Count = 1;
         compDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
         compDesc.NumRenderTargets = 1;
-        compDesc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM; // 全分辨率 sceneColor
+        compDesc.RTVFormats[0] = m_sceneColorFormat; // 全分辨率 sceneColor（跟随 HDR 开关）
 
         hr = m_device->CreateGraphicsPipelineState(&compDesc, IID_PPV_ARGS(&m_compositePso));
         if (FAILED(hr))

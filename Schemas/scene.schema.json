@@ -44,7 +44,7 @@
             }
         },
         "worldConfig": {
-            "description": "空间索引世界范围配置（OctreeSystem，可选；缺失时加载按实体 worldBounds 推导 worldSize = max(span)*1.2 + 中心）。详见 OctreeCullingAndRaycaster.md §7.5",
+            "description": "空间索引世界范围配置（OctreeSystem，可选；缺失时加载按实体 worldBounds 推导 worldSize = max(span)*1.2 + 中心）。详见 S1_SpatialCulling.md §7.5",
             "type": "object",
             "properties": {
                 "worldSize": {
@@ -227,9 +227,9 @@
                             "then": { "required": ["transform", "opaque"] }
                         },
                         {
-                            "description": "公告牌: transform + billboard + transparent",
+                            "description": "公告牌: transform + billboard（tag 可选——公告牌由材质槽 shaderType=Billboard 路由渲染，不依赖 transparent 标签）",
                             "if": { "required": ["billboard"] },
-                            "then": { "required": ["transform", "transparent"] }
+                            "then": { "required": ["transform"] }
                         },
                         {
                             "description": "蒙皮网格: transform + mesh + skinned + opaque/transparent",
@@ -237,10 +237,23 @@
                             "then": { "required": ["transform", "mesh"] }
                         },
                         {
-                            "description": "mesh 和 terrain/billboard 互斥",
+                            "description": "mesh 与 terrain 互斥（billboard 允许与 mesh 共存：mesh 只提供包围盒/回退，不得带材质）",
                             "if": { "required": ["mesh"] },
                             "then": {
-                                "not": { "required": ["terrain", "billboard"] }
+                                "not": { "required": ["terrain"] }
+                            }
+                        },
+                        {
+                            "description": "公告牌与 PBR 材质槽互斥：billboard 存在时 mesh.materials 必须为空（否则被网格路径绘制、公告牌不生效）",
+                            "if": { "required": ["billboard"] },
+                            "then": {
+                                "properties": {
+                                    "mesh": {
+                                        "properties": {
+                                            "materials": { "maxItems": 0 }
+                                        }
+                                    }
+                                }
                             }
                         }
                     ]
@@ -317,22 +330,41 @@
 
         "BillboardComponent": {
             "type": "object",
-            "required": ["texture"],
+            "description": "公告牌组件（VS 展开实例四边形）。与 mesh 互斥：若同时存在 mesh 且其 materials 非空，PBR 槽优先、公告牌不生效（数据应清空 mesh.materials）。",
             "properties": {
                 "texture": {
                     "type": "string",
-                    "description": "引用 dependencies.textures 中的 key"
+                    "description": "引用 dependencies.textures 中的 key（可选：纹理由 material 的 BaseColor 提供时留空）"
                 },
-                "width": { "type": "number", "default": 2.0 },
-                "height": { "type": "number", "default": 4.0 },
+                "width": {
+                    "type": "number",
+                    "default": 0.0,
+                    "description": "世界宽度；<=0 表示由网格 localBounds × |scale| 自动推导"
+                },
+                "height": {
+                    "type": "number",
+                    "default": 0.0,
+                    "description": "世界高度；<=0 表示由网格 localBounds × |scale| 自动推导"
+                },
                 "mode": {
                     "type": "string",
-                    "enum": ["axisY", "full", "spherical"],
-                    "default": "axisY"
+                    "enum": ["axisY", "full", "spherical", "xcross"],
+                    "default": "axisY",
+                    "description": "朝向模式：axisY 绕竖轴 / full 全朝向 / spherical 球心参考 / xcross 固定 0°+90° 双交叉平面（植被）"
                 },
                 "material": {
                     "type": "string",
-                    "description": "可选材质 key"
+                    "description": "材质 key（公告牌的纹理与 PBR 参数都来自该材质）"
+                },
+                "minDistance": {
+                    "type": "number",
+                    "default": 10.0,
+                    "description": "最近绘制距离（世界单位），小于该距离不绘制"
+                },
+                "maxDistance": {
+                    "type": "number",
+                    "default": 500.0,
+                    "description": "最远绘制距离（世界单位）；植被类应显式给（对应网格路径的 transform.cullDistance × maxScale）"
                 }
             }
         },

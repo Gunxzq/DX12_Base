@@ -96,7 +96,10 @@ void WaterManager::UpdateAndUpload(uint64_t fence) {
         waterCB.WaveSpeed = 1.5f;
         waterCB.WaveFrequency = 2.0f;
     }
-    waterCB.RefractionStrength = 0.3f;
+    // 折射扰动强度（water.hlsl 屏幕空间折射：UV 偏移 = 滚动正弦梯度 × 本值 × 0.04）
+    // 0.45 → 最大约 1.8% 屏宽（1920 下 ≈35px），从水面外观察时扰动明显；
+    // 调小更写实、调大更夸张。WaterComponent 暂无对应字段，故先作为 CB 侧常量。
+    waterCB.RefractionStrength = 0.45f;
     waterCB.FresnelPower = 2.0f;
     waterCB.FoamIntensity = 0.5f;
     waterCB.FadeRange = m_fadeRange; // 岸线渐隐距离（water.hlsl gFadeRange；0=禁用降级）

@@ -98,7 +98,7 @@ void GridRenderer::CreatePSO(ID3D12Device *device, DXGI_FORMAT depthFormat) {
     psoDesc.SampleMask = UINT_MAX;
     psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     psoDesc.NumRenderTargets = 1;
-    psoDesc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    psoDesc.RTVFormats[0] = m_context->GetSceneColorFormat(); // 跟随 HDR 开关（关闭时 == backBufferFormat）
     psoDesc.DSVFormat = depthFormat;
     psoDesc.SampleDesc.Count = 1;
     D3D12_INPUT_ELEMENT_DESC inputLayout[] = {

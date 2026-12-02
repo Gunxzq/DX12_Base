@@ -123,6 +123,7 @@ struct GBufferOutput
     float4 Material : SV_Target2;
     float4 WorldPos : SV_Target3;
     float4 Emissive : SV_Target4; // 自发光（不参与光照，直接叠加）
+    float2 Velocity : SV_Target5; // 屏幕空间速度（UV 空间；TAA P3，2026-12-02）
 };
 
 GBufferOutput PS_GBuffer(VertexOut pin)
@@ -171,6 +172,19 @@ GBufferOutput PS_GBuffer(VertexOut pin)
                                  ? (gCompactInstanceList[pin.InstanceIndex].ProbeIndex + 1) / 255.0f
                                  : 0.0f);
     output.WorldPos = float4(pin.WorldPos, 1.0f);
+
+    // TAA 速度缓冲（P3）：屏幕空间速度 = 当前 UV − 上一帧 UV（UV 空间）。
+    // 用 float32 世界位置 × 两帧 ViewProj（均含抖动）→ TAA 侧直接 histUV = uv - velocity，
+    // 比"深度重建世界坐标"更精确（远处不再受深度精度影响）。
+    {
+        const float4 curClip = mul(float4(pin.WorldPos, 1.0f), gViewProj);
+        const float4 prevClip = mul(float4(pin.WorldPos, 1.0f), gPrevViewProj);
+        const float2 curUV =
+            float2(curClip.x, curClip.y) / max(abs(curClip.w), 1e-6f) * float2(0.5f, -0.5f) + 0.5f;
+        const float2 prevUV =
+            float2(prevClip.x, prevClip.y) / max(abs(prevClip.w), 1e-6f) * float2(0.5f, -0.5f) + 0.5f;
+        output.Velocity = clamp(curUV - prevUV, -0.5f, 0.5f);
+    }
     output.Emissive = float4(matData.Emissive.rgb, 1.0f); // 自发光（HDR），不参与光照
 
     return output;

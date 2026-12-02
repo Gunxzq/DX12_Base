@@ -96,6 +96,9 @@ inline void to_json(nlohmann::json &j, const TransformDesc &t) {
 struct MeshDesc {
     std::string geometry;
     std::vector<std::string> materials;
+    // 2026-11-02 回退：与 MeshComponent 一致改回默认 false。
+    // 默认 true 时，未显式声明 castsShadow 的实体（含程序化几何路径组装出来的地面/水面）
+    // 会被画进阴影图；投影必须由场景数据显式声明。
     bool receivesShadow = false; // 接收阴影（光照阶段采样阴影贴图）
     bool castsShadow = false;    // 投射阴影（进入阴影剔除 → 阴影贴图渲染；地形/树/山可关闭）
 };
@@ -154,10 +157,14 @@ inline void to_json(nlohmann::json &j, const TerrainDesc &t) {
 
 struct BillboardDesc {
     std::string texture;
-    float width = 2.0f;
-    float height = 4.0f;
+    float width = 0.0f;  ///< 世界宽度；<=0 → 由网格 localBounds × |scale| 推导
+    float height = 0.0f; ///< 世界高度；<=0 → 推导
     std::string mode = "axisY";
     std::string material;
+    // 距离剔除区间（世界单位）。植被常用"只画近处"：由数据声明，避免与网格路径的
+    // transform.cullDistance 语义脱节（网格路径：有效距离 = cullDistance × maxScale）。
+    float minDistance = 10.0f;
+    float maxDistance = 500.0f;
 };
 
 inline void from_json(const nlohmann::json &j, BillboardDesc &b) {
@@ -171,19 +178,29 @@ inline void from_json(const nlohmann::json &j, BillboardDesc &b) {
         b.mode = j["mode"].get<std::string>();
     if (j.contains("material"))
         b.material = j["material"].get<std::string>();
+    if (j.contains("minDistance"))
+        b.minDistance = j["minDistance"].get<float>();
+    if (j.contains("maxDistance"))
+        b.maxDistance = j["maxDistance"].get<float>();
 }
 
 inline void to_json(nlohmann::json &j, const BillboardDesc &b) {
     j = nlohmann::json::object();
     j["texture"] = b.texture;
-    if (b.width != 2.0f)
+    if (b.width != 0.0f) // 默认 0 = 由网格包围盒推导，只有显式值才写回
         j["width"] = b.width;
-    if (b.height != 4.0f)
+    if (b.height != 0.0f)
         j["height"] = b.height;
     if (b.mode != "axisY")
         j["mode"] = b.mode;
     if (!b.material.empty())
         j["material"] = b.material;
+    // 2026-12-01 四端同步（规则 23）：距离剔除区间必须随 Desc 一起序列化，
+    // 否则保存后重新加载会退回默认 10/500 → 距离剔除静默失效。
+    if (b.minDistance != 10.0f)
+        j["minDistance"] = b.minDistance;
+    if (b.maxDistance != 500.0f)
+        j["maxDistance"] = b.maxDistance;
 }
 
 struct LightDesc {
@@ -412,6 +429,9 @@ struct SkyboxDesc {
     std::string geometry;                    // dependencies.meshes 中的 key（可选；为空时走 procedural）
     ProceduralGeometryDesc procedural;       // 程序化几何体参数（geometry 为空时使用）
     std::vector<float> color = {1, 1, 1, 1}; // 兜底颜色（纹理加载失败时使用）
+    // 天空亮度乘子（2026-12-02）：LDR 天空（≤1）乘上后即可进入 HDR 区间，让 tonemap/自动曝光有高光可处理。
+    // 1.0 = 原样；游戏里常用 2~5。注意它与 hdr.autoKey / ambient 联动（见 HdrPipeline.md §10.4）。
+    float intensity = 1.0f;
 };
 
 inline void from_json(const nlohmann::json &j, SkyboxDesc &s) {
@@ -427,6 +447,8 @@ inline void from_json(const nlohmann::json &j, SkyboxDesc &s) {
     }
     if (j.contains("color"))
         s.color = j["color"].get<std::vector<float>>();
+    if (j.contains("intensity"))
+        s.intensity = j["intensity"].get<float>();
 }
 
 inline void to_json(nlohmann::json &j, const SkyboxDesc &s) {
@@ -438,6 +460,8 @@ inline void to_json(nlohmann::json &j, const SkyboxDesc &s) {
         j["geometry"] = s.procedural;
     }
     j["color"] = s.color;
+    if (s.intensity != 1.0f)
+        j["intensity"] = s.intensity;
 }
 
 // 关系描述

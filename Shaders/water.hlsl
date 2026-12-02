@@ -315,6 +315,37 @@ float4 PS(VertexOut pin) : SV_Target
     // 叠加泡沫
     litColor = lerp(litColor, foamColor, foam * 0.3f);
 
+    // ── 屏幕空间折射扰动（2026-12-01）──────────────────────────────────────
+    // 目标：从水面外观察时，水面应透出水下场景，并随波浪产生**肉眼可见**的折射扰动。
+    // 采样源 = 预水快照（t13，画水前从 SceneColor 拷贝，不含水 → 无自反馈回响）。
+    // 扰动源用世界 XZ 驱动的两层滚动正弦梯度（不依赖法线/噪声纹理，缺资产也能出效果）：
+    //   低频大尺度 + 高频小尺度叠加，避免规则条纹；随时间平移产生流动感。
+    // 偏移量以屏幕 UV 计：kRefractUVScale × gRefractionStrength，其余参数在 WaterManager 侧给。
+    {
+        // GetDimensions 的 out 参数必须是 uint（传 float 分量会编译失败）
+        uint scW = 1u, scH = 1u;
+        gSceneColor.GetDimensions(scW, scH);
+        float2 screenUV = pin.PosH.xy / float2(max(scW, 1u), max(scH, 1u));
+
+        float2 p = pin.WorldPos.xz;
+        float tt = gTime;
+        float2 g1 = float2(sin(p.y * 0.35f + tt * 1.30f), cos(p.x * 0.31f - tt * 1.10f));
+        float2 g2 = float2(sin(p.x * 0.85f - tt * 2.10f), cos(p.y * 0.90f + tt * 1.70f));
+        float2 distort = (g1 * 0.65f + g2 * 0.35f) * gRefractionStrength;
+
+        const float kRefractUVScale = 0.040f; // ≈ 最大 1.8% 屏宽（1920 下约 35px），明显可见
+        float2 offsetUV = distort * kRefractUVScale;
+
+        float3 refracted = gSceneColor.SampleLevel(gSamplerLinearClamp, saturate(screenUV + offsetUV), 0).rgb;
+
+        // 混入权重：水越透明（材质 alpha × 岸线渐隐）看到的折射越强；
+        // 掠射角（NdotV 小）时减弱——掠射主要看到反射，正视才看到水下。
+        float ndv = saturate(dot(N, V));
+        float refractWeight =
+            saturate(mat.BaseColor.a * shoreFade * 2.0f) * (1.0f - pow(ndv, gFresnelPower)) * 0.85f;
+        litColor = lerp(litColor, refracted, refractWeight);
+    }
+
     // 岸线渐隐应用到最终透明度（浅水区透明露出地面）
     float alpha = mat.BaseColor.a * shoreFade;
 

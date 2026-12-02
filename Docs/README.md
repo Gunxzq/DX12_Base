@@ -107,7 +107,7 @@
 | 文档 | 内容 | 状态 |
 |------|------|------|
 | **Editor** | 编辑器/发布双模式架构 | ✅ 活跃 |
-| **EditorPanelSystem** | **编辑器 Panel 体系（IEditorPanel 接口、EditorLayout 职责、Panel Draw 规范）** | ✅ 活跃 |
+| **EditorPanelSystem** | **编辑器 Panel 体系（IEditorPanel 接口、EditorLayout 职责、Panel Draw 规范）**；**2026-12-02 实施「渲染设置」面板**（`RenderSettingsPanel`：曝光/色调映射、自动曝光、Bloom、TAA、SSR 参数可视化，改完即时生效；Dock `Right`，语言 key `render_settings`/`rs_*`） | ✅ 活跃 |
 | **ComponentEditorSystem** | 组件属性卡编辑系统（ECS 组件驱动注册制） | ✅ 活跃 |
 | **ViewportToolbar** | 视口工具栏 | ✅ 活跃 |
 | **WireframeDebugDraw** | **引擎级调试线框渲染（WireframeManager，Game/Editor 共用，管理器模式 + GS 展开 + 深度）** | ✅ 活跃 |

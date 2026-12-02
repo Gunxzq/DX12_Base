@@ -383,6 +383,10 @@ BillboardDesc SceneLoader::ParseBillboard(const nlohmann::json &j) {
         b.mode = j["mode"].get<std::string>();
     if (j.contains("material"))
         b.material = j["material"].get<std::string>();
+    if (j.contains("minDistance"))
+        b.minDistance = j["minDistance"].get<float>();
+    if (j.contains("maxDistance"))
+        b.maxDistance = j["maxDistance"].get<float>();
     return b;
 }
 

@@ -39,6 +39,8 @@ public:
     void SetDevice(ID3D12Device *device) { m_device = device; }
     void SetDescriptorHeaps(DX12Engine::Resource::DescriptorHeapCollection *heaps) { m_descriptorHeaps = heaps; }
     void SetHeapTag(DX12Engine::Resource::HeapTag tag) { m_heapTag = tag; }
+    /// 合成 PSO 的目标格式（sceneColor 格式；HDR 开启时为 R16G16B16A16_FLOAT），必须在 Initialize() 之前设置
+    void SetSceneColorFormat(DXGI_FORMAT format) { m_sceneColorFormat = format; }
     bool Initialize();
     void Shutdown();
     bool IsValid() const { return m_initialized; }
@@ -91,6 +93,8 @@ private:
     ID3D12Device *m_device = nullptr;
     DX12Engine::Resource::DescriptorHeapCollection *m_descriptorHeaps = nullptr;
     DX12Engine::Resource::HeapTag m_heapTag = DX12Engine::Resource::HeapTag::Default;
+    // 合成目标（全分辨率 sceneColor）格式——跟随 HDR 开关
+    DXGI_FORMAT m_sceneColorFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
     bool m_initialized = false;
 
     Microsoft::WRL::ComPtr<ID3D12RootSignature> m_rootSig;

@@ -68,6 +68,10 @@ public:
 
     Resource::GeometryHandle GetGeometry() const { return m_geometryHandle; }
 
+    /// 天空亮度乘子（2026-12-02，来自场景 skybox.intensity）：1.0 = 原样，>1 让 LDR 天空进入 HDR 区间
+    void SetIntensity(float intensity) { m_intensity = intensity; }
+    float GetIntensity() const { return m_intensity; }
+
     Resource::GpuResourceHandle GetTextureResource() const { return m_textureResource; }
     /// 环境贴图 SRV：真实天空盒有效时返回 Cubemap SRV，否则返回空句柄
     /// （空句柄时由 lighting.hlsl 的 if 分支跳过 gEnvMap 采样，避免根参数未初始化）
@@ -89,6 +93,7 @@ private:
 
     // 天空盒资源
     Resource::GpuResourceHandle m_textureResource; // 立方体贴图原始 GPU 资源
+    float m_intensity = 1.0f;                       // 天空亮度乘子（skybox.intensity，2026-12-02）
     Resource::GeometryHandle m_geometryHandle;     // 天空盒网格
     uint32_t m_cubeSrvIndex = UINT32_MAX;          // TEXTURECUBE SRV 槽位
 
