@@ -250,6 +250,22 @@ WaterRenderSystem → WaterRenderer::DrawWater(cmd, geo, cb, envMapSRV, wavePara
 
 ---
 
+## 屏幕空间折射扰动（2026-12-01 实施）
+
+从水面外观察时，水面透出水下场景并随波浪产生可见折射扰动；实现落在 `water.hlsl` 的 PS 末尾（泡沫之后、最终 alpha 之前）。
+
+| 项 | 内容 |
+|:--|:--|
+| 采样源 | `gSceneColor`（t13）= **预水快照** `preWaterSceneColor`：`EditorRenderPostProcessSystems.cpp:270` 在 SSR 合成前 `CopyResource`，早于 `RenderPhase::Transparent` 的水 → 快照不含水，**无自反馈回响**；水面绑该 SRV 见 `EditorRenderPipelineSystems.cpp:420` |
+| 扰动源 | 世界 XZ 驱动的**两层滚动正弦梯度**（低频 + 高频），不依赖法线/噪声纹理——缺资产也能出效果；随时间平移产生流动感 |
+| 强度 | `UV 偏移 = 梯度 × gRefractionStrength × 0.040`；`WaterManager.cpp` 现给 `RefractionStrength = 0.45` → 最大约 **1.8% 屏宽**（1920 下 ≈35px），肉眼明显；调小更写实、调大更夸张 |
+| 混入权重 | `saturate(material.alpha × shoreFade × 2) × (1 − NdotV^gFresnelPower) × 0.85`：水越透明看到的折射越强，掠射偏低（掠射以反射为主，正视才看到水下） |
+| 约束 | 未改 `WaterConstants`（仍 16 字段 / 64B）与根签名绑定槽，未新增 GPU 资源、无新增屏障 |
+
+> **未处理**：**入水（水下观察水面/水下环境）** 的扰动尚未实现——需要单独决定水下相机时采样源与色调处理（当前只覆盖“水面之外观察水面”）。
+
+---
+
 ## 开放问题
 
 1. **波浪数据共享 vs 独立**：所有水体共用一组波浪参数，还是每个水体独立注册？（当前方案：独立注册，`RegisterWaveParams` 返回索引）

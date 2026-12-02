@@ -5,6 +5,14 @@
 > - **原因**：GPU 驱动剔除与间接绘制系统已变化——2026-08-18 无桶流程定案（`BindlessMerge_Snapshot_20260817.md` §十三）：无桶/无槽（旧版桶段区/bucketIndex/槽位数组/桶偏移表/每桶 UAV 全部废弃）；**回调同步只需拼接**，运行时轻松生成**两张段表**（culldata 段表 + 批次段表前缀和）；**实例数据是分开的**（独立于命令/CullData）——本文档所烘焙的对象（每桶 DrawArgs/桶偏移表/bucketMap/桶编号）大半已被无桶流程取代。
 > - **无烘焙实现**：BlockBaker 未实施；文中各 Phase「已实施」的桶相关优化（m_bakedBucketIndices/每桶缓冲池/位掩码）随无桶流程**已回退/移出**——无界描述符表基础设施（`Texture2D gTextureMaps[]` + UINT_MAX range）**早于 GPU 驱动剔除就已存在**（纹理侧，仍保留）；桶侧无界化（每桶 UAV 数组无界化）随桶废弃。
 > - **处置**：按"不删除、只标记状态"规则保留全文——被无桶流程推翻的内容以 ⚠️ 状态注记标注，烘焙设计保留为未来（若烘焙必要性回升时）的设计储备。
+> - **2026-12-01 补充（静态预上传结论）**：本文档设想中"静态实例一次上传"的那条线（对应
+>   `StaticEntityPersistentBuffer.md` 的 Step 3）经复核**暂不实施**——它与 CS 三阶段紧缩有四处冲突
+>   （紧凑拷贝不可省 / 阶段三单源绑定 / `srcSlot` 语义 / 构建器并行模式），虽都可解，但该链路已非瓶颈
+>   （实测 `FrameSync 实例合并+上传` **0.20~0.33 ms**、`BuildBillboard 桶消费+组装` **0.2~0.3 ms**，
+>   City 55.6 FPS / City4 45~50 FPS）。实际落地并收敛的是"**持久化需要计算的数据**"——
+>   `StaticComponent` 的 `cachedWorld`/`cachedWorldInvTranspose`/`cachedWorldBounds` 已被
+>   `OpaqueRenderItemBuilder` 直接消费；`persistentInstanceAddress`（GPU 侧持久实例缓冲）仍未实施。
+>   详见 `StaticEntityPersistentBuffer.md` §六 与 `ThreePassCompact.md`；**烘焙本体仍为 📁 设计储备**。
 >
 > 创建：2026-08-16
 > 定案：用户确认方案可行（"InstanceData 由静态组件加持和场景预计算，本身具备缓存能力；

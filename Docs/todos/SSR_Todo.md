@@ -8,6 +8,13 @@
 > 历史修复过程见 `Docs/bugs/BugFix_SSR_WaterGrayAndTrace_20261130.md`。
 > 关联：`Docs/todos/SSR_Roadmap_20261130.md`（三阶段路线）、`Docs/architecture/rendering/HzbChainModel.md`（HZB 链模型）、
 > `Docs/architecture/culling/S5_HZBOcclusion.md`（剔除侧 HZB）、`Docs/architecture/rendering/RenderPipelineSpecification.md` §6。
+> **2026-12-02 已实施随机采样**：`SSR.hlsl` 在粗糙度锥内抖动反射方向（相位 `gSsrFrameIndex & 15` =
+> `FrameCount`，像素 hash 打散；`gSsrConeScale` = 锥角强度，0 则退回确定性单射线）。噪点由 TAA 时域累积收敛——
+> 契约见 `Docs/architecture/rendering/TemporalAA.md` **§8**（样本索引共享、相位顺序、掩码规则⑤）。
+> 命中置信度复用反射图 alpha；TAA 已按"反光像素 + 未命中"跳过历史混合。
+> **2026-12-02 厚度下调**（修复"打到背后颜色"的误命中）：`kMinThickness` 0.5 → **0.15** 米、
+> `kRelThickness` 2% → **1%**（`SSR.hlsl` TraceReflection 内）。过厚的容差会把被遮挡的背面/远处物体
+> 误判为命中；若调小后出现"漏反射（空洞）"，再按 0.15→0.25 微调。
 > 创建：2026-08-12。
 
 ## ✅ 已实现

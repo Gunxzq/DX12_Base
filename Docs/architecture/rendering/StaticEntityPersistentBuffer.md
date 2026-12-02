@@ -129,6 +129,48 @@ Step 3：持久化缓冲 + 每帧零重传
 
 ---
 
+## 六、大池与三阶段紧缩的冲突（2026-12-01 定案：暂不做）
+
+> 背景：本文 Step 3「静态 batch 上传一次 + 每帧跳过」**从未实施**，历史上也一直没有把"为什么不实施"写清。
+> 本节补齐该结论。三阶段紧缩本身见 `ThreePassCompact.md`。
+
+### 6.1 结论
+
+「把全场景实例矩阵一次性上传为持久大池、按索引更新」与现行的 **CS 三阶段紧缩 + 每帧合并段** 有四处冲突；
+它们**都可解**，但当前**不做**——因为这条链路已经不是瓶颈（实测见 6.4），收益在内存稳定性与超大场景扩展性。
+
+### 6.2 四处冲突
+
+| # | 冲突 | 现状（代码） | 解法 |
+|:--|:--|:--|:--|
+| 1 | **紧凑拷贝不可省** | 绘制读的是每帧重排的紧凑列表（`InstanceCullCompact.cs.hlsl`：`gCompactInstanceList[groupOffsets+seq] = gSourceInstanceData[srcSlot]`）——它解决"剔除后同批实例不连续"，与实例数据放哪儿无关 | 无解也不需要解：大池只当 **source 段**，紧凑列表仍每帧重建 |
+| 2 | **阶段三单源绑定** | `SetInstanceSegmentAddr` 只有一个地址；静态池与动态实例不能各占一个 source | (a) 同池分区（静态区固定、动态区每帧重写固定偏移）；(b) 阶段三 dispatch 跑两遍（各一对 source/compact） |
+| 3 | **`srcSlot` 语义** | `instCd.srcSlot = inBatchIdx`（`OpaqueRenderItemBuilder.cpp`）+ FrameSync 合并加批前缀和 = **合并段内位置**，随可见块集合每帧变 | 改为**池内稳定索引**——正是本文设计的 `StaticComponent.persistentInstanceAddress` |
+| 4 | **构建器并行模式** | Builder 每帧清空 `m_pendingBatches` 并逐实例组装（`OpaqueRenderItemBuilder.cpp:92/301/323`），产"整批实例数组" | 改为"脏实例更新列表"（`worldDirty` 驱动）按固定槽位写池——不同槽位无写竞争，**并行性反而更好**；受影响的是"整体重建→增量"，需保证 dirty 收集的并行安全（`RenderSlotCache::Rebuild` 目前在主线程） |
+
+### 6.3 已落地 / 未落地
+
+| 部分 | 状态 |
+|:--|:--|
+| **CPU 侧计算数据持久化**（`cachedWorld` / `cachedWorldInvTranspose` / `cachedWorldBounds`） | ✅ **已落地且被消费**：`OpaqueRenderItemBuilder` 用 `staticComp && !worldDirty` 判定静态、直接读缓存矩阵（`:119-120`、`:187`、`:237-238`），`cachedWorldBounds` 复用到剔除包围球（`:125-148`） |
+| **GPU 侧持久实例缓冲**（`persistentInstanceAddress`） | ❌ 未实施；`CreateBuffer` 长期 committed 的通路（本文 §1.2）虽可用，但绘制侧不接 |
+
+也就是说：这条线实际收敛为"**持久化需要计算的数据**"，而不是"持久化 GPU 数据"——`BlockBaking` 同期也把烘焙降级为设计储备（2026-08-27 定案）。
+
+### 6.4 为何当前不做
+
+- 2026-12-01 实测：`FrameSync 实例合并+上传` **0.20~0.33 ms**、`BuildBillboard 桶消费+组装` **0.2~0.3 ms**，City 55.6 FPS / City4 45~50 FPS —— 上传与组装都不是瓶颈；
+- 历史瓶颈（2026-08 记录于 `archived/InstanceCulling_L2c_Todo.md` 待办 #3/#4：SRV 每帧重建 816~891 次、实例全量上传 46464×80B ≈ **3.7 MB/帧**）已被无桶流程 + 三阶段紧缩替换，前提条件变了，但收益也随之变小。
+
+### 6.5 将来若要推进
+
+| 路径 | 做法 | 代价 |
+|:--|:--|:--|
+| **A 持久 source 池** | 静态实例一次性上传为持久 buffer；`srcSlot` 改持久索引；解决单源（同池分区 / 两遍 dispatch） | 中：动 FrameSync + CullData 语义 + CS 绑定 |
+| **B 免阶段三** | VS 用 `gVisibleList[startInst+id].y` 间接索引持久池，省掉紧凑拷贝 | 中：改阶段三与 VS 契约（公告牌评估过同一条） |
+
+---
+
 ## 相关代码位置
 
 - `Engine/ECS/Core/Components/Misc.h` — StaticComponent（L17-18，已定义未启用）

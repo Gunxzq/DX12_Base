@@ -17,6 +17,14 @@
 > - 帧率：2026-08-11 日志实证 City 53-60 / City4 39-51；后续 **2026-08-27 复测 City 稳定 60 /
 >   City4 稳定 50 FPS**（`S5_HZBOcclusion.md` §七），大场景帧率不再是问题；
 > - §五 最后一项"人工编译最终确认"：以 2026-08-27 的稳定运行结果视为达成，该项关闭。
+> - **实现细节（2026-12-01 复核补充，避免后人误读"增量/仅静态"）**：
+>   · **触发**：`EditorRenderBuilderSystems.cpp:63-64` `if (cache->IsDirty()) cache->Rebuild(*registry);`
+>     ——由 `MarkDirty()` 驱动（实体 CRUD、`MeshEditor` 改网格、场景切换），**不是每帧**；
+>   · **粒度**：`Rebuild` 是**整体重建**（`m_slotTable` + `m_blockExpanded` 全量清空重建），**非增量**；
+>   · **成员资格**：**没有"仅静态物体"过滤**——Phase C 用 `view<TransformComponent>` 分组，动态实体
+>     （如水面）同样是块成员；`StaticComponent` 只是被缓存进 `Entry.staticComp`，供 Builder 判断
+>     是否复用 `cachedWorld` 矩阵（`OpaqueRenderItemBuilder.cpp:119/187/237`）；
+>   · **每帧成本**：Dispatch 命中块实体后按 `shaderType` push 已缓存 Entry 指针——零拷贝、零组件查询。
 
 ---
 

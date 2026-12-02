@@ -422,3 +422,22 @@ ImGui::PopItemWidth();
 ### 4.3 语言包
 
 新增属性卡时同步更新 `editor_strings_*.json`，添加对应 key 和所有语言的翻译。参见 `.atomcode.md` 规则 18。
+
+---
+
+## 九、规划中的面板：环境（Environment）
+
+> 2026-12-02 记录：**规划中、未实施**。目的是给"场景环境数据"一个统一的编辑入口，
+> 而不是散落在属性卡/全局配置里。
+
+| 项 | 规划内容 |
+|:--|:--|
+| **职责** | 编辑 `sceneEnvironment`（环境地图级数据）：`ambient`（环境光颜色/强度）、`skybox`（texture / geometry / color / **intensity**）、以及**HDR 参数**（`enabled / exposure / ev / tonemap / saturation / contrast / autoExposure / autoKey …`，见 `HdrPipeline.md` §11） |
+| **数据归属** | 这些参数属于**场景/环境**，不属渲染器全局配置；面板只是它们的编辑界面（四端一致性：环境 Desc + 序列化 + 加载 + 面板写回） |
+| **Dock 位置** | 规划放在**右侧**（与 Outliner 同域，`DockId::Right`），或作为视口侧栏的 Tab；具体见 `EditorLayout::InitializeDockLayout()` |
+| **与属性卡的分工** | 属性卡（`ComponentEditorSystem.md`）编辑**实体组件**（Light/Camera/Transform）；环境面板编辑**场景级环境**（不属于任何实体的数据） |
+| **实时预览** | 改 `skybox.intensity` / `exposure` 应即时生效（配置已在每帧读取，无需重启）；`enabled` 类开关若涉及 PSO/RT 重建，需标注"重启生效" |
+| **实现 checklist** | 按本文 §八：继承 `IEditorPanel` → `Editor::Initialize` 里 `RegisterPanel` → 标题用 `EditorStrings::Get("panel.environment", "Environment")` → Dock ID 已定义 → 语言包四语言齐全（规则 18/21） |
+
+**前置依赖**：先把 HDR 参数从 `renderer.json` 迁到 `sceneEnvironment`（`HdrPipeline.md` §11），
+否则面板会出现"编辑了环境、实际生效的却是全局配置"的错位。

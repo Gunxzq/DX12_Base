@@ -174,7 +174,7 @@ target_link_libraries(DX12Resource PUBLIC
 # ========================================================================
 # 3.3 DX12Renderer — 渲染管线（最大模块，改动最频繁）
 # ========================================================================
-file(GLOB_RECURSE RENDERER_SOURCES
+file(GLOB_RECURSE RENDERER_SOURCES CONFIGURE_DEPENDS
     "${ENGINE_DIR}/Renderer/*.cpp" "${ENGINE_DIR}/Renderer/*.h"
     "${ENGINE_DIR}/DebugUI/*.cpp"  "${ENGINE_DIR}/DebugUI/*.h"
     # FidelityFX 源码（与渲染器绑定的第三方库）

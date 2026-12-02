@@ -61,6 +61,23 @@ PSO::DSVFormat (各渲染器)                          DSV: DXGI_FORMAT_D32_FLOA
 - 资源创建格式（`SwapChainManager::CreateDepthStencilView`）
 - SRV 创建格式（`D3D12DeviceContext::CreateDepthSRV` 及 `DepthStencilPool::CreateNewEntry`）
 
+### 5. JSON 里的格式名必须存在于 `PSOFactory::ParseFormat` 映射表（2026-12-02）
+
+`renderer.json` 的 `rtvFormats` / `dsvFormat` 是**字符串**，由 `PSOFactory::ParseFormat` 翻译成 `DXGI_FORMAT`。
+映射表里没有的名字会被翻译成 `DXGI_FORMAT_UNKNOWN`，PSO 该槽格式未知 → 运行时 GPU Validation 报
+"render target format in slot N does not match ... (pipeline state = UNKNOWN)"，**而 PSO 的 NumRenderTargets 仍是正确的**——
+错误措辞极易被误读为"少了一个靶"。
+
+典型踩坑：P3 速度缓冲引入 `R16G16_FLOAT`，映射表缺该项 → G-buffer 第 6 靶变 UNKNOWN
+（详见 `Docs/bugs/BugFix_PSOFactory_FormatMapping_20261202.md`）。
+
+现行防复发措施：
+- `PSOFactory` 对**未知格式名**打 `Warn`（指出变体 / 槽位 / 原始字符串）；
+- `RendererManager` 启动时打印实际加载的 JSON 路径与各变体 `numRenderTargets` / `rtvFormats`（便于对照数值）；
+- `OpaqueRenderer` 校验 JSON 靶数是否等于 `WindowFrameResources::kGBufferCount`。
+
+> G-buffer 增删槽位的六处联动清单见上述 bugfix 文档 §五。
+
 ---
 
 ## 当前检查结果
