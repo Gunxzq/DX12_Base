@@ -97,7 +97,6 @@ RenderPhase::LdrProcess（下一相位，此时可并行挂其它后处理）：
 | 项 | 实现 |
 |:--|:--|
 | 抖动 | `CameraManager` 内 `HaltonSeq(2,3)` 8 相位，写进**渲染用投影**的 NDC 平移项；另存未抖动 `ProjectionUnjittered / ViewProjUnjittered / PrevViewProjUnjittered` 供重投影 |
-| 开关 | **已锁死（2026-12-02）**：无 `enabled` 开关；`CameraManager::SetJitterEnabled(true)` 由 Editor 初始化时设定，抖动恒开 |
 | 历史 | `TaaManager` 自带两块 viewport 尺寸 `R16G16B16A16_FLOAT`（ping-pong，SRV+UAV 各一，Resize 重建） |
 | resolve | `Shaders/Taa.cs.hlsl`：`uvUnjittered = uv - jitter` → 深度 + 未抖动 InvViewProj 重建世界 → 未抖动 PrevViewProj 得 prevUV → 历史采样 `prevUV + prevJitter` → 3×3 邻域 AABB clamp → `lerp(history, current, blendWeight)` |
 | 常量 | **44 dwords 根常量**（2×4x4 矩阵 + 尺寸 + 双 jitter + invSize + weight/tol/reset），**不改 PassConstants**（避免多份 HLSL 同步） |

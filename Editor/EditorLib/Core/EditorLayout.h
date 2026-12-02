@@ -59,15 +59,15 @@ public:
 
     /// 设置视口 Tab 栏绘制回调（在视口窗口顶部渲染，传入视口 SRV）
     /// @param callback 回调参数为视口图像的 ImTextureID，以及 [out] 图像位置的 ImVec2 指针
-    void SetViewportTabBarCallback(std::function<void(ImTextureID, ImVec2*, ImVec2*)> callback);
+    void SetViewportTabBarCallback(std::function<void(ImTextureID, ImVec2 *, ImVec2 *)> callback);
+
+    /// 设置视口叠加回调（用于 Gizmo 等视口上方叠加绘制）
+    /// @param callback 回调参数为视口图像左上角屏幕坐标和右下角屏幕坐标
+    void SetViewportOverlayCallback(std::function<void(ImVec2, ImVec2)> callback);
 
     /// 设置视口工具栏回调（在视口窗口内叠加，传入视口位置和尺寸）
     /// @param callback 回调参数为视口左上角位置 (ImVec2) 和尺寸 (ImVec2)
     void SetViewportToolbarCallback(std::function<void(ImVec2, ImVec2)> callback);
-
-    /// 设置获取当前 Gizmo 操作类型的回调
-    /// @param callback 返回 ImGuizmo::OPERATION 值
-    void SetGetGizmoOpCallback(std::function<int()> callback);
 
     /// 注销面板
     void UnregisterPanel(const char *windowName);
@@ -89,6 +89,10 @@ public:
 
     /// 视口悬停状态（供 Editor 输入上下文切换）
     bool IsViewportHovered() const { return m_viewportHovered; }
+
+    /// 视口屏幕坐标（供射线检测坐标换算）
+    ImVec2 GetViewportMin() const { return m_viewportMin; }
+    ImVec2 GetViewportMax() const { return m_viewportMax; }
 
     /// 视口 RT 的 GPU SRV 句柄（供 ImGui::Image 使用）
     D3D12_GPU_DESCRIPTOR_HANDLE GetViewportSRV() const { return m_viewportSRV; }
@@ -125,14 +129,10 @@ private:
     // ── 额外绘制回调（在 ImGui 帧内执行） ──
     std::vector<std::function<void()>> m_drawCallbacks;
 
-    // ── 视口 Tab 栏回调（在视口窗口顶部渲染，传入视口 SRV 的 ImTextureID，[out] 图像位置） ──
-    std::function<void(ImTextureID, ImVec2*, ImVec2*)> m_viewportTabBarCallback;
-
-    // ── 视口工具栏回调（在视口窗口内叠加，传入视口位置和尺寸） ──
+    // ── 视口回调（由 Editor 注册，供视口叠加绘制使用） ──
+    std::function<void(ImTextureID, ImVec2 *, ImVec2 *)> m_viewportTabBarCallback;
+    std::function<void(ImVec2, ImVec2)> m_viewportOverlayCallback;
     std::function<void(ImVec2, ImVec2)> m_viewportToolbarCallback;
-
-    // ── Gizmo 操作类型回调（从 EditorViewportToolbar 获取当前工具模式） ──
-    std::function<int()> m_getGizmoOpCallback;
 
     // ── Dockspace ──
     ImGuiID m_dockspaceId = 0;
@@ -150,8 +150,8 @@ private:
     uint32_t m_viewportWidth = 0;
     uint32_t m_viewportHeight = 0;
     bool m_viewportHovered = false;
-    ImVec2 m_viewportMin = {};          // 视口图像左上角屏幕坐标（供 ImGuizmo/工具栏使用）
-    ImVec2 m_viewportMax = {};          // 视口图像右下角屏幕坐标
+    ImVec2 m_viewportMin = {}; // 视口图像左上角屏幕坐标（供工具栏/叠加回调使用）
+    ImVec2 m_viewportMax = {}; // 视口图像右下角屏幕坐标
 
     // ── 布局状态 ──
     bool m_initialized = false;
@@ -163,8 +163,6 @@ private:
 
     // 编辑器状态
     bool m_showGrid = true;
-    bool m_showGizmo = true;
-    int m_gizmoOperation = 0; // 0=Translate, 1=Rotate, 2=Scale
 
     // ── 预览（Properties 面板内嵌，暂未独立为 Panel） ──
     PreviewManager *m_previewManager = nullptr;

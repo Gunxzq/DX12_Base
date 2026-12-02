@@ -1,4 +1,5 @@
 #include "Core/EditorStrings.h"
+#include "ECS/Core/Components/Misc.h" // StaticComponent（编辑器改 Transform 后置 dirty）
 #include "ECS/Core/Components/Transform.h"
 #include "ECS/Core/Registry.h"
 #include "Properties/ComponentEditorRegistry.h"
@@ -30,7 +31,14 @@ void RegisterTransformEditor() {
             ImGui::PushItemWidth(120);
 
             // 位置
-            ImGui::DragFloat3(EditorStrings::Get("component_transform_position", "Position"), &tc->position.x, 0.1f);
+            if (ImGui::DragFloat3(EditorStrings::Get("component_transform_position", "Position"), &tc->position.x,
+                                  0.1f)) {
+                // 静态实体脏标记：属性卡改 Transform 后缓存失效（视觉更新）
+                if (auto *sc = registry->TryGetComponent<StaticComponent>(entity)) {
+                    sc->worldDirty = true;
+                    sc->hasCachedWorldBounds = false;
+                }
+            }
 
             // 旋转：四元数 → 欧拉角（度）用于显示，编辑时转回四元数
             // 这是 UI 边界的唯一转换，非热路径，不影响渲染一致性
@@ -59,12 +67,23 @@ void RegisterTransformEditor() {
                         DirectX::XMConvertToRadians(rotDeg[0]), DirectX::XMConvertToRadians(rotDeg[1]),
                         DirectX::XMConvertToRadians(rotDeg[2]));
                     DirectX::XMStoreFloat4(&tc->rotation, newQuat);
+                    // 静态实体脏标记（视觉更新）
+                    if (auto *sc = registry->TryGetComponent<StaticComponent>(entity)) {
+                        sc->worldDirty = true;
+                        sc->hasCachedWorldBounds = false;
+                    }
                 }
             }
 
             // 缩放
-            ImGui::DragFloat3(EditorStrings::Get("component_transform_scale", "Scale"), &tc->scale.x, 0.05f, 0.01f,
-                              1000.0f);
+            if (ImGui::DragFloat3(EditorStrings::Get("component_transform_scale", "Scale"), &tc->scale.x, 0.05f, 0.01f,
+                                  1000.0f)) {
+                // 静态实体脏标记（视觉更新）
+                if (auto *sc = registry->TryGetComponent<StaticComponent>(entity)) {
+                    sc->worldDirty = true;
+                    sc->hasCachedWorldBounds = false;
+                }
+            }
 
             ImGui::PopItemWidth();
             ImGui::Unindent(16.0f);

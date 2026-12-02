@@ -23,8 +23,8 @@ struct WaterComponent {
     float speed = 0.5f;
     float direction = 0.0f; // 风向（弧度）
 
-    // 运行时状态（waveParamIndex 已废弃——CollectFromECS 按 ECS 顺序重建
-    // m_waveParams，不再回写组件索引，见 WaterManager::CollectFromECS 注释）
+    // 运行时状态（由 WaterRenderItemBuilder 填充；CollectFromECS 按 ECS 顺序重建
+    // m_waveParams 索引，不回写组件，见 WaterManager::CollectFromECS 注释）
     uint32_t waveParamIndex = UINT32_MAX;
 
     // objectCBAddress 已移除（§10.5 数据上传铁律：不建持久 CB，由 FrameSync 每帧上传）

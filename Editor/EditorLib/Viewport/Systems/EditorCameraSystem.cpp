@@ -1,8 +1,11 @@
 #include "EditorCameraSystem.h"
-#include "EditorViewportInputActions.h"
+#include "ECS/Core/Components.h"
+#include "ECS/Core/Components/Name.h"
 #include "ECS/Core/Components/Transform.h"
+#include "EditorViewportInputActions.h"
 #include "Platform/Input/InputManager.h"
 #include "Platform/Input/InputSystem.h"
+#include "Platform/Windows/Window.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
 #include "Renderer/Scene/CameraManager.h"
 #include "Scene/SceneManager.h"
@@ -10,6 +13,7 @@
 #include "ThirdParty/imgui/imgui.h"
 
 using namespace DX12Engine;
+using namespace DX12Engine::ECS;
 using namespace DX12Engine::Input;
 using namespace DirectX;
 
@@ -48,11 +52,15 @@ void EditorCameraSystem::RegisterInputCallbacks() {
         return;
     }
 
-    // Move: WASD 移动相机，WhileHeld 持续触发
+    // Move: WASD 移动相机，WhileHeld 持续触发（requires Mouse_Right 在 input config 中处理）
     m_callbackIds[0] = m_inputSystem->BindCallback(
         ActionId_Move,
         [this](const InputActionState &state) {
             if (!m_viewportHovered)
+                return;
+
+            // 仅 RMB 自由视角模式下移动相机（input config 的 modifier 做第一层过滤，这里做第二层保障）
+            if (!m_inputSystem->IsActionHeld(ActionId_OrbitCamera))
                 return;
 
             float deltaTime = m_context->MainTimer->GetDeltaTime();
@@ -60,6 +68,9 @@ void EditorCameraSystem::RegisterInputCallbacks() {
             state.GetAxis2D(x, y);
 
             float currentSpeed = m_moveSpeed * deltaTime;
+            // Shift 加速（Sprint 已配置 requires Mouse_Right，仅在 RMB 自由视角下生效）
+            if (m_inputSystem->IsActionHeld(ActionId_Sprint))
+                currentSpeed *= m_sprintMultiplier;
 
             // W/S: Walk（前后移动，沿 Forward 方向）
             if (y > 0.001f)
@@ -143,8 +154,8 @@ void EditorCameraSystem::RegisterInputCallbacks() {
 
             // 应用灵敏度缩放（原始鼠标 delta 过大，需要大幅衰减）
             float panSpeed = m_panSpeed * m_context->MainTimer->GetDeltaTime() * 0.1f;
-            Strafe(-lookInput.X * panSpeed);          // 水平：左右 → X 轴
-            Walk(lookInput.Y * panSpeed);              // 垂直：上下 → Z 轴（左手坐标系，保持 XZ 水平面）
+            Strafe(-lookInput.X * panSpeed); // 水平：左右 → X 轴
+            Walk(lookInput.Y * panSpeed);    // 垂直：上下 → Z 轴（左手坐标系，保持 XZ 水平面）
         },
         TriggerBehavior::WhileHeld);
 
@@ -161,49 +172,105 @@ void EditorCameraSystem::RegisterInputCallbacks() {
             if (m_getCursorMode && m_getCursorMode() != CursorMode::Select)
                 return;
 
-            // TODO: 射线检测选中实体（当前射线检测系统在场景迁移时被注释，待恢复）
-            // 点击时触发：存储拾取请求 → Worker 线程精确检测 → 设置选中实体
-            (void)state;
-        },
-        TriggerBehavior::OnPressed);
-
-    // FocusSelection: F 键聚焦到选中实体
-    m_callbackIds[6] = m_inputSystem->BindCallback(
-        ActionId_FocusSelection,
-        [this](const InputActionState &state) {
-            if (!m_viewportHovered)
+            // 使用可见集做射线检测
+            if (!m_context->VisibleRaycaster || !m_context->SceneMgr || !m_getCandidates)
                 return;
 
-            // 通过 m_context->GetActiveEntity() 或 Editor 持有的选中实体来聚焦
-            // 当前由 Editor 的 ImmediateCallback 处理，此处保留回调占位
-            (void)state;
+            const auto *candidates = m_getCandidates();
+            // m_context->Logging->Info("[Select] candidates size={}", candidates ? candidates->Size() : 0);
+            if (!candidates || candidates->IsEmpty())
+                return;
+
+            auto *registry = m_context->SceneMgr->GetRegistry();
+            if (!registry)
+                return;
+
+            // 屏幕坐标 → 世界射线（使用视口相对坐标而非窗口绝对坐标）
+            float vpW = m_viewportMax.x - m_viewportMin.x;
+            float vpH = m_viewportMax.y - m_viewportMin.y;
+            if (vpW <= 0.0f || vpH <= 0.0f)
+                return;
+
+            auto &window = *m_context->Window;
+            float mx = static_cast<float>(window.GetMouseX()) - m_viewportMin.x;
+            float my = static_cast<float>(window.GetMouseY()) - m_viewportMin.y;
+
+            // 2026-11-01：不再依赖 GameContext 的跨系统缓存，拾取射线即时取主相机的衍生视图
+            m_context->VisibleRaycaster->UpdateCameraData(
+                m_context->CameraMgr->GetPredictedCamera(m_context->MainTimer->GetDeltaTime()));
+            FRay ray = m_context->VisibleRaycaster->ScreenToRay(mx, my, static_cast<uint32_t>(vpW),
+                                                                static_cast<uint32_t>(vpH));
+
+            // 在可见集上做射线检测
+            auto result = m_context->VisibleRaycaster->RaycastOnSet(ray, *candidates, registry);
+
+            // m_context->Logging->Info("[Select] raycast hits={}", result.hits.size());
+
+            if (result.HasAny()) {
+                const auto &hit = result.GetClosest();
+                // m_context->Logging->Info("[Select] hit entity={}, dist={}", static_cast<uint64_t>(hit.entity),
+                // hit.distance); 获取 persistentId 并回调设置选中
+                auto *nameComp = registry->TryGetComponent<NameComponent>(hit.entity);
+                if (nameComp && m_selectEntity) {
+                    m_selectEntity(nameComp->persistentId);
+                }
+            }
         },
         TriggerBehavior::OnPressed);
 
-    // MoveUp: Space 垂直上升
+    // FocusSelection: F 键聚焦到选中实体（不依赖视口悬停，Outliner 上下文也可用）
+    m_callbackIds[6] = m_inputSystem->BindCallback(
+        ActionId_FocusSelection,
+        [this](const InputActionState & /*state*/) {
+            if (!m_getSelectedEntity)
+                return;
+
+            auto selected = m_getSelectedEntity();
+            if (selected == INVALID_ENTITY)
+                return;
+
+            FocusOnEntity(selected, 10.0f);
+        },
+        TriggerBehavior::OnPressed);
+
+    // MoveUp: Space 垂直上升（requires Mouse_Right 在 input config 中处理）
     m_callbackIds[7] = m_inputSystem->BindCallback(
         ActionId_MoveUp,
         [this](const InputActionState &) {
             if (!m_viewportHovered)
                 return;
 
+            // 仅 RMB 自由视角模式下垂直升降
+            if (!m_inputSystem->IsActionHeld(ActionId_OrbitCamera))
+                return;
+
             float deltaTime = m_context->MainTimer->GetDeltaTime();
+            float vertSpeed = m_verticalSpeed * deltaTime;
+            if (m_inputSystem->IsActionHeld(ActionId_Sprint))
+                vertSpeed *= m_sprintMultiplier;
             XMVECTOR pos = XMLoadFloat3(&m_context->CameraMgr->GetMainCamera().Position);
-            pos += XMVectorSet(0.0f, m_verticalSpeed * deltaTime, 0.0f, 0.0f);
+            pos += XMVectorSet(0.0f, vertSpeed, 0.0f, 0.0f);
             XMStoreFloat3(&m_context->CameraMgr->GetMainCamera().Position, pos);
         },
         TriggerBehavior::WhileHeld);
 
-    // MoveDown: LeftCtrl 垂直下降
+    // MoveDown: LeftCtrl 垂直下降（requires Mouse_Right 在 input config 中处理）
     m_callbackIds[7] = m_inputSystem->BindCallback(
         ActionId_MoveDown,
         [this](const InputActionState &) {
             if (!m_viewportHovered)
                 return;
 
+            // 仅 RMB 自由视角模式下垂直升降
+            if (!m_inputSystem->IsActionHeld(ActionId_OrbitCamera))
+                return;
+
             float deltaTime = m_context->MainTimer->GetDeltaTime();
+            float vertSpeed = m_verticalSpeed * deltaTime;
+            if (m_inputSystem->IsActionHeld(ActionId_Sprint))
+                vertSpeed *= m_sprintMultiplier;
             XMVECTOR pos = XMLoadFloat3(&m_context->CameraMgr->GetMainCamera().Position);
-            pos -= XMVectorSet(0.0f, m_verticalSpeed * deltaTime, 0.0f, 0.0f);
+            pos -= XMVectorSet(0.0f, vertSpeed, 0.0f, 0.0f);
             XMStoreFloat3(&m_context->CameraMgr->GetMainCamera().Position, pos);
         },
         TriggerBehavior::WhileHeld);
@@ -254,6 +321,9 @@ void EditorCameraSystem::UpdatePassConstants() {
     passConstants.FarPlane = camera.FarPlane;
     passConstants.AspectRatio = camera.AspectRatio;
     passConstants.FrameCount = m_context->FrameDriver->GetFrameStats().frameNumber;
+    // 抖动相位源：TAA 的 Halton 相位与将来的 SSR 随机采样共用该样本索引（幂等，多处赋值无副作用）
+    if (m_context->CameraMgr)
+        m_context->CameraMgr->SetSampleIndex(passConstants.FrameCount);
 }
 
 // ========================================================================
@@ -274,7 +344,42 @@ void EditorCameraSystem::FocusOnEntity(ECS::Entity entity, float defaultDistance
     XMVECTOR targetPos = XMLoadFloat3(&tc->position);
     XMVECTOR forward = XMLoadFloat3(&camera.Forward);
 
-    XMVECTOR newPos = targetPos - forward * defaultDistance;
+    // 自适应聚焦距离：根据实体包围盒大小计算，使实体在视口中居中且有适当边距
+    float distance = defaultDistance;
+    auto *meshComp = m_editorSceneMgr->GetComponent<ECS::MeshComponent>(handle);
+    if (meshComp) {
+        // 计算世界空间包围球半径（考虑 transform scale 最大轴）
+        float maxScale = std::max({tc->scale.x, tc->scale.y, tc->scale.z});
+        float radius = 0.0f;
+        const auto &bounds = meshComp->localBounds;
+        std::visit(
+            [&](const auto &b) {
+                using T = std::decay_t<decltype(b)>;
+                if constexpr (std::is_same_v<T, Math::BoundingSphere>) {
+                    radius = b.radius;
+                } else if constexpr (std::is_same_v<T, Math::BoundingAABB>) {
+                    radius = b.GetRadius();
+                } else if constexpr (std::is_same_v<T, Math::BoundingOBB>) {
+                    auto sphere = b.ToSphere();
+                    radius = sphere.radius;
+                } else if constexpr (std::is_same_v<T, Math::BoundingCapsule>) {
+                    auto sphere = b.ToSphere();
+                    radius = sphere.radius;
+                }
+            },
+            bounds);
+
+        if (radius > 0.0f) {
+            float worldRadius = radius * maxScale;
+            // 使实体在视口垂直方向约占 40% 的高度
+            float fov = camera.FOV;
+            float targetAngle = std::min(fov * 0.4f, XMConvertToRadians(45.0f));
+            distance = worldRadius / (tanf(targetAngle * 0.5f));
+            distance = std::clamp(distance, 1.0f, 500.0f);
+        }
+    }
+
+    XMVECTOR newPos = targetPos - forward * distance;
     XMStoreFloat3(&camera.Position, newPos);
 
     m_context->CameraMgr->UpdateMainCamera();

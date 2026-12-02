@@ -12,9 +12,12 @@
 #include "Renderer/Material/MaterialManager.h"
 #include "Renderer/RHI/Command/CommandManager.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
+#include "Renderer/RHI/DepthConvention.h" // Reversed-Z 投影封装（禁止直接调 XMMatrix*LH）
 #include "Resource/AssetManager/AssetManager.h"
 #include "Resource/GpuResourceManager.h"
+#include "Resource/Manager/GeometryResourceManager.h"
 #include "Resource/Pool/RenderTargetPool.h"
+#include "Resource/Texture/TextureManager.h"
 #include "Resource/Utils/PathUtils.h"
 #include "Scene/SceneConstructor.h"
 #include "Scheduler/FrameDriver.h"
@@ -379,7 +382,8 @@ void EditorAssetManager::SetLayoutProxy(std::function<void(PreviewId)> onSetPrev
     m_onShowPreviewPanel = std::move(onShowPreviewPanel);
 }
 
-void EditorAssetManager::SetSceneSwitcher(std::function<bool(const std::string &, const std::filesystem::path &)> onSwitchScene) {
+void EditorAssetManager::SetSceneSwitcher(
+    std::function<bool(const std::string &, const std::filesystem::path &)> onSwitchScene) {
     m_onSwitchScene = std::move(onSwitchScene);
 }
 
@@ -472,7 +476,7 @@ void EditorAssetManager::RegisterPreviewRenderCallback() {
         XMVECTOR pos = XMLoadFloat3(&pc.position);
         XMVECTOR tgt = XMLoadFloat3(&pc.target);
         XMMATRIX view = XMMatrixLookAtLH(pos, tgt, XMVectorSet(0, 1, 0, 0));
-        XMMATRIX proj = XMMatrixPerspectiveFovLH(pc.fov, (float)pc.width / pc.height, pc.nearPlane, pc.farPlane);
+        XMMATRIX proj = Depth::PerspectiveFovLH(pc.fov, (float)pc.width / pc.height, pc.nearPlane, pc.farPlane);
 
         PreviewCB cb;
         cb.worldViewProj = world * view * proj;
@@ -615,10 +619,10 @@ void EditorAssetManager::LoadSceneDescription(const DX12Engine::Resource::SceneD
     }
 
     // SceneConstructor 是 EditorAssetManager 的值成员，编辑器生命周期，复用避免悬空回调
-    m_sceneCtor.LoadScene(desc, m_gameCtx, DX12Engine::Resource::HeapTag::EditorViewport,
-        [this, desc](bool success) {
-            m_gameCtx->Logging->Info("[AssetBrowser] Default scene '{}' load {}", desc.metadata.name, success ? "succeeded" : "failed");
-        });
+    m_sceneCtor.LoadScene(desc, m_gameCtx, DX12Engine::Resource::HeapTag::EditorViewport, [this, desc](bool success) {
+        m_gameCtx->Logging->Info("[AssetBrowser] Default scene '{}' load {}", desc.metadata.name,
+                                 success ? "succeeded" : "failed");
+    });
 }
 
 // ========================================================================
@@ -632,18 +636,19 @@ void EditorAssetManager::LoadSceneFromFile(const std::filesystem::path &sceneFil
     m_gameCtx->Logging->Info("[AssetBrowser] Loading scene from file: {}", sceneFilePath.string());
 
     try {
-        DX12Engine::Resource::SceneDescription desc =
-            DX12Engine::Resource::SceneLoader::LoadFromFile(sceneFilePath);
+        DX12Engine::Resource::SceneDescription desc = DX12Engine::Resource::SceneLoader::LoadFromFile(sceneFilePath);
 
         // 直接通过 SceneConstructor 加载，不触发 SwitchScene 回调
         // （Tab 切换时 SwitchScene 已在 ProcessPendingTabSwitch 中完成）
-        m_sceneCtor.LoadScene(desc, m_gameCtx, DX12Engine::Resource::HeapTag::EditorViewport,
+        m_sceneCtor.LoadScene(
+            desc, m_gameCtx, DX12Engine::Resource::HeapTag::EditorViewport,
             [this](bool success) {
                 m_gameCtx->Logging->Info("[AssetBrowser] Scene load from file {}", success ? "succeeded" : "failed");
             },
-            sceneFilePath.string());  // 传入文件路径用于 Tab 匹配
+            sceneFilePath.string()); // 传入文件路径用于 Tab 匹配
     } catch (const std::exception &e) {
-        m_gameCtx->Logging->Error("[AssetBrowser] Failed to load scene from file '{}': {}", sceneFilePath.string(), e.what());
+        m_gameCtx->Logging->Error("[AssetBrowser] Failed to load scene from file '{}': {}", sceneFilePath.string(),
+                                  e.what());
     }
 }
 
@@ -662,7 +667,7 @@ void EditorAssetManager::OnFileDoubleClick(const std::string &filePath) {
     bool isTextureFile =
         (ext == ".dds" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".tga");
     bool isMaterialFile = (ext == ".mat");
-    bool isSceneFile = (ext == ".json");
+    bool isSceneFile = (ext == ".json" || ext == ".scene"); // .scene 二进制场景（DXSCENE 格式——LoadFromFileBinary）
 
     if (isSceneFile) {
         m_gameCtx->Logging->Info("[AssetBrowser] Scene file double-clicked: {}", filePath);
@@ -674,10 +679,13 @@ void EditorAssetManager::OnFileDoubleClick(const std::string &filePath) {
             return;
         }
 
-        // Step 1: SceneLoader 解析 JSON → SceneDescription
+        // Step 1: SceneLoader 解析 → SceneDescription（.json 迭代 / .scene 二进制固化——DXSCENE）
         DX12Engine::Resource::SceneDescription desc;
         try {
-            desc = DX12Engine::Resource::SceneLoader::LoadFromFile(filePath);
+            if (ext == ".scene")
+                desc = DX12Engine::Resource::SceneLoader::LoadFromFileBinary(filePath);
+            else
+                desc = DX12Engine::Resource::SceneLoader::LoadFromFile(filePath);
         } catch (const std::exception &e) {
             m_gameCtx->Logging->Error("[AssetBrowser] Failed to load scene file: {}", e.what());
             return;
@@ -685,11 +693,12 @@ void EditorAssetManager::OnFileDoubleClick(const std::string &filePath) {
 
         // Step 2: SceneConstructor 异步加载依赖
         // SceneConstructor 是 EditorAssetManager 的值成员，编辑器生命周期，复用避免悬空回调
-        m_sceneCtor.LoadScene(desc, m_gameCtx, DX12Engine::Resource::HeapTag::EditorViewport,
+        m_sceneCtor.LoadScene(
+            desc, m_gameCtx, DX12Engine::Resource::HeapTag::EditorViewport,
             [this](bool success) {
                 m_gameCtx->Logging->Info("[AssetBrowser] Scene load {}", success ? "succeeded" : "failed");
             },
-            filePath);  // 传入文件路径用于 Tab 匹配
+            filePath); // 传入文件路径用于 Tab 匹配
         return;
     }
 
@@ -749,8 +758,7 @@ void EditorAssetManager::OnFileDoubleClick(const std::string &filePath) {
     if (isMeshFile) {
         ctx->renderMode = PreviewRenderMode::PBR;
         DX12Engine::Resource::AssetManager::GetInstance().Load(
-            filePath, DX12Engine::Resource::AssetType::Mesh,
-            [this, newId, seq](const DX12Engine::Resource::AssetResult &result) {
+            filePath, [this, newId, seq](const DX12Engine::Resource::AssetResult &result) {
                 if (!result.success) {
                     m_gameCtx->Logging->Warn("[AssetBrowser] Preview load failed: {}", result.path);
                     return;
@@ -793,8 +801,7 @@ void EditorAssetManager::OnFileDoubleClick(const std::string &filePath) {
     } else if (isTextureFile) {
         ctx->renderMode = PreviewRenderMode::Unlit;
         DX12Engine::Resource::AssetManager::GetInstance().Load(
-            filePath, DX12Engine::Resource::AssetType::Texture,
-            [this, newId, seq](const DX12Engine::Resource::AssetResult &result) {
+            filePath, [this, newId, seq](const DX12Engine::Resource::AssetResult &result) {
                 if (!result.success) {
                     m_gameCtx->Logging->Warn("[AssetBrowser] Texture preview load failed: {}", result.path);
                     return;
@@ -833,8 +840,7 @@ void EditorAssetManager::OnFileDoubleClick(const std::string &filePath) {
     } else if (isMaterialFile) {
         ctx->renderMode = PreviewRenderMode::PBR;
         DX12Engine::Resource::AssetManager::GetInstance().Load(
-            filePath, DX12Engine::Resource::AssetType::Material,
-            [this, newId, seq](const DX12Engine::Resource::AssetResult &result) {
+            filePath, [this, newId, seq](const DX12Engine::Resource::AssetResult &result) {
                 if (!result.success) {
                     m_gameCtx->Logging->Warn("[AssetBrowser] Material preview load failed: {}", result.path);
                     return;

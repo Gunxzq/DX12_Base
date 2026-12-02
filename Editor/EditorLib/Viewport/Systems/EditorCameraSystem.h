@@ -37,6 +37,12 @@ public:
         m_viewportHeight = height;
     }
 
+    /// 设置视口屏幕坐标（用于射线检测坐标换算）
+    void SetViewportRect(const ImVec2 &min, const ImVec2 &max) {
+        m_viewportMin = min;
+        m_viewportMax = max;
+    }
+
     /// 设置视口悬停状态（由 Editor 每帧更新）
     void SetViewportHovered(bool hovered) { m_viewportHovered = hovered; }
 
@@ -49,6 +55,21 @@ public:
     /// 设置工具模式查询回调（用于判断当前是 View/Select 模式）
     void SetGetCurrentToolCallback(std::function<ViewportTool()> cb) { m_getCurrentTool = std::move(cb); }
     void SetGetCursorModeCallback(std::function<CursorMode()> cb) { m_getCursorMode = std::move(cb); }
+
+    /// 设置可见集获取回调（供 Select 点击时射线检测使用）
+    void SetGetCandidatesCallback(std::function<const DX12Engine::Renderer::CulledSet *()> cb) {
+        m_getCandidates = std::move(cb);
+    }
+
+    /// 设置选中实体回调（Select 点击命中后调用）
+    /// @param cb 参数为选中实体的 persistentId
+    void SetSelectEntityCallback(std::function<void(uint64_t)> cb) { m_selectEntity = std::move(cb); }
+
+    /// 设置获取选中实体回调（FocusSelection F 聚焦用）
+    /// @param cb 返回当前选中的 ECS Entity
+    void SetGetSelectedEntityCallback(std::function<DX12Engine::ECS::Entity()> cb) {
+        m_getSelectedEntity = std::move(cb);
+    }
 
     /// 每帧更新 PassConstants（由 Immediate 回调调用）
     void UpdatePassConstants();
@@ -68,17 +89,28 @@ private:
     std::function<ViewportTool()> m_getCurrentTool;
     std::function<CursorMode()> m_getCursorMode;
 
+    // 可见集获取回调（用于 Select 点击射线检测）
+    std::function<const DX12Engine::Renderer::CulledSet *()> m_getCandidates;
+
+    // 选中实体回调（点击命中后调用）
+    std::function<void(uint64_t)> m_selectEntity;
+
+    // 获取选中实体回调（F 聚焦用）
+    std::function<DX12Engine::ECS::Entity()> m_getSelectedEntity;
+
     // 回调 ID（用于注销）
     DX12Engine::Input::ActionCallbackId m_callbackIds[9] = {};
 
     // 相机移动参数
-    float m_moveSpeed = 50.0f;
+    float m_moveSpeed = 10.0f;
     float m_sprintMultiplier = 3.0f;
-    float m_verticalSpeed = 30.0f;
-    float m_panSpeed = 50.0f;
+    float m_verticalSpeed = 6.0f;
+    float m_panSpeed = 10.0f;
 
     uint32_t m_viewportWidth = 1280;
     uint32_t m_viewportHeight = 720;
     bool m_viewportHovered = false;
+    ImVec2 m_viewportMin = {}; // 视口图像左上角屏幕坐标（用于射线检测）
+    ImVec2 m_viewportMax = {}; // 视口图像右下角屏幕坐标
     bool m_initialized = false;
 };

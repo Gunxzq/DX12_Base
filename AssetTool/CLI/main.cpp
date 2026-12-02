@@ -35,7 +35,10 @@
 #include <assimp/scene.h>
 
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -45,6 +48,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -612,23 +616,519 @@ static int CommandDecrypt(const std::vector<std::string> &args) {
 }
 
 // ==========================================================================
-// 命令：png2dds — PNG → DDS 纹理转换
+// 命令：png2dds — 纹理 → DDS（DX10 头 + mip 链；不依赖 DirectXTex/Texconv）
+//        png2dds-dir   批量转换目录（递归，保持相对结构）
+//        png2dds-watch 监视目录：开发者丢入 png/jpg 自动转换为 dds
 // ==========================================================================
 
+/// 解析纹理转换开关（三个子命令共用）；非开关参数按顺序放进 outPaths
+static AssetTool::TextureConvertOptions ParseTextureOptions(const std::vector<std::string> &args, size_t from,
+                                                           std::vector<std::string> *outPaths) {
+    AssetTool::TextureConvertOptions opt;
+    for (size_t i = from; i < args.size(); ++i) {
+        const std::string &a = args[i];
+        if (a == "--no-mips") {
+            opt.generateMips = false;
+        } else if (a == "--mips") {
+            opt.generateMips = true;
+        } else if (a == "--srgb") {
+            opt.srgb = AssetTool::TextureConvertOptions::SrgbMode::ForceSrgb;
+        } else if (a == "--linear") {
+            opt.srgb = AssetTool::TextureConvertOptions::SrgbMode::ForceLinear;
+        } else if (a == "--auto-srgb") {
+            opt.srgb = AssetTool::TextureConvertOptions::SrgbMode::Auto;
+        } else if (a == "--flip-green") {
+            opt.flipGreen = true;
+        } else if (a == "--no-flip-green") {
+            opt.flipGreen = false;
+            opt.flipGreenAuto = false;
+        } else if (a == "--pack-mr") {
+            opt.packMetallicRoughness = true;
+        } else if (outPaths) {
+            outPaths->push_back(a);
+        }
+    }
+    return opt;
+}
+
+static std::string ToLowerExt(std::string s) {
+    for (auto &c : s)
+        c = static_cast<char>(::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+static bool IsConvertibleTexture(const std::string &ext) {
+    return ext == ".png" || ext == ".jpg" || ext == ".jpeg";
+}
+
+static void PrintConvertResult(const std::string &outPath, const AssetTool::TextureConvertResult &r) {
+    std::cout << "[png2dds] Written: " << outPath << " (" << r.width << "x" << r.height << ", mips=" << r.mipCount
+              << (r.srgb ? ", sRGB" : ", linear") << ")\n";
+}
+
 static int CommandPNG2DDS(const std::vector<std::string> &args) {
-    if (args.size() < 2) {
-        std::cerr << "Usage: AssetTool png2dds <input.png> <output.dds>\n";
+    std::vector<std::string> paths;
+    auto opt = ParseTextureOptions(args, 0, &paths);
+    if (paths.size() < 2) {
+        std::cerr << "Usage: AssetTool png2dds <input.png|jpg> <output.dds> [--mips|--no-mips] "
+                     "[--srgb|--linear|--auto-srgb] [--flip-green] [--pack-mr]\n";
         return 1;
     }
 
-    auto result = AssetTool::ConvertPNGToDDS(args[0], args[1]);
+    auto result = AssetTool::ConvertTextureToDDS(paths[0], paths[1], opt);
     if (!result.success) {
         std::cerr << "[png2dds] Error: " << result.error << "\n";
         return 1;
     }
 
-    std::cout << "[png2dds] Written: " << args[1] << "\n";
+    PrintConvertResult(paths[1], result);
     return 0;
+}
+
+static int CommandPNG2DDSDir(const std::vector<std::string> &args) {
+    std::vector<std::string> paths;
+    auto opt = ParseTextureOptions(args, 0, &paths);
+    if (paths.size() < 2) {
+        std::cerr << "Usage: AssetTool png2dds-dir <input_dir> <output_dir> [--mips|--no-mips] "
+                     "[--srgb|--linear|--auto-srgb] [--flip-green] [--pack-mr]\n";
+        return 1;
+    }
+
+    std::string err;
+    const int count = AssetTool::BatchConvertTextures(paths[0], paths[1], opt, &err);
+    std::cout << "[png2dds-dir] converted=" << count;
+    if (!err.empty())
+        std::cout << " lastError=" << err;
+    std::cout << "\n";
+    return count > 0 ? 0 : 1;
+}
+
+static int CommandPNG2DDSWatch(const std::vector<std::string> &args) {
+    std::vector<std::string> paths;
+    auto opt = ParseTextureOptions(args, 0, &paths);
+
+    // --interval <ms>：从 paths 里摘出来（其它非开关项同样忽略）
+    int intervalMs = 2000;
+    std::vector<std::string> positional;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        if (paths[i] == "--interval" && i + 1 < paths.size()) {
+            intervalMs = std::atoi(paths[++i].c_str());
+            if (intervalMs < 200)
+                intervalMs = 200;
+            continue;
+        }
+        positional.push_back(paths[i]);
+    }
+    if (positional.size() < 2) {
+        std::cerr << "Usage: AssetTool png2dds-watch <input_dir> <output_dir> [--interval <ms>] "
+                     "[--mips|--no-mips] [--srgb|--linear|--auto-srgb] [--flip-green] [--pack-mr]\n";
+        return 1;
+    }
+
+    const std::string inDir = positional[0];
+    const std::string outDir = positional[1];
+    if (!std::filesystem::is_directory(inDir)) {
+        std::cerr << "[png2dds-watch] Not a directory: " << inDir << "\n";
+        return 1;
+    }
+
+    std::cout << "[png2dds-watch] watching " << inDir << " -> " << outDir << " (interval=" << intervalMs
+              << " ms, Ctrl+C 退出)\n";
+    std::cout.flush();
+
+    std::map<std::string, std::filesystem::file_time_type> seen;
+    for (;;) {
+        int converted = 0;
+        for (const auto &entry : std::filesystem::recursive_directory_iterator(inDir)) {
+            if (!entry.is_regular_file())
+                continue;
+            if (!IsConvertibleTexture(ToLowerExt(entry.path().extension().string())))
+                continue;
+
+            const std::string key = entry.path().string();
+            const auto stamp = std::filesystem::last_write_time(entry.path());
+            auto it = seen.find(key);
+            if (it != seen.end() && it->second == stamp)
+                continue;
+
+            auto rel = std::filesystem::relative(entry.path(), inDir);
+            std::filesystem::path outPath = std::filesystem::path(outDir) / rel;
+            outPath.replace_extension(".dds");
+
+            auto r = AssetTool::ConvertTextureToDDS(key, outPath.string(), opt);
+            if (r.success) {
+                seen[key] = stamp;
+                ++converted;
+                std::cout << "[png2dds-watch] " << rel.string() << " → " << outPath.filename().string() << " ("
+                          << r.width << "x" << r.height << ", mips=" << r.mipCount << (r.srgb ? ", sRGB" : ", linear")
+                          << ")\n";
+            } else {
+                std::cerr << "[png2dds-watch] Error: " << key << " — " << r.error << "\n";
+            }
+        }
+        if (converted > 0)
+            std::cout.flush();
+        std::this_thread::sleep_for(std::chrono::milliseconds(intervalMs));
+    }
+}
+
+// ==========================================================================
+// 命令：dds-srgb — 纯头部补丁：把颜色贴图标成 _SRGB（零重压缩、零质量损失）
+//
+//   AssetTool dds-srgb <file|dir> [--dry-run] [--include-all] [--revert]
+//
+// 背景：旧管线"贴图当线性 + 输出不编码"互相抵消（实测偏差 0.0%），
+//       HDR + 输出 sRGB 编码之后抵消被打破，只剩"贴图偏亮约 2×、暗部被抬平"。
+//       色彩空间应由 **DDS 格式**携带（D1 方案）：引擎 SRV 直接继承资源格式，无运行时转换。
+//
+// 做的事（都不触碰压缩数据）：
+//   1) fourCC DXT1/DXT5      → 重写为 DX10 头 + BC1/BC3_UNORM_SRGB（数据整体后移 20B）
+//   2) 已有 DX10 头的 UNORM  → 只改 dxgiFormat（同族 _SRGB）
+//   3) mask RGB32（通道序匹配）→ 重写为 DX10 头 + R8G8B8A8/B8G8R8A8_UNORM_SRGB
+//   4) dwMipMapCount == 0    → 按实际数据量反推真实层数（引擎把 0 当"完整链"→ 加载失败）
+//
+// 默认排除数据贴图（文件名含 _normal/_nrm/_mr/_ao/_occ/_disp/_height/_spec/_mask），
+// 这些必须保持线性；--include-all 可强制处理。
+// ==========================================================================
+
+namespace {
+
+constexpr uint32_t kDdsFourCCDx10 = 0x30315844u; // 'DX10'
+
+bool NameLooksLikeDataTexture(const std::string &name) {
+    std::string n;
+    n.reserve(name.size());
+    for (char c : name)
+        n.push_back(static_cast<char>(::tolower(static_cast<unsigned char>(c))));
+    static const char *kTags[] = {"_normal", "_nrm", "_mr", "_ao",  "_occ",
+                                  "_disp",   "_height", "_spec", "_mask"};
+    for (const char *tag : kTags) {
+        if (n.find(tag) != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
+bool DdsIsSrgbFormat(uint32_t f) {
+    return f == 29 || f == 91 || f == 72 || f == 75 || f == 78 || f == 99;
+}
+
+/// UNORM → 同族 _SRGB；返回 0xFFFFFFFF 表示该格式没有 sRGB 变体
+uint32_t DdsToSrgbFormat(uint32_t f) {
+    switch (f) {
+    case 28: // R8G8B8A8_UNORM
+        return 29;
+    case 87: // B8G8R8A8_UNORM
+        return 91;
+    case 71: // BC1_UNORM
+        return 72;
+    case 74: // BC2_UNORM
+        return 75;
+    case 77: // BC3_UNORM
+        return 78;
+    case 98: // BC7_UNORM
+        return 99;
+    default:
+        return 0xFFFFFFFFu;
+    }
+}
+
+/// _SRGB → UNORM（--revert）
+uint32_t DdsToLinearFormat(uint32_t f) {
+    switch (f) {
+    case 29:
+        return 28;
+    case 91:
+        return 87;
+    case 72:
+        return 71;
+    case 75:
+        return 74;
+    case 78:
+        return 77;
+    case 99:
+        return 98;
+    default:
+        return 0xFFFFFFFFu;
+    }
+}
+
+/// BC 系每 4×4 块字节数；非 BC 返回 0
+uint32_t DdsBcBlockBytes(uint32_t f) {
+    switch (f) {
+    case 71: // BC1
+    case 72: // BC1_SRGB
+    case 80: // BC4
+    case 81:
+        return 8;
+    case 74: // BC2
+    case 75:
+    case 77: // BC3
+    case 78:
+    case 83: // BC5
+    case 84:
+    case 95: // BC6H
+    case 96:
+    case 98: // BC7
+    case 99:
+        return 16;
+    default:
+        return 0;
+    }
+}
+
+size_t DdsMipBytes(uint32_t w, uint32_t h, uint32_t blockBytes) {
+    const uint32_t cw = w ? w : 1;
+    const uint32_t ch = h ? h : 1;
+    if (blockBytes) {
+        const size_t bw = (cw + 3) / 4;
+        const size_t bh = (ch + 3) / 4;
+        return bw * bh * blockBytes;
+    }
+    return static_cast<size_t>(cw) * static_cast<size_t>(ch) * 4u;
+}
+
+/// 在给定数据量下能容纳多少层 mip（从第 0 层算起）
+uint32_t DdsInferMipCount(uint32_t w, uint32_t h, uint32_t blockBytes, size_t dataBytes) {
+    uint32_t cw = w ? w : 1, ch = h ? h : 1;
+    size_t consumed = 0;
+    uint32_t count = 0;
+    for (;;) {
+        const size_t need = DdsMipBytes(cw, ch, blockBytes);
+        if (consumed + need > dataBytes)
+            break;
+        consumed += need;
+        ++count;
+        if (cw == 1 && ch == 1)
+            break;
+        cw = cw > 1 ? cw >> 1 : 1;
+        ch = ch > 1 ? ch >> 1 : 1;
+    }
+    return count ? count : 1;
+}
+
+struct DdsPatchOutcome {
+    bool changed = false;
+    std::string note;
+};
+
+DdsPatchOutcome PatchOneDds(const std::filesystem::path &file, bool revert, bool dryRun) {
+    DdsPatchOutcome out;
+
+    std::ifstream in(file, std::ios::binary);
+    if (!in) {
+        out.note = "打开失败";
+        return out;
+    }
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    if (bytes.size() < 128 || std::memcmp(bytes.data(), "DDS ", 4) != 0) {
+        out.note = "不是 DDS";
+        return out;
+    }
+
+    auto rd32 = [&](size_t off) {
+        uint32_t v = 0;
+        std::memcpy(&v, bytes.data() + off, 4);
+        return v;
+    };
+    auto wr32 = [&](size_t off, uint32_t v) { std::memcpy(bytes.data() + off, &v, 4); };
+
+    const uint32_t w = rd32(16);
+    const uint32_t h = rd32(12);
+    const uint32_t mipCount = rd32(28);
+    const uint32_t pfFlags = rd32(80);
+    const uint32_t fourCC = rd32(84);
+    const uint32_t rgbBits = rd32(88);
+    const uint32_t caps2 = rd32(112);
+    const bool hasDx10 = (fourCC == kDdsFourCCDx10);
+    const size_t dataOffset = hasDx10 ? 148 : 128;
+
+    uint32_t curFormat = hasDx10 ? rd32(128) : 0; // 非 DX10 时未知（下面按 fourCC/掩码判定）
+    uint32_t blockBytes = hasDx10 ? DdsBcBlockBytes(curFormat) : 0;
+    if (!hasDx10) {
+        if (fourCC == 0x31545844u) // 'DXT1'
+            blockBytes = 8;
+        else if (fourCC == 0x35545844u) // 'DXT5'
+            blockBytes = 16;
+        else if (fourCC == 0x31495441u || fourCC == 0x55344342u) // 'ATI1' / 'BC4U'
+            blockBytes = 8;
+        else if (fourCC == 0x32495441u || fourCC == 0x55354342u) // 'ATI2' / 'BC5U'
+            blockBytes = 16;
+    }
+
+    bool dirty = false;
+
+    // ── (4) 先修 mip 数：引擎把 dwMipMapCount==0 当"完整链"解析，数据不足会直接加载失败 ──
+    if (mipCount == 0 && bytes.size() > dataOffset) {
+        const uint32_t inferred = DdsInferMipCount(w, h, blockBytes, bytes.size() - dataOffset);
+        wr32(28, inferred);
+        wr32(8, rd32(8) | 0x00020000u); // DDSD_MIPMAPCOUNT
+        dirty = true;
+        out.note += "修 mips→" + std::to_string(inferred) + " ";
+    }
+
+    // ── (1)(2)(3) 格式改成 sRGB ──
+    if (hasDx10) {
+        // 规范化 DX10 头：mask 系文件被改写成 DX10 后，ddspf 必须标 FOURCC 并清掉 RGB 掩码，
+        // 否则加载器仍按掩码走 → 读成线性 UNORM，sRGB 标记等于白写。
+        if ((pfFlags & 0x4u) == 0) {
+            wr32(80, 0x4u); // DDPF_FOURCC
+            wr32(88, 0);    // dwRGBBitCount
+            wr32(92, 0);
+            wr32(96, 0);
+            wr32(100, 0);
+            wr32(104, 0);
+            dirty = true;
+            out.note += "规范化 DX10 标志 ";
+        }
+        if (DdsIsSrgbFormat(curFormat) && !revert) {
+            out.note += "已经是 sRGB，跳过";
+        } else {
+            const uint32_t target = revert ? DdsToLinearFormat(curFormat) : DdsToSrgbFormat(curFormat);
+            if (target == 0xFFFFFFFFu) {
+                out.note += revert ? "已经是线性格式" : "该格式无 sRGB 变体（数据贴图？）";
+            } else {
+                wr32(128, target);
+                dirty = true;
+                out.note += "dxgi " + std::to_string(curFormat) + "→" + std::to_string(target) + " ";
+            }
+        }
+    } else if (fourCC == 0x31545844u || fourCC == 0x35545844u) { // DXT1 / DXT5
+        if (revert) {
+            out.note += "fourCC 格式本就是线性";
+        } else {
+            const uint32_t dxgi = (fourCC == 0x31545844u) ? 72u /*BC1_SRGB*/ : 78u /*BC3_SRGB*/;
+            const bool isCube = (caps2 & 0x00000200u) != 0;
+            // 数据整体后移 20B，腾出 DX10 头
+            bytes.resize(bytes.size() + 20);
+            std::memmove(bytes.data() + 148, bytes.data() + 128, bytes.size() - 148);
+            wr32(84, kDdsFourCCDx10);
+            wr32(128, dxgi);
+            wr32(132, 3);                       // D3D12_RESOURCE_DIMENSION_TEXTURE2D
+            wr32(136, isCube ? 0x4u : 0u);      // DDS_RESOURCE_MISC_TEXTURECUBE
+            wr32(140, isCube ? 6u : 1u);        // arraySize
+            wr32(144, 0);                       // miscFlags2
+            dirty = true;
+            out.note += std::string("fourCC→DX10 + ") + (dxgi == 72u ? "BC1_UNORM_SRGB" : "BC3_UNORM_SRGB") + " ";
+        }
+    } else if (!hasDx10 && (pfFlags & 0x4u) == 0 && rgbBits == 32) {
+        // mask RGB32：仅在通道序可判定时改写，否则跳过（避免颜色错位）
+        if (revert) {
+            out.note += "mask 格式本就是线性";
+        } else {
+            const uint32_t mr = rd32(92), mg = rd32(96), mb = rd32(100), ma = rd32(104);
+            uint32_t dxgi = 0xFFFFFFFFu;
+            if (mr == 0x000000FFu && mg == 0x0000FF00u && mb == 0x00FF0000u)
+                dxgi = 29u; // R8G8B8A8_UNORM_SRGB
+            else if (mr == 0x00FF0000u && mg == 0x0000FF00u && mb == 0x000000FFu)
+                dxgi = 91u; // B8G8R8A8_UNORM_SRGB
+            if (dxgi == 0xFFFFFFFFu) {
+                out.note += "mask 通道序无法判定，跳过";
+            } else {
+                const bool isCube = (caps2 & 0x00000200u) != 0;
+                bytes.resize(bytes.size() + 20);
+                std::memmove(bytes.data() + 148, bytes.data() + 128, bytes.size() - 148);
+                // ddspf 改成 FOURCC + 清掩码（否则加载器仍按掩码解析，sRGB 标记失效）
+                wr32(80, 0x4u); // DDPF_FOURCC
+                wr32(84, kDdsFourCCDx10);
+                wr32(88, 0);
+                wr32(92, 0);
+                wr32(96, 0);
+                wr32(100, 0);
+                wr32(104, 0);
+                wr32(128, dxgi);
+                wr32(132, 3);
+                wr32(136, isCube ? 0x4u : 0u);
+                wr32(140, isCube ? 6u : 1u);
+                wr32(144, 0);
+                dirty = true;
+                out.note += dxgi == 29u ? "mask→RGBA8_SRGB " : "mask→BGRA8_SRGB ";
+            }
+        }
+    } else {
+        out.note += "未识别的格式，跳过";
+    }
+
+    if (!dirty)
+        return out;
+
+    out.changed = true;
+    if (!dryRun) {
+        std::ofstream outFile(file, std::ios::binary | std::ios::trunc);
+        if (!outFile) {
+            out.changed = false;
+            out.note = "写入失败";
+            return out;
+        }
+        outFile.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    }
+    return out;
+}
+
+} // namespace
+
+static int CommandDDSSrgb(const std::vector<std::string> &args) {
+    bool dryRun = false;
+    bool includeAll = false;
+    bool revert = false;
+    std::string target;
+
+    for (const auto &a : args) {
+        if (a == "--dry-run")
+            dryRun = true;
+        else if (a == "--include-all")
+            includeAll = true;
+        else if (a == "--revert")
+            revert = true;
+        else if (target.empty())
+            target = a;
+        else
+            std::cerr << "[dds-srgb] 忽略多余参数: " << a << "\n";
+    }
+
+    if (target.empty()) {
+        std::cerr << "Usage: AssetTool dds-srgb <file|dir> [--dry-run] [--include-all] [--revert]\n";
+        return 1;
+    }
+    if (!std::filesystem::exists(target)) {
+        std::cerr << "[dds-srgb] 路径不存在: " << target << "\n";
+        return 1;
+    }
+
+    std::vector<std::filesystem::path> files;
+    if (std::filesystem::is_directory(target)) {
+        for (const auto &entry : std::filesystem::recursive_directory_iterator(target)) {
+            if (entry.is_regular_file() && entry.path().extension() == ".dds")
+                files.push_back(entry.path());
+        }
+    } else {
+        files.push_back(target);
+    }
+
+    int changed = 0, skipped = 0, failed = 0;
+    for (const auto &f : files) {
+        const std::string name = f.filename().string();
+        if (!includeAll && NameLooksLikeDataTexture(name)) {
+            ++skipped;
+            continue;
+        }
+        auto outcome = PatchOneDds(f, revert, dryRun);
+        if (outcome.changed) {
+            ++changed;
+            std::cout << "[dds-srgb] " << (dryRun ? "(dry-run) " : "") << name << " : " << outcome.note << "\n";
+        } else if (outcome.note.find("失败") != std::string::npos || outcome.note.find("不是 DDS") != std::string::npos) {
+            ++failed;
+            std::cerr << "[dds-srgb] " << name << " : " << outcome.note << "\n";
+        } else {
+            ++skipped;
+            std::cout << "[dds-srgb] " << name << " : skip（" << outcome.note << "）\n";
+        }
+    }
+
+    std::cout << "[dds-srgb] 完成: changed=" << changed << " skipped=" << skipped << " failed=" << failed
+              << (dryRun ? "（dry-run，未写盘）" : "") << "\n";
+    return failed == 0 ? 0 : 1;
 }
 
 // ==========================================================================
@@ -1843,8 +2343,18 @@ static void PrintUsage(const char *progName) {
     std::cout << "      Parse scene script to JSON format\n\n";
     std::cout << "  " << progName << " decrypt <input> <output> [key_hex]\n";
     std::cout << "      XOR decrypt a file (default key: 0x0B7E7759)\n\n";
-    std::cout << "  " << progName << " png2dds <input.png> <output.dds>\n";
-    std::cout << "      Convert PNG texture to DDS format\n\n";
+    std::cout << "  " << progName << " png2dds <input.png|jpg> <output.dds> [flags]\n";
+    std::cout << "      Convert texture to DDS (DX10 header + full mip chain; no DirectXTex needed)\n";
+    std::cout << "      flags: --mips|--no-mips --srgb|--linear|--auto-srgb --flip-green --pack-mr\n";
+    std::cout << "      auto-srgb: *_basecolor/_albedo/_diffuse -> sRGB; _gl normal -> flip G\n\n";
+    std::cout << "  " << progName << " png2dds-dir <in_dir> <out_dir> [flags]\n";
+    std::cout << "      Batch convert a directory tree (keeps relative layout)\n\n";
+    std::cout << "  " << progName << " png2dds-watch <in_dir> <out_dir> [--interval <ms>] [flags]\n";
+    std::cout << "      Watch a directory: newly dropped png/jpg converted automatically\n\n";
+    std::cout << "  " << progName << " dds-srgb <file|dir> [--dry-run] [--include-all] [--revert]\n";
+    std::cout << "      Header-only patch: tag color textures as _SRGB (no recompression);\n";
+    std::cout << "      also fixes dwMipMapCount==0 by inferring the real mip count.\n";
+    std::cout << "      Skips data textures (*_normal/_nrm/_mr/_ao/_occ/_disp/_height/_spec/_mask)\n\n";
     std::cout << "  " << progName << " ddsdecrypt <input.dds> <output.dds> [key_hex]\n";
     std::cout << "      XOR decrypt DDS texture (default key: 0x0B7E7759)\n\n";
     std::cout << "  " << progName << " batch <input_dir> <output_dir>\n";
@@ -1909,6 +2419,12 @@ int main(int argc, char *argv[]) {
         return CommandDecrypt(args);
     } else if (command == "png2dds") {
         return CommandPNG2DDS(args);
+    } else if (command == "png2dds-dir") {
+        return CommandPNG2DDSDir(args);
+    } else if (command == "png2dds-watch") {
+        return CommandPNG2DDSWatch(args);
+    } else if (command == "dds-srgb") {
+        return CommandDDSSrgb(args);
     } else if (command == "ddsdecrypt") {
         return CommandDDSDecrypt(args);
     } else if (command == "batch") {

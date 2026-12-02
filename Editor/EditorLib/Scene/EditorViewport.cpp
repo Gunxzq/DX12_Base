@@ -40,19 +40,6 @@ bool EditorViewport::Initialize() {
 
     m_context->Logging->Info("[EditorViewport] Initializing...");
 
-    // 为 EditorViewport 堆创建 RTV/DSV 分区（仅初始化时一次，OnResize 不重复）
-    // 注意：CBV_SRV_UAV / Texture 分区已在 Bootstrap::InitializeModules() 中
-    // 为多堆模式预先创建（isEditor && Multi），此处不重复注册
-    m_context->DescriptorHeaps->AddPartition(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, PartitionType::Rtv, 0, 64,
-                                             HeapTag::EditorViewport);
-    m_context->DescriptorHeaps->AddPartition(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, PartitionType::Dsv, 0, 64,
-                                             HeapTag::EditorViewport);
-
-    // 创建 ApplicationRenderTargets（G-buffer 管理）
-    m_appRTs = std::make_unique<Renderer::ApplicationRenderTargets>();
-    m_appRTs->Initialize(m_context->DeviceContext->GetDevice(), m_context->DescriptorHeaps, 1280, 720,
-                         HeapTag::EditorViewport);
-
     if (!CreateRenderTarget(1280, 720)) {
         m_context->Logging->Error("[EditorViewport] Failed to create render target");
         return false;
@@ -71,90 +58,50 @@ bool EditorViewport::Initialize() {
 }
 
 // ========================================================================
-// 离屏 RT + 深度缓冲
+// 离屏 RT + 深度缓冲（通过 WindowFrameResources 统一管理）
 // ========================================================================
 
 bool EditorViewport::CreateRenderTarget(uint32_t width, uint32_t height) {
-    if (!m_context || !m_context->DescriptorHeaps || !m_appRTs)
+    if (!m_context || !m_context->DescriptorHeaps || !m_context->DeviceContext) {
+        m_context->Logging->Error("[EditorViewport] CreateRenderTarget: null context/heaps/deviceContext");
         return false;
+    }
 
-    auto *device = m_context->DeviceContext->GetDevice();
-    auto &rtPool = RenderTargetPool::GetInstance();
-    auto &dsPool = DepthStencilPool::GetInstance();
-
-    // 保存旧尺寸，失败时恢复
-    uint32_t oldWidth = m_width;
-    uint32_t oldHeight = m_height;
-
+    // 释放旧资源
     DestroyRenderTarget();
 
-    // 通过 ApplicationRenderTargets 重建 G-buffer RT
-    m_appRTs->OnResize(width, height);
-    if (!m_appRTs->IsInitialized()) {
-        m_width = oldWidth;
-        m_height = oldHeight;
-        return false;
-    }
+    auto *device = m_context->DeviceContext->GetDevice();
+    auto *heaps = m_context->DescriptorHeaps;
 
-    // 缓存 sceneColor RTV 句柄（供渲染 System 绑定）
-    m_rtvHandle = rtPool.GetRtvHandle(m_appRTs->GetSceneColor());
-    if (m_rtvHandle.ptr == 0) {
-        m_width = oldWidth;
-        m_height = oldHeight;
-        return false;
-    }
-
-    // 深度缓冲（使用与主交换链一致的深度格式，避免 PSO 格式不匹配）
+    // ── 1. 初始化 WindowFrameResources ──
     DXGI_FORMAT depthFormat = m_context->DeviceContext->GetDepthStencilFormat();
-    DepthStencilDesc depthDesc = {};
-    depthDesc.width = width;
-    depthDesc.height = height;
-    depthDesc.format = depthFormat;
-    depthDesc.arraySize = 1;
-    depthDesc.sampleDesc.Count = 1;
-    depthDesc.flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
-    depthDesc.clearValue.Format = depthFormat;
-    depthDesc.clearValue.DepthStencil.Depth = 1.0f;
-    depthDesc.clearValue.DepthStencil.Stencil = 0;
-    depthDesc.name = L"EditorViewport_Depth";
+    DX12Engine::Renderer::WindowFrameResources::Desc desc;
+    desc.depthFormat = depthFormat;
+    // G-buffer 格式使用默认值（匹配 OpaqueRenderer PSO 的 RTV 格式）：
+    //   albedo=R8G8B8A8_UNORM, normal=R16G16B16A16_FLOAT,
+    //   material=R8G8B8A8_UNORM, worldPos=R16G16B16A16_FLOAT
+    // SceneColor 格式随 HDR 开关：关闭时 == backBufferFormat（R8G8B8A8_UNORM，历史行为）；
+    // 开启时 R16G16B16A16_FLOAT（由 Tonemap pass 转 LDR 后显示）。
+    // 所有写 sceneColor 的 PSO 的 RTV[0] 必须用同一个 GetSceneColorFormat() 查询结果。
+    desc.sceneColorFormat = m_context->DeviceContext->GetSceneColorFormat();
 
-    D3D12_DEPTH_STENCIL_VIEW_DESC dsvDesc = {};
-    dsvDesc.Format = depthFormat;
-    dsvDesc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
-    dsvDesc.Flags = D3D12_DSV_FLAG_NONE;
+    m_windowResources = std::make_unique<DX12Engine::Renderer::WindowFrameResources>();
+    m_windowResources->Initialize(device, heaps, width, height, HeapTag::EditorViewport, desc);
 
-    m_depthHandle = dsPool.Allocate(depthDesc, HeapTag::EditorViewport, &dsvDesc);
-    if (!m_depthHandle.IsValid()) {
-        m_width = oldWidth;
-        m_height = oldHeight;
+    if (!m_windowResources->IsInitialized()) {
+        m_context->Logging->Error("[EditorViewport] CreateRenderTarget: WindowFrameResources init failed");
+        m_windowResources.reset();
         return false;
     }
 
-    // 缓存 DSV 句柄
-    m_dsvHandle = dsPool.GetDsvHandle(m_depthHandle);
-    if (m_dsvHandle.ptr == 0) {
-        m_width = oldWidth;
-        m_height = oldHeight;
-        return false;
-    }
+    if (!CreateLdrOutput(width, height))
+        m_context->Logging->Warn("[EditorViewport] LDR 输出靶创建失败，暂时回退采样 sceneColor（画面会缺色调映射）");
 
-    // 输出 SRV（ImGui 用，通过 DebugUIManager 分配与释放）
-    auto &debugUI = DX12Engine::DebugUI::DebugUIManager::Get();
-    debugUI.AllocateSrvDescriptor(&m_srvCpu, &m_srvGpu);
-    if (m_srvCpu.ptr == 0 || m_srvGpu.ptr == 0) {
-        m_width = oldWidth;
-        m_height = oldHeight;
-        return false;
-    }
-    D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
-    srvDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-    srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    srvDesc.Texture2D.MostDetailedMip = 0;
-    srvDesc.Texture2D.MipLevels = 1;
-    ID3D12Resource *sceneColorRes = rtPool.GetResource(m_appRTs->GetSceneColor());
-    device->CreateShaderResourceView(sceneColorRes, &srvDesc, m_srvCpu);
-    m_outputSRV = m_srvGpu;
+    // ── 3. 分配 ImGui 输出 SRV（Editor 特有，独立于 WindowFrameResources）──
+    AllocateOutputSRV();
+
+    // ── 3. 同步 G-buffer RTV 句柄缓存 ──
+    SyncGbufferRtvHandles();
 
     m_width = width;
     m_height = height;
@@ -162,26 +109,148 @@ bool EditorViewport::CreateRenderTarget(uint32_t width, uint32_t height) {
 }
 
 void EditorViewport::DestroyRenderTarget() {
-    auto &dsPool = DepthStencilPool::GetInstance();
-    uint64_t fence = m_context ? m_context->GetNextFence() : ~0ull;
+    FreeOutputSRV();
+    ReleaseLdrOutput();
+    m_windowResources.reset();
+    for (auto &h : m_gbufferRtvHandles)
+        h = {};
+    m_width = m_height = 0;
+}
 
-    // 释放深度缓冲
-    if (m_depthHandle.IsValid()) {
-        dsPool.Free(m_depthHandle, fence);
-        m_depthHandle = {};
+// ============================================================================
+//   Tonemap pass 把 HDR sceneColor 渲染到这里，ImGui 采样这张 LDR 图。
+//   格式 = backBufferFormat（与交换链一致），初始状态 COMMON（规则 8：不做状态假设）。
+// ============================================================================
+bool EditorViewport::CreateLdrOutput(uint32_t width, uint32_t height) {
+    ReleaseLdrOutput();
+
+    auto *device = m_context->DeviceContext->GetDevice();
+    auto *heaps = m_context->DescriptorHeaps;
+    if (!device || !heaps)
+        return false;
+
+    const DXGI_FORMAT format = m_context->DeviceContext->GetBackBufferFormat();
+
+    D3D12_RESOURCE_DESC desc = {};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = width;
+    desc.Height = height;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.Format = format;
+    desc.SampleDesc.Count = 1;
+    desc.SampleDesc.Quality = 0;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+
+    CD3DX12_HEAP_PROPERTIES heapProps(D3D12_HEAP_TYPE_DEFAULT);
+    HRESULT hr = device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
+                                                 nullptr, IID_PPV_ARGS(&m_ldrColor));
+    if (FAILED(hr)) {
+        m_context->Logging->Error("[EditorViewport] LDR output CreateCommittedResource failed hr=0x{:X}",
+                                  static_cast<unsigned>(hr));
+        return false;
+    }
+    m_ldrColor->SetName(L"EditorViewport_HdrLdrOutput");
+
+    // RTV
+    m_ldrRtvSlot = heaps->Allocate(HeapTag::EditorViewport, Resource::PartitionType::Rtv);
+    if (m_ldrRtvSlot == UINT32_MAX) {
+        m_context->Logging->Error("[EditorViewport] LDR output RTV allocate failed");
+        ReleaseLdrOutput();
+        return false;
+    }
+    m_ldrRtvHandle = heaps->GetPartitionCpuHandle(Resource::PartitionType::Rtv, m_ldrRtvSlot, HeapTag::EditorViewport);
+    device->CreateRenderTargetView(m_ldrColor.Get(), nullptr, m_ldrRtvHandle);
+
+    // SRV（ImGui 采样源）
+    m_ldrSrvSlot = heaps->Allocate(HeapTag::EditorViewport, Resource::PartitionType::Texture);
+    if (m_ldrSrvSlot == UINT32_MAX) {
+        m_context->Logging->Error("[EditorViewport] LDR output SRV allocate failed");
+        ReleaseLdrOutput();
+        return false;
+    }
+    const D3D12_CPU_DESCRIPTOR_HANDLE srvCpu =
+        heaps->GetPartitionCpuHandle(Resource::PartitionType::Texture, m_ldrSrvSlot, HeapTag::EditorViewport);
+    D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+    srvDesc.Format = format;
+    srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srvDesc.Texture2D.MostDetailedMip = 0;
+    srvDesc.Texture2D.MipLevels = 1;
+    device->CreateShaderResourceView(m_ldrColor.Get(), &srvDesc, srvCpu);
+    m_ldrSrvHandle =
+        heaps->GetPartitionGpuHandle(Resource::PartitionType::Texture, m_ldrSrvSlot, HeapTag::EditorViewport);
+
+    m_context->Logging->Info("[EditorViewport] HDR LDR output created ({}x{}, fmt={})", width, height,
+                             static_cast<int>(format));
+    return true;
+}
+
+void EditorViewport::ReleaseLdrOutput() {
+    auto *heaps = m_context ? m_context->DescriptorHeaps : nullptr;
+    if (heaps) {
+        if (m_ldrRtvSlot != UINT32_MAX) {
+            heaps->Free(HeapTag::EditorViewport, Resource::PartitionType::Rtv, m_ldrRtvSlot, 0);
+            m_ldrRtvSlot = UINT32_MAX;
+        }
+        if (m_ldrSrvSlot != UINT32_MAX) {
+            heaps->Free(HeapTag::EditorViewport, Resource::PartitionType::Texture, m_ldrSrvSlot, 0);
+            m_ldrSrvSlot = UINT32_MAX;
+        }
+    }
+    m_ldrColor.Reset();
+    m_ldrRtvHandle = {};
+    m_ldrSrvHandle = {};
+}
+
+void EditorViewport::AllocateOutputSRV() {
+    FreeOutputSRV();
+
+    auto &debugUI = DX12Engine::DebugUI::DebugUIManager::Get();
+    debugUI.AllocateSrvDescriptor(&m_srvCpu, &m_srvGpu);
+    if (m_srvCpu.ptr == 0 || m_srvGpu.ptr == 0) {
+        m_context->Logging->Error("[EditorViewport] AllocateOutputSRV: AllocateSrvDescriptor failed");
+        return;
     }
 
-    // 释放 ImGui SRV（通过 DebugUIManager）
+    ID3D12Resource *sceneColorRes = m_windowResources ? m_windowResources->GetSceneColorResource() : nullptr;
+    if (!sceneColorRes) {
+        m_context->Logging->Error("[EditorViewport] AllocateOutputSRV: no sceneColor resource");
+        return;
+    }
+
+    ID3D12Resource *displayRes = m_ldrColor ? m_ldrColor.Get() : sceneColorRes;
+    if (!m_ldrColor)
+        m_context->Logging->Warn("[EditorViewport] LDR 输出靶未创建，暂时回退采样 sceneColor");
+
+    auto *device = m_context->DeviceContext->GetDevice();
+    D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+    srvDesc.Format = DXGI_FORMAT_UNKNOWN; // 由资源描述推断（sceneColor 与 LDR 靶各自格式不同）
+    srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srvDesc.Texture2D.MostDetailedMip = 0;
+    srvDesc.Texture2D.MipLevels = 1;
+    // 关键：必须对 displayRes 建 SRV —— HDR 开启时它指向 Tonemap 的 LDR 输出靶；
+    // 若这里仍用 sceneColorRes，主视口会一直显示未色调映射的 HDR 图（Tonemap 结果无处可见）。
+    device->CreateShaderResourceView(displayRes, &srvDesc, m_srvCpu);
+    m_outputSRV = m_srvGpu;
+}
+
+void EditorViewport::FreeOutputSRV() {
     if (m_srvCpu.ptr != 0 && m_srvGpu.ptr != 0) {
         DX12Engine::DebugUI::DebugUIManager::Get().FreeSrvDescriptor(m_srvCpu, m_srvGpu);
     }
-
-    m_rtvHandle = {};
-    m_dsvHandle = {};
     m_srvCpu = {};
     m_srvGpu = {};
     m_outputSRV = {};
-    m_width = m_height = 0;
+}
+
+void EditorViewport::SyncGbufferRtvHandles() {
+    for (int i = 0; i < DX12Engine::Renderer::WindowFrameResources::kGBufferCount; ++i) {
+        m_gbufferRtvHandles[i] =
+            m_windowResources ? m_windowResources->GetGBufferRTV(i) : D3D12_CPU_DESCRIPTOR_HANDLE{};
+    }
 }
 
 // ========================================================================
@@ -221,14 +290,15 @@ void EditorViewport::RegisterRenderSystems() {
         {.name = "EditorViewportClearSystem",
          .func =
              [this](const MessageContext &) {
-                 if (!m_appRTs || !m_appRTs->IsInitialized() || !m_depthHandle.IsValid() || m_rtvHandle.ptr == 0 ||
-                     m_dsvHandle.ptr == 0)
+                 if (!m_initialized)
+                     return;
+                 auto rtv = GetRTVHandle();
+                 auto dsv = GetDSVHandle();
+                 if (rtv.ptr == 0 || dsv.ptr == 0)
                      return;
 
-                 auto &rtPool = RenderTargetPool::GetInstance();
-                 auto &dsPool = DepthStencilPool::GetInstance();
-                 ID3D12Resource *colorRes = rtPool.GetResource(m_appRTs->GetSceneColor());
-                 ID3D12Resource *depthRes = dsPool.GetResource(m_depthHandle);
+                 ID3D12Resource *colorRes = GetSceneColorResource();
+                 ID3D12Resource *depthRes = GetDepthResource();
                  if (!colorRes || !depthRes)
                      return;
 
@@ -249,16 +319,16 @@ void EditorViewport::RegisterRenderSystems() {
 
                  // Clear RT + depth
                  const float clearColor[] = {0.0f, 0.0f, 0.0f, 0.0f};
-                 cmdList.Get()->ClearRenderTargetView(m_rtvHandle, clearColor, 0, nullptr);
-                 cmdList.Get()->ClearDepthStencilView(m_dsvHandle, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL,
-                                                      1.0f, 0, 0, nullptr);
+                 cmdList.Get()->ClearRenderTargetView(rtv, clearColor, 0, nullptr);
+                 cmdList.Get()->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0.0f, 0,
+                                                      0, nullptr); // Reversed-Z：远值 = 0
 
                  // 设置视口 + 裁剪矩形 + 渲染目标
                  D3D12_VIEWPORT vp = {0, 0, (float)m_width, (float)m_height, 0, 1};
                  D3D12_RECT sr = {0, 0, (LONG)m_width, (LONG)m_height};
                  cmdList.Get()->RSSetViewports(1, &vp);
                  cmdList.Get()->RSSetScissorRects(1, &sr);
-                 cmdList.Get()->OMSetRenderTargets(1, &m_rtvHandle, FALSE, &m_dsvHandle);
+                 cmdList.Get()->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
 
                  // Barrier 回退: RENDER_TARGET → COMMON / DEPTH_WRITE → COMMON
                  auto barrierBack = CD3DX12_RESOURCE_BARRIER::Transition(colorRes, D3D12_RESOURCE_STATE_RENDER_TARGET,
@@ -285,14 +355,17 @@ void EditorViewport::RegisterRenderSystems() {
         {.name = "EditorSkyboxRenderSystem",
          .func =
              [this](const MessageContext &) {
-                 if (!m_appRTs || !m_appRTs->IsInitialized() || !m_skyRenderer || !m_context->CameraMgr ||
-                     m_rtvHandle.ptr == 0) {
-                     m_context->Logging->Warn(
-                         "[EditorSkyboxRenderSystem] Skipped: appRTs={} skyRenderer={} cameraMgr={}",
-                         m_appRTs && m_appRTs->IsInitialized(), m_skyRenderer != nullptr,
-                         m_context->CameraMgr != nullptr);
+                 if (!m_initialized || !m_skyRenderer || !m_context->CameraMgr)
                      return;
-                 }
+                 auto rtv = GetRTVHandle();
+                 auto dsv = GetDSVHandle();
+                 if (rtv.ptr == 0 || dsv.ptr == 0)
+                     return;
+                 ID3D12Resource *colorRes = GetSceneColorResource();
+                 ID3D12Resource *depthRes = GetDepthResource();
+                 if (!colorRes || !depthRes)
+                     return;
+
                  // 先检查天空盒有效性，无效时提前返回，不创建命令列表
                  auto &skyMgr = Renderer::SkyboxManager::GetInstance();
                  if (!skyMgr.IsValid()) {
@@ -301,14 +374,6 @@ void EditorViewport::RegisterRenderSystems() {
                      return;
                  }
 
-                 auto &rtPool = RenderTargetPool::GetInstance();
-                 auto &dsPool = DepthStencilPool::GetInstance();
-                 auto *heaps = m_context->DescriptorHeaps;
-                 ID3D12Resource *colorRes = rtPool.GetResource(m_appRTs->GetSceneColor());
-                 ID3D12Resource *depthRes = dsPool.GetResource(m_depthHandle);
-                 if (!colorRes || !depthRes)
-                     return;
-
                  uint64_t completedFence = m_context->GetFenceValue(D3D12_COMMAND_LIST_TYPE_DIRECT);
                  auto allocHandle = m_context->GetAllocatorHandle<D3D12_COMMAND_LIST_TYPE_DIRECT>(completedFence);
                  auto *alloc = m_context->GetAllocator<D3D12_COMMAND_LIST_TYPE_DIRECT>(allocHandle);
@@ -316,8 +381,9 @@ void EditorViewport::RegisterRenderSystems() {
                  auto cmdList = m_context->GetCommandList<D3D12_COMMAND_LIST_TYPE_DIRECT>(cmdHandle);
 
                  ID3D12DescriptorHeap *descHeaps[] = {
-                     heaps->GetHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, HeapTag::EditorViewport),
-                     heaps->GetHeap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, HeapTag::EditorViewport)};
+                     m_context->DescriptorHeaps->GetHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                                                         HeapTag::EditorViewport),
+                     m_context->DescriptorHeaps->GetHeap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, HeapTag::EditorViewport)};
                  cmdList.Get()->SetDescriptorHeaps(2, descHeaps);
 
                  auto barrier = CD3DX12_RESOURCE_BARRIER::Transition(colorRes, D3D12_RESOURCE_STATE_COMMON,
@@ -333,10 +399,12 @@ void EditorViewport::RegisterRenderSystems() {
                  D3D12_RECT sr = {0, 0, (LONG)m_width, (LONG)m_height};
                  cmdList.Get()->RSSetViewports(1, &vp);
                  cmdList.Get()->RSSetScissorRects(1, &sr);
-                 cmdList.Get()->OMSetRenderTargets(1, &m_rtvHandle, FALSE, &m_dsvHandle);
+                 cmdList.Get()->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
 
                  // 天空盒渲染（此时 skyMgr.IsValid() 已确认）
                  D3D12_GPU_VIRTUAL_ADDRESS passCBAddr = m_context->FrameResourceManager->GetPassCBAddress();
+                 // 天空亮度乘子：来自场景 skybox.intensity（LDR 天空 ≤1 乘上后进入 HDR，tonemap 才有高光）
+                 m_skyRenderer->SetIntensity(skyMgr.GetIntensity());
                  m_skyRenderer->BeginFrame(cmdList, passCBAddr, skyMgr.GetCubeSRV());
                  m_skyRenderer->DrawSky(cmdList, skyMgr.GetGeometry(), skyMgr.GetObjectCBAddress());
                  m_skyRenderer->EndFrame();
@@ -408,7 +476,8 @@ void EditorViewport::RegisterRenderSystems() {
     //              gridMgr.SetCameraPosition(camera.Position.x, camera.Position.z);
     //              m_gridRenderer->Draw(cmdList.Get(), camera.ViewProjMatrix, camera.Position);
     //
-    //              auto barrierBack = CD3DX12_RESOURCE_BARRIER::Transition(colorRes, D3D12_RESOURCE_STATE_RENDER_TARGET,
+    //              auto barrierBack = CD3DX12_RESOURCE_BARRIER::Transition(colorRes,
+    //              D3D12_RESOURCE_STATE_RENDER_TARGET,
     //                                                                      D3D12_RESOURCE_STATE_COMMON);
     //              cmdList.Get()->ResourceBarrier(1, &barrierBack);
     //
@@ -446,9 +515,12 @@ void EditorViewport::OnResize(uint32_t width, uint32_t height) {
     if (width == m_pendingWidth && height == m_pendingHeight) {
         m_pendingWidth = 0;
         m_pendingHeight = 0;
-        m_context->Logging->Info("[EditorViewport] OnResize: {}x{}", width, height);
+        m_context->Logging->Info("[EditorViewport] OnResize: {}x{} (current={}x{})", width, height, m_width, m_height);
         if (!CreateRenderTarget(width, height)) {
             m_context->Logging->Error("[EditorViewport] OnResize FAILED for {}x{}", width, height);
+            // 失败时也将尺寸记录为当前尺寸，避免同尺寸反复重试
+            m_width = width;
+            m_height = height;
         }
     } else {
         // 第一次请求，记录 pending，等待下一帧确认
@@ -466,7 +538,6 @@ void EditorViewport::Shutdown() {
         return;
     DestroyRenderResources();
     DestroyRenderTarget();
-    m_appRTs.reset();
     m_initialized = false;
     m_context->Logging->Info("[EditorViewport] Shutdown");
 }

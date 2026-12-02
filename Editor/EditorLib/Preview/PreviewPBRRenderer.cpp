@@ -11,8 +11,6 @@ using namespace DX12Engine;
 using namespace DX12Engine::Renderer;
 using namespace DirectX;
 
-
-
 // ========================================================================
 // IRenderer 生命周期
 // ========================================================================
@@ -47,7 +45,8 @@ void PreviewPBRRenderer::LoadShaders() {
 
 void PreviewPBRRenderer::CreateRootSignature() {
     auto *device = m_context ? m_context->GetDevice() : nullptr;
-    if (!device) return;
+    if (!device)
+        return;
 
     // slot 0: CBV b0 (PreviewCB: WVP + World + Camera + Light + Material)
     // slot 1: SRV t0 (预览纹理, 描述符表)
@@ -58,14 +57,11 @@ void PreviewPBRRenderer::CreateRootSignature() {
     texRange.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0);
     params[1].InitAsDescriptorTable(1, &texRange, D3D12_SHADER_VISIBILITY_PIXEL);
 
-    CD3DX12_STATIC_SAMPLER_DESC sampler(0, D3D12_FILTER_MIN_MAG_MIP_LINEAR,
-                                        D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-                                        D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-                                        D3D12_TEXTURE_ADDRESS_MODE_WRAP);
+    CD3DX12_STATIC_SAMPLER_DESC sampler(0, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                                        D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_WRAP);
 
     CD3DX12_ROOT_SIGNATURE_DESC rsDesc;
-    rsDesc.Init(2, params, 1, &sampler,
-                D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
+    rsDesc.Init(2, params, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
 
     Microsoft::WRL::ComPtr<ID3DBlob> sBlob, errBlob;
     if (FAILED(D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sBlob, &errBlob))) {
@@ -73,13 +69,13 @@ void PreviewPBRRenderer::CreateRootSignature() {
         ErrorReporter::Report("PreviewPBRRenderer: SerializeRootSignature failed: %s", msg);
         return;
     }
-    device->CreateRootSignature(0, sBlob->GetBufferPointer(), sBlob->GetBufferSize(),
-                                IID_PPV_ARGS(&m_rootSignature));
+    device->CreateRootSignature(0, sBlob->GetBufferPointer(), sBlob->GetBufferSize(), IID_PPV_ARGS(&m_rootSignature));
 }
 
 void PreviewPBRRenderer::CreatePSO() {
     auto *device = m_context ? m_context->GetDevice() : nullptr;
-    if (!device || !m_rootSignature || !m_vs || !m_ps) return;
+    if (!device || !m_rootSignature || !m_vs || !m_ps)
+        return;
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
     desc.pRootSignature = m_rootSignature.Get();
@@ -100,10 +96,10 @@ void PreviewPBRRenderer::CreatePSO() {
 
     // 输入布局：POSITION + NORMAL + TANGENT + TEXCOORD
     D3D12_INPUT_ELEMENT_DESC il[] = {
-        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,  D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-        {"NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-        {"TANGENT",  0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 36, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TANGENT", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 36, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
     desc.InputLayout = {il, 4};
     device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&m_pso));
 
@@ -111,8 +107,8 @@ void PreviewPBRRenderer::CreatePSO() {
     desc.VS = {m_vsUnlit->GetBufferPointer(), m_vsUnlit->GetBufferSize()};
     desc.PS = {m_psUnlit->GetBufferPointer(), m_psUnlit->GetBufferSize()};
     D3D12_INPUT_ELEMENT_DESC ilUnlit[] = {
-        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,  D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
     desc.InputLayout = {ilUnlit, 2};
     device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&m_psoUnlit));
 }
@@ -121,21 +117,26 @@ void PreviewPBRRenderer::CreatePSO() {
 // 内置球体 mesh（含法线 + 切线，支持 PBR 光照）
 // ========================================================================
 
-const Resource::TriangleMesh *PreviewPBRRenderer::CreatePreviewSphere(
-    Resource::GpuResourceManager &gpuResMgr,
-    Resource::GeometryResourceManager *geoMgr)
-{
-    if (m_previewSphere) return m_previewSphere.get();
+const Resource::TriangleMesh *PreviewPBRRenderer::CreatePreviewSphere(Resource::GpuResourceManager &gpuResMgr,
+                                                                      Resource::GeometryResourceManager *geoMgr) {
+    if (m_previewSphere)
+        return m_previewSphere.get();
 
     auto *device = m_context ? m_context->GetDevice() : nullptr;
     auto *cmdMgr = m_context ? &m_context->GetCommandManager() : nullptr;
-    if (!device || !cmdMgr) return nullptr;
+    if (!device || !cmdMgr)
+        return nullptr;
 
     // GeometryGenerator 生成球体（自带 Position/Normal/TangentU/TexC）
     GeometryGenerator geoGen;
     auto meshData = geoGen.CreateSphere(1.0f, 32, 16);
 
-    struct SphereVertex { XMFLOAT3 pos; XMFLOAT3 normal; XMFLOAT3 tangent; XMFLOAT2 uv; };
+    struct SphereVertex {
+        XMFLOAT3 pos;
+        XMFLOAT3 normal;
+        XMFLOAT3 tangent;
+        XMFLOAT2 uv;
+    };
     std::vector<SphereVertex> vertices;
     vertices.reserve(meshData.Vertices.size());
     for (auto &v : meshData.Vertices)
@@ -143,25 +144,53 @@ const Resource::TriangleMesh *PreviewPBRRenderer::CreatePreviewSphere(
 
     std::vector<uint16_t> indices;
     indices.reserve(meshData.Indices32.size());
-    for (auto i : meshData.Indices32) indices.push_back((uint16_t)i);
+    for (auto i : meshData.Indices32)
+        indices.push_back((uint16_t)i);
 
     uint32_t vtxSize = (uint32_t)(vertices.size() * sizeof(SphereVertex));
     uint32_t idxSize = (uint32_t)(indices.size() * sizeof(uint16_t));
 
-    // DEFAULT + UPLOAD 缓冲
-    auto vb = gpuResMgr.CreateBuffer(device, vtxSize, L"PreviewSphere_VB", D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
-    if (!vb.IsValid()) return nullptr;
-    auto ib = gpuResMgr.CreateBuffer(device, idxSize, L"PreviewSphere_IB", D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
-    if (!ib.IsValid()) { gpuResMgr.Release(vb, 0); return nullptr; }
+    // DEFAULT + UPLOAD 缓冲（DEFAULT 初始 COMMON——COPY 命令列表 CopyResource 目标必须以 COMMON 创建，
+    // 不能用 COPY_DEST：GBV #942 "Resources used in COPY command lists must start out in the
+    // D3D12_RESOURCE_STATE_COMMON state. This includes Resources created in a COPY_SOURCE or COPY_DEST state."
+    // VB/IB 状态由 DIRECT 队列 barrier 转出）
+    auto vb = gpuResMgr.CreateBuffer(device, vtxSize, L"PreviewSphere_VB", D3D12_HEAP_TYPE_DEFAULT,
+                                     D3D12_RESOURCE_STATE_COMMON);
+    if (!vb.IsValid())
+        return nullptr;
+    auto ib = gpuResMgr.CreateBuffer(device, idxSize, L"PreviewSphere_IB", D3D12_HEAP_TYPE_DEFAULT,
+                                     D3D12_RESOURCE_STATE_COMMON);
+    if (!ib.IsValid()) {
+        gpuResMgr.Release(vb, 0);
+        return nullptr;
+    }
 
-    auto upVB = gpuResMgr.CreateBuffer(device, vtxSize, L"PreviewSphere_UpVB", D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
-    if (!upVB.IsValid()) { gpuResMgr.Release(vb, 0); gpuResMgr.Release(ib, 0); return nullptr; }
-    auto upIB = gpuResMgr.CreateBuffer(device, idxSize, L"PreviewSphere_UpIB", D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
-    if (!upIB.IsValid()) { gpuResMgr.Release(vb, 0); gpuResMgr.Release(ib, 0); gpuResMgr.Release(upVB, 0); return nullptr; }
+    auto upVB = gpuResMgr.CreateBuffer(device, vtxSize, L"PreviewSphere_UpVB", D3D12_HEAP_TYPE_UPLOAD,
+                                       D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!upVB.IsValid()) {
+        gpuResMgr.Release(vb, 0);
+        gpuResMgr.Release(ib, 0);
+        return nullptr;
+    }
+    auto upIB = gpuResMgr.CreateBuffer(device, idxSize, L"PreviewSphere_UpIB", D3D12_HEAP_TYPE_UPLOAD,
+                                       D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!upIB.IsValid()) {
+        gpuResMgr.Release(vb, 0);
+        gpuResMgr.Release(ib, 0);
+        gpuResMgr.Release(upVB, 0);
+        return nullptr;
+    }
 
-    {   void *mapped;
-        auto *r = gpuResMgr.GetResource(upVB); r->Map(0, nullptr, &mapped); memcpy(mapped, vertices.data(), vtxSize); r->Unmap(0, nullptr);
-        r = gpuResMgr.GetResource(upIB); r->Map(0, nullptr, &mapped); memcpy(mapped, indices.data(), idxSize); r->Unmap(0, nullptr);
+    {
+        void *mapped;
+        auto *r = gpuResMgr.GetResource(upVB);
+        r->Map(0, nullptr, &mapped);
+        memcpy(mapped, vertices.data(), vtxSize);
+        r->Unmap(0, nullptr);
+        r = gpuResMgr.GetResource(upIB);
+        r->Map(0, nullptr, &mapped);
+        memcpy(mapped, indices.data(), idxSize);
+        r->Unmap(0, nullptr);
     }
 
     // COPY → DIRECT 提交
@@ -180,8 +209,10 @@ const Resource::TriangleMesh *PreviewPBRRenderer::CreatePreviewSphere(
     auto drCmd = cmdMgr->GetCommandList<D3D12_COMMAND_LIST_TYPE_DIRECT>(drCmdH);
     {
         D3D12_RESOURCE_BARRIER barriers[2] = {
-            CD3DX12_RESOURCE_BARRIER::Transition(gpuResMgr.GetResource(vb), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER),
-            CD3DX12_RESOURCE_BARRIER::Transition(gpuResMgr.GetResource(ib), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDEX_BUFFER)};
+            CD3DX12_RESOURCE_BARRIER::Transition(gpuResMgr.GetResource(vb), D3D12_RESOURCE_STATE_COMMON,
+                                                 D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER),
+            CD3DX12_RESOURCE_BARRIER::Transition(gpuResMgr.GetResource(ib), D3D12_RESOURCE_STATE_COMMON,
+                                                 D3D12_RESOURCE_STATE_INDEX_BUFFER)};
         drCmd.Get()->ResourceBarrier(2, barriers);
     }
     drCmd.Close();
@@ -192,7 +223,8 @@ const Resource::TriangleMesh *PreviewPBRRenderer::CreatePreviewSphere(
     m_context->FlushCommandQueue(D3D12_COMMAND_LIST_TYPE_DIRECT);
 
     uint64_t fence = cmdMgr->GetNextSequence();
-    gpuResMgr.Release(upVB, fence); gpuResMgr.Release(upIB, fence);
+    gpuResMgr.Release(upVB, fence);
+    gpuResMgr.Release(upIB, fence);
     cmdMgr->ReleaseAllocator<D3D12_COMMAND_LIST_TYPE_COPY>(cpAllocH, fence);
     cmdMgr->ReleaseAllocator<D3D12_COMMAND_LIST_TYPE_DIRECT>(drAllocH, fence);
 
@@ -208,4 +240,3 @@ const Resource::TriangleMesh *PreviewPBRRenderer::CreatePreviewSphere(
     m_previewSphere = std::move(mesh);
     return m_previewSphere.get();
 }
-

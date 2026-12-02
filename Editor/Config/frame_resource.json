@@ -1,7 +1,94 @@
 {
     "ringBuffers": [
-        { "name": "ObjectCB",   "initialSize": 16777216, "alignment": 256 },
-        { "name": "Skinning",   "initialSize": 16777216, "alignment": 16 },
-        { "name": "Instance",   "initialSize": 16777216, "alignment": 16 }
+        {
+            "name": "ObjectCB",
+            "initialSize": 16777216,
+            "alignment": 256,
+            "heapType": "upload",
+            "flags": "none",
+            "initialState": "generic_read",
+            "allowExpand": true,
+            "maxSize": 268435456
+        },
+        {
+            "name": "Skinning",
+            "initialSize": 16777216,
+            "alignment": 16,
+            "heapType": "upload",
+            "flags": "none",
+            "initialState": "generic_read",
+            "allowExpand": true,
+            "maxSize": 268435456
+        },
+        {
+            "name": "Instance",
+            "initialSize": 16777216,
+            "alignment": 16,
+            "heapType": "upload",
+            "flags": "none",
+            "initialState": "generic_read",
+            "allowExpand": true,
+            "maxSize": 268435456
+        },
+        {
+            "name": "CullData",
+            "initialSize": 16777216,
+            "alignment": 16,
+            "heapType": "upload",
+            "flags": "none",
+            "initialState": "generic_read",
+            "allowExpand": true,
+            "maxSize": 268435456
+        },
+        {
+            "name": "DrawCommands",
+            "initialSize": 33554432,
+            "alignment": 56,
+            "heapType": "upload",
+            "flags": "none",
+            "initialState": "generic_read",
+            "allowExpand": true,
+            "maxSize": 268435456
+        },
+        {
+            "name": "CullSegTable",
+            "initialSize": 1048576,
+            "alignment": 4,
+            "heapType": "upload",
+            "flags": "none",
+            "initialState": "generic_read",
+            "allowExpand": true,
+            "maxSize": 268435456
+        },
+        {
+            "name": "BatchSegTable",
+            "initialSize": 1048576,
+            "alignment": 4,
+            "heapType": "upload",
+            "flags": "none",
+            "initialState": "generic_read",
+            "allowExpand": true,
+            "maxSize": 268435456
+        },
+        {
+            "name": "DrawCommandsUAV",
+            "initialSize": 33554432,
+            "alignment": 56,
+            "heapType": "default",
+            "flags": "allow_unordered_access",
+            "initialState": "unordered_access",
+            "allowExpand": true,
+            "maxSize": 268435456
+        },
+        {
+            "name": "CompactInstanceData",
+            "initialSize": 16777216,
+            "alignment": 160,
+            "heapType": "default",
+            "flags": "allow_unordered_access",
+            "initialState": "non_pixel_shader_resource",
+            "allowExpand": true,
+            "maxSize": 268435456
+        }
     ]
 }

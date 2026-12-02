@@ -7,7 +7,7 @@
         ],
         "executable": "D:\\project\\DX12_Base\\build\\Bin\\x64\\Debug\\Editor\\DX12_Editor.exe",
         "inject": false,
-        "numQueuedFrames": 10,
+        "numQueuedFrames": 1,
         "options": {
             "allowFullscreen": true,
             "allowVSync": true,
@@ -22,7 +22,7 @@
             "softMemoryLimit": 0,
             "verifyBufferAccess": true
         },
-        "queuedFrameCap": 4,
+        "queuedFrameCap": 0,
         "workingDir": ""
     }
 }

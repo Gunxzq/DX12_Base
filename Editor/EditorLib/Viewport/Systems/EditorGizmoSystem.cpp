@@ -132,10 +132,22 @@ void EditorGizmoSystem::DrawGizmo(ImVec2 viewportMin, ImVec2 viewportMax) {
         if (displayFar <= displayNear)
             displayFar = displayNear + 1.0f;
 
+        // 新 API 只接收 Camera：按 ECS 组件 + 显示裁剪面组装一个临时相机
+        Camera displayCam{};
+        displayCam.Type = (camComp->projection == DX12Engine::ECS::ProjectionType::Orthographic)
+                              ? ProjectionType::Orthographic
+                              : ProjectionType::Perspective;
+        displayCam.FOV = XMConvertToRadians(camComp->fov);
+        displayCam.AspectRatio = aspect;
+        displayCam.OrthoSize = camComp->orthoSize;
+        displayCam.NearPlane = displayNear;
+        displayCam.CullFarPlane = displayFar; // 显示用远平面（BuildFromCamera 取 CullFarPlane 作 farZ）
+        displayCam.Position = tc->position;
+        displayCam.Forward = forward;
+        displayCam.Up = up;
+
         DX12Engine::Renderer::Frustum frustum;
-        frustum.BuildFromCamera(tc->position, forward, up, XMConvertToRadians(camComp->fov), aspect, displayNear,
-                                displayFar, camComp->projection == DX12Engine::ECS::ProjectionType::Orthographic,
-                                camComp->orthoSize);
+        DX12Engine::Renderer::FrustumUtils::BuildFromCamera(frustum, displayCam);
 
         // 声明式收集：近/远裁剪面与锥角汇聚线不同色相（近亮青 / 远橙黄 / 汇聚线中性白）
         // 汇聚线从相机位置出发指向远平面 4 角点（Blender 风格，视觉上定位相机）
@@ -175,6 +187,13 @@ void EditorGizmoSystem::DrawGizmo(ImVec2 viewportMin, ImVec2 viewportMax) {
         DirectX::XMStoreFloat3(&tc->position, newPos);
         DirectX::XMStoreFloat4(&tc->rotation, newRotQuat); // 四元数，零转换
         DirectX::XMStoreFloat3(&tc->scale, newScale);
+
+        // 静态实体脏标记：编辑器改 Transform 后，StaticComponent 缓存（cachedWorld/cachedWorldBounds）
+        // 必须失效，否则 Builder 仍用烘焙矩阵渲染 → 视觉无变化（BugFix：worldDirty 无置 true 写入点）
+        if (auto *sc = registry->TryGetComponent<DX12Engine::ECS::StaticComponent>(selectedEntity)) {
+            sc->worldDirty = true;
+            sc->hasCachedWorldBounds = false;
+        }
     }
 }
 

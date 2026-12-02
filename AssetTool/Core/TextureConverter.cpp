@@ -1,6 +1,7 @@
 #include "TextureConverter.h"
 #include "XORCipher.h"
 #define STB_IMAGE_IMPLEMENTATION
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -12,28 +13,30 @@ namespace fs = std::filesystem;
 namespace AssetTool {
 
 // ========================================================================
-// DDS 文件格式定义（简化版，仅 R8G8B8A8_UNORM）
+// DDS 文件格式（DX10 扩展头）
+//
+// 为什么用 DX10 头而不是掩码头：sRGB 无法用 bitmask 表达
+// （引擎 `DDSUtils.cpp:283` 注释明确"DX10 extended header"），
+// 而 DX10 头里 dxgiFormat 直接就是 R8G8B8A8_UNORM / _SRGB。
 // ========================================================================
 
 #pragma pack(push, 1)
 
-/// DDS_PIXELFORMAT
 struct DDSPixelFormat {
     uint32_t size = 32;
-    uint32_t flags = 0x00000040; // DDPF_RGB (0x40), not DDPF_FOURCC (0x04)
-    uint32_t fourCC = 0;         // 'DXT1', 'DXT3', 'DXT5', etc.
-    uint32_t rgbBitCount = 32;
-    uint32_t rBitMask = 0x000000FF; // DXGI_FORMAT_R8G8B8A8_UNORM: R at byte 0
-    uint32_t gBitMask = 0x0000FF00; // G at byte 1
-    uint32_t bBitMask = 0x00FF0000; // B at byte 2
-    uint32_t aBitMask = 0xFF000000; // A at byte 3
+    uint32_t flags = 0x00000004; // DDPF_FOURCC
+    uint32_t fourCC = 0x30315844; // 'DX10'
+    uint32_t rgbBitCount = 0;
+    uint32_t rBitMask = 0;
+    uint32_t gBitMask = 0;
+    uint32_t bBitMask = 0;
+    uint32_t aBitMask = 0;
 };
 
-/// DDS_HEADER (124 bytes)
 struct DDSHeader {
-    uint32_t magic = 0x20534444; // "DDS "
-    uint32_t size = 124;         // sizeof(DDSHeader) - 4
-    uint32_t flags = 0x0002100F; // DDSD_CAPS|HEIGHT|WIDTH|PITCH|PIXELFORMAT|MIPMAPCOUNT
+    uint32_t magic = 0x20534444;  // "DDS "
+    uint32_t size = 124;          // sizeof(DDSHeader) - 4
+    uint32_t flags = 0x0002100F;  // CAPS|HEIGHT|WIDTH|PITCH|PIXELFORMAT|MIPMAPCOUNT
     uint32_t height = 0;
     uint32_t width = 0;
     uint32_t pitchOrLinearSize = 0;
@@ -41,7 +44,7 @@ struct DDSHeader {
     uint32_t mipMapCount = 1;
     uint32_t reserved1[11] = {};
     DDSPixelFormat pixelFormat;
-    uint32_t caps = 0x00001000; // DDSCAPS_TEXTURE
+    uint32_t caps = 0x00401008; // TEXTURE(0x1000)|COMPLEX(0x8)|MIPMAP(0x400000)
     uint32_t caps2 = 0;
     uint32_t caps3 = 0;
     uint32_t caps4 = 0;
@@ -49,34 +52,130 @@ struct DDSHeader {
 };
 static_assert(sizeof(DDSHeader) == 128, "DDSHeader must be 128 bytes");
 
+struct DDSHeaderDX10 {
+    uint32_t dxgiFormat = 28;        // DXGI_FORMAT_R8G8B8A8_UNORM
+    uint32_t resourceDimension = 3;  // D3D11_RESOURCE_DIMENSION_TEXTURE2D
+    uint32_t miscFlag = 0;
+    uint32_t arraySize = 1;
+    uint32_t miscFlags2 = 0;
+};
+
 #pragma pack(pop)
 
+static constexpr uint32_t kDxgiR8G8B8A8Unorm = 28;
+static constexpr uint32_t kDxgiR8G8B8A8UnormSrgb = 29;
+
 // ========================================================================
-// 实现
+// 小工具
 // ========================================================================
 
-static bool WriteDDS(const std::string &outputPath, int width, int height, const std::vector<uint8_t> &pixels) {
+static std::string ToLower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(::tolower(c)); });
+    return s;
+}
+
+bool IsSrgbByName(const std::string &fileName) {
+    const std::string n = ToLower(fileName);
+    // 只有"固有色类"贴图需要 sRGB 解码；法线/粗糙度/AO/高度一律线性
+    return n.find("_basecolor") != std::string::npos || n.find("_albedo") != std::string::npos ||
+           n.find("_diffuse") != std::string::npos || n.find("_basecolor.") != std::string::npos;
+}
+
+static bool IsGlNormalName(const std::string &fileName) {
+    const std::string n = ToLower(fileName);
+    return n.find("_gl") != std::string::npos && n.find("normal") != std::string::npos;
+}
+
+// ========================================================================
+// mip 生成（RGBA8 盒式降采样）
+// ========================================================================
+
+static std::vector<std::vector<uint8_t>> BuildMipChain(const std::vector<uint8_t> &base, uint32_t w, uint32_t h,
+                                                       uint32_t maxMips, uint32_t *outCount) {
+    std::vector<std::vector<uint8_t>> mips;
+    mips.push_back(base); // mip0 是原图
+
+    uint32_t cw = w, ch = h;
+    while (cw > 1 || ch > 1) {
+        if (maxMips > 0 && mips.size() >= maxMips)
+            break;
+
+        const uint32_t nw = (cw > 1) ? (cw >> 1) : 1;
+        const uint32_t nh = (ch > 1) ? (ch >> 1) : 1;
+        std::vector<uint8_t> dst(static_cast<size_t>(nw) * nh * 4);
+        const std::vector<uint8_t> &src = mips.back();
+
+        for (uint32_t y = 0; y < nh; ++y) {
+            for (uint32_t x = 0; x < nw; ++x) {
+                uint32_t acc[4] = {0, 0, 0, 0};
+                uint32_t cnt = 0;
+                for (uint32_t dy = 0; dy < 2; ++dy) {
+                    for (uint32_t dx = 0; dx < 2; ++dx) {
+                        const uint32_t sx = (std::min)(x * 2 + dx, cw - 1);
+                        const uint32_t sy = (std::min)(y * 2 + dy, ch - 1);
+                        const uint8_t *p = &src[(static_cast<size_t>(sy) * cw + sx) * 4];
+                        for (int c = 0; c < 4; ++c)
+                            acc[c] += p[c];
+                        ++cnt;
+                    }
+                }
+                uint8_t *d = &dst[(static_cast<size_t>(y) * nw + x) * 4];
+                for (int c = 0; c < 4; ++c)
+                    d[c] = static_cast<uint8_t>(acc[c] / cnt);
+            }
+        }
+
+        mips.push_back(std::move(dst));
+        cw = nw;
+        ch = nh;
+    }
+
+    if (outCount)
+        *outCount = static_cast<uint32_t>(mips.size());
+    return mips;
+}
+
+// ========================================================================
+// DDS 写出（DX10 头 + 完整 mip 链）
+// ========================================================================
+
+static bool WriteDDS(const std::string &outputPath, uint32_t width, uint32_t height,
+                     const std::vector<std::vector<uint8_t>> &mips, bool srgb) {
     DDSHeader header;
-    header.width = static_cast<uint32_t>(width);
-    header.height = static_cast<uint32_t>(height);
-    header.pitchOrLinearSize = static_cast<uint32_t>(width * 4); // row pitch
+    header.width = width;
+    header.height = height;
+    header.pitchOrLinearSize = width * 4; // 未压缩：每行字节数
+    header.mipMapCount = static_cast<uint32_t>(mips.size());
+    if (mips.size() <= 1) {
+        header.flags = 0x0001100F;     // 去掉 MIPMAPCOUNT
+        header.caps = 0x00001000;      // 仅 TEXTURE
+    }
 
-    // Alpha flag: DDPF_RGB (0x40) | DDPF_ALPHAPIXELS (0x01) = 0x41
-    header.pixelFormat.flags = 0x00000041;
+    DDSHeaderDX10 dx10;
+    dx10.dxgiFormat = srgb ? kDxgiR8G8B8A8UnormSrgb : kDxgiR8G8B8A8Unorm;
+    dx10.resourceDimension = 3; // TEXTURE2D
+    dx10.arraySize = 1;
 
     std::ofstream ofs(outputPath, std::ios::binary);
     if (!ofs)
         return false;
 
     ofs.write(reinterpret_cast<const char *>(&header), sizeof(header));
-    ofs.write(reinterpret_cast<const char *>(pixels.data()), pixels.size());
-    return true;
+    ofs.write(reinterpret_cast<const char *>(&dx10), sizeof(dx10));
+    for (const auto &mip : mips)
+        ofs.write(reinterpret_cast<const char *>(mip.data()), static_cast<std::streamsize>(mip.size()));
+
+    return ofs.good();
 }
 
-TextureConvertResult ConvertPNGToDDS(const std::string &inputPath, const std::string &outputPath) {
+// ========================================================================
+// 转换主流程
+// ========================================================================
+
+TextureConvertResult ConvertTextureToDDS(const std::string &inputPath, const std::string &outputPath,
+                                         const TextureConvertOptions &options) {
     TextureConvertResult result;
 
-    // 使用 stb_image 加载 PNG
     int width = 0, height = 0, channels = 0;
     unsigned char *data = stbi_load(inputPath.c_str(), &width, &height, &channels, 4);
     if (!data) {
@@ -84,26 +183,86 @@ TextureConvertResult ConvertPNGToDDS(const std::string &inputPath, const std::st
         result.error += stbi_failure_reason();
         return result;
     }
+    if (width <= 0 || height <= 0) {
+        stbi_image_free(data);
+        result.error = "Invalid image dimensions";
+        return result;
+    }
 
-    // 确保输出目录存在
-    fs::path outPath(outputPath);
-    std::error_code ec;
-    fs::create_directories(outPath.parent_path(), ec);
-
-    // 写入 DDS
-    std::vector<uint8_t> pixels(data, data + width * height * 4);
+    std::vector<uint8_t> pixels(data, data + static_cast<size_t>(width) * height * 4);
     stbi_image_free(data);
 
-    if (!WriteDDS(outputPath, width, height, pixels)) {
+    const fs::path inPath(inputPath);
+    const std::string fileName = inPath.filename().string();
+
+    // ── 通道处理 ──
+    if (options.packMetallicRoughness) {
+        // R=metallic（这批素材是非金属 → 0）、G=roughness（取源灰度）、B=0、A=255
+        for (size_t i = 0; i < pixels.size(); i += 4) {
+            const uint8_t rough = pixels[i];
+            pixels[i + 0] = 0;
+            pixels[i + 1] = rough;
+            pixels[i + 2] = 0;
+            pixels[i + 3] = 255;
+        }
+    }
+
+    const bool flipG = options.flipGreen || (options.flipGreenAuto && IsGlNormalName(fileName));
+    if (flipG) {
+        // OpenGL（+Y 向上）→ D3D（+Y 向下）
+        for (size_t i = 0; i < pixels.size(); i += 4)
+            pixels[i + 1] = static_cast<uint8_t>(255 - pixels[i + 1]);
+    }
+
+    // ── sRGB 判定 ──
+    bool srgb = false;
+    switch (options.srgb) {
+    case TextureConvertOptions::SrgbMode::ForceSrgb:
+        srgb = true;
+        break;
+    case TextureConvertOptions::SrgbMode::ForceLinear:
+        srgb = false;
+        break;
+    case TextureConvertOptions::SrgbMode::Auto:
+    default:
+        srgb = IsSrgbByName(fileName);
+        break;
+    }
+
+    // ── mip 链 ──
+    uint32_t mipCount = 1;
+    std::vector<std::vector<uint8_t>> mips;
+    if (options.generateMips) {
+        mips = BuildMipChain(pixels, static_cast<uint32_t>(width), static_cast<uint32_t>(height), options.maxMips,
+                             &mipCount);
+    } else {
+        mips.push_back(std::move(pixels));
+        mipCount = 1;
+    }
+
+    std::error_code ec;
+    if (const auto parent = fs::path(outputPath).parent_path(); !parent.empty())
+        fs::create_directories(parent, ec);
+
+    if (!WriteDDS(outputPath, static_cast<uint32_t>(width), static_cast<uint32_t>(height), mips, srgb)) {
         result.error = "Failed to write DDS file";
         return result;
     }
 
     result.success = true;
+    result.width = static_cast<uint32_t>(width);
+    result.height = static_cast<uint32_t>(height);
+    result.mipCount = mipCount;
+    result.srgb = srgb;
     return result;
 }
 
-int BatchConvertPNGToDDS(const std::string &inputDir, const std::string &outputDir, std::string *outError) {
+TextureConvertResult ConvertPNGToDDS(const std::string &inputPath, const std::string &outputPath) {
+    return ConvertTextureToDDS(inputPath, outputPath, TextureConvertOptions{});
+}
+
+int BatchConvertTextures(const std::string &inputDir, const std::string &outputDir,
+                         const TextureConvertOptions &options, std::string *outError) {
     fs::path inPath(inputDir);
     if (!fs::is_directory(inPath)) {
         if (outError)
@@ -115,17 +274,15 @@ int BatchConvertPNGToDDS(const std::string &inputDir, const std::string &outputD
     for (const auto &entry : fs::recursive_directory_iterator(inPath)) {
         if (!entry.is_regular_file())
             continue;
-        std::string ext = entry.path().extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(), [](char c) { return (char)::tolower(c); });
-        if (ext != ".png")
+        const std::string ext = ToLower(entry.path().extension().string());
+        if (ext != ".png" && ext != ".jpg" && ext != ".jpeg")
             continue;
 
-        // 计算相对路径
-        fs::path rel = fs::relative(entry.path(), inPath);
+        const fs::path rel = fs::relative(entry.path(), inPath);
         fs::path outPath = fs::path(outputDir) / rel;
         outPath.replace_extension(".dds");
 
-        auto r = ConvertPNGToDDS(entry.path().string(), outPath.string());
+        auto r = ConvertTextureToDDS(entry.path().string(), outPath.string(), options);
         if (r.success)
             ++successCount;
         else if (outError)
@@ -133,6 +290,10 @@ int BatchConvertPNGToDDS(const std::string &inputDir, const std::string &outputD
     }
 
     return successCount;
+}
+
+int BatchConvertPNGToDDS(const std::string &inputDir, const std::string &outputDir, std::string *outError) {
+    return BatchConvertTextures(inputDir, outputDir, TextureConvertOptions{}, outError);
 }
 
 // ========================================================================

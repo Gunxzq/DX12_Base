@@ -8,6 +8,12 @@
 // 注册到全局注册表中，供 EditorLayout::DrawProperties() 遍历使用。
 // ========================================================================
 
+namespace DX12Engine::Boot {
+class GameContext;
+}
+
+class EditorSceneManager;
+
 namespace DX12Engine::ECS {
 
 /// 注册 TransformComponent 编辑方法
@@ -21,5 +27,8 @@ void RegisterCameraEditor();
 
 /// 注册 NameComponent 编辑方法
 void RegisterNameEditor();
+
+/// 注册 MeshComponent 编辑方法（注入 EditorSceneManager 双写缓存 + GameContext 供 LODSystem）
+void RegisterMeshEditor(EditorSceneManager *sceneMgr, DX12Engine::Boot::GameContext *context);
 
 } // namespace DX12Engine::ECS

@@ -2,7 +2,6 @@
 #include "DebugUI/DebugUIManager.h"
 #include "ECS/Core/Components.h"
 #include "EditorStrings.h"
-#include "ImGuizmo.h"
 #include "Platform/Windows/Window.h"
 #include "Preview/PreviewManager.h"
 #include "Properties/ComponentEditorRegistry.h"
@@ -142,11 +141,13 @@ void EditorLayout::SetViewportTabBarCallback(std::function<void(ImTextureID, ImV
     m_viewportTabBarCallback = std::move(callback);
 }
 
+void EditorLayout::SetViewportOverlayCallback(std::function<void(ImVec2, ImVec2)> callback) {
+    m_viewportOverlayCallback = std::move(callback);
+}
+
 void EditorLayout::SetViewportToolbarCallback(std::function<void(ImVec2, ImVec2)> callback) {
     m_viewportToolbarCallback = std::move(callback);
 }
-
-void EditorLayout::SetGetGizmoOpCallback(std::function<int()> callback) { m_getGizmoOpCallback = std::move(callback); }
 
 void EditorLayout::UnregisterPanel(const char *windowName) {
     auto it = std::remove_if(m_panels.begin(), m_panels.end(), [windowName](IEditorPanel *panel) {
@@ -272,18 +273,6 @@ void EditorLayout::DrawMenuBar() {
             }
             ImGui::EndMenu();
         }
-        if (ImGui::BeginMenu(EditorStrings::Get("menu_gizmo", "Gizmo"))) {
-            if (ImGui::MenuItem(EditorStrings::Get("menu_gizmo_translate", "Translate"), "W", m_gizmoOperation == 0))
-                m_gizmoOperation = 0;
-            if (ImGui::MenuItem(EditorStrings::Get("menu_gizmo_rotate", "Rotate"), "E", m_gizmoOperation == 1))
-                m_gizmoOperation = 1;
-            if (ImGui::MenuItem(EditorStrings::Get("menu_gizmo_scale", "Scale"), "R", m_gizmoOperation == 2))
-                m_gizmoOperation = 2;
-            ImGui::Separator();
-            ImGui::MenuItem(EditorStrings::Get("menu_view_show_grid", "Show Grid"), nullptr, &m_showGrid);
-            ImGui::MenuItem(EditorStrings::Get("menu_view_show_gizmo", "Show Gizmo"), nullptr, &m_showGizmo);
-            ImGui::EndMenu();
-        }
         if (ImGui::BeginMenu(EditorStrings::Get("help", "Help"))) {
             if (ImGui::MenuItem("ImGui Demo")) {
                 DebugUI::DebugUIManager::Get().SetShowDemoWindow(true);
@@ -368,12 +357,12 @@ void EditorLayout::DrawViewport() {
     }
 
     // Tab 栏回调负责渲染场景标签和视口图像
-    // 同时获取图像位置（供工具栏/ImGuizmo 定位使用）
+    // 同时获取图像位置（供工具栏/叠加回调定位使用）
     ImVec2 imageMin = {}, imageMax = {};
     if (m_viewportTabBarCallback)
         m_viewportTabBarCallback((ImTextureID)m_viewportSRV.ptr, &imageMin, &imageMax);
 
-    // 保存视口位置（供 ImGuizmo 和工具栏叠加使用）
+    // 保存视口位置（供工具栏和叠加回调使用）
     // 使用 DrawTabBar 中显式记录的图像位置，避免 EndTabBar 后 GetItemRectMin 获取 TabBar 位置
     {
         ImVec2 windowPos = ImGui::GetWindowPos();
@@ -388,58 +377,9 @@ void EditorLayout::DrawViewport() {
                      : ImVec2(xBase + ImGui::GetContentRegionAvail().x, yBase + ImGui::GetContentRegionAvail().y);
     }
 
-    // ── ImGuizmo 叠加绘制（在视口图像之上） ──
-    if (m_viewportSRV.ptr != 0 && m_showGizmo && m_selectedEntity != DX12Engine::ECS::INVALID_ENTITY) {
-        // 获取 Camera 的 View/Proj 矩阵
-        auto &cameraMgr = DX12Engine::Renderer::CameraManager::GetInstance();
-        const auto &camera = cameraMgr.GetMainCamera();
-
-        // 获取选中实体的 TransformComponent
-        DX12Engine::ECS::Registry *registry = nullptr;
-        if (m_context && m_context->SceneMgr) {
-            registry = m_context->SceneMgr->GetRegistry();
-        }
-        auto *tc =
-            registry ? registry->TryGetComponent<DX12Engine::ECS::TransformComponent>(m_selectedEntity) : nullptr;
-
-        if (tc) {
-            // 计算变换矩阵
-            DirectX::XMMATRIX worldMatrix = tc->GetMatrix();
-
-            // 设置 ImGuizmo 操作模式（优先从工具栏回调获取，否则回退到旧 m_gizmoOperation）
-            ImGuizmo::OPERATION operation = ImGuizmo::TRANSLATE;
-            if (m_getGizmoOpCallback) {
-                operation = static_cast<ImGuizmo::OPERATION>(m_getGizmoOpCallback());
-            } else {
-                if (m_gizmoOperation == 1)
-                    operation = ImGuizmo::ROTATE;
-                else if (m_gizmoOperation == 2)
-                    operation = ImGuizmo::SCALE;
-            }
-
-            // 设置 ImGuizmo 视口矩形（与视口图像区域对齐）
-            ImGuizmo::SetRect(m_viewportMin.x, m_viewportMin.y, m_viewportMax.x - m_viewportMin.x,
-                              m_viewportMax.y - m_viewportMin.y);
-            ImGuizmo::SetDrawlist();
-
-            // 调用 ImGuizmo 操纵器
-            DirectX::XMMATRIX deltaMatrix = DirectX::XMMatrixIdentity();
-            ImGuizmo::Manipulate(&camera.ViewMatrix.r->m128_f32[0], &camera.ProjMatrix.r->m128_f32[0], operation,
-                                 ImGuizmo::MODE::WORLD, &worldMatrix.r->m128_f32[0], &deltaMatrix.r->m128_f32[0]);
-
-            // 如果正在操作，更新 TransformComponent
-            if (ImGuizmo::IsUsing()) {
-                // 分解矩阵回 position/rotation/scale
-                DirectX::XMVECTOR newPos, newScale, newRotQuat;
-                DirectX::XMMatrixDecompose(&newScale, &newRotQuat, &newPos, worldMatrix);
-
-                DirectX::XMStoreFloat3(&tc->position, newPos);
-                DirectX::XMStoreFloat3(&tc->scale, newScale);
-
-                // 四元数 → 欧拉角（TODO: 完整转换，当前仅更新位置和缩放）
-                // 旋转由 ImGuizmo 的 deltaMatrix 隐式处理
-            }
-        }
+    // ── 视口叠加回调（Gizmo 等叠加绘制，在视口图像之上） ──
+    if (m_viewportOverlayCallback) {
+        m_viewportOverlayCallback(m_viewportMin, m_viewportMax);
     }
 
     // 网格比例尺滑条（已注释，窗口变化导致视口渲染丢失异常）
@@ -523,14 +463,17 @@ void EditorLayout::DrawProperties() {
             // 光照参数
             if (ctx && ctx->renderMode == PreviewRenderMode::PBR) {
                 ImGui::Separator();
-                ImGui::Text("Light");
+                ImGui::Text("%s", EditorStrings::Get("preview_light", "Light"));
                 ImGui::SameLine();
                 ImGui::PushItemWidth(80);
-                ImGui::SliderFloat("Strength", &m_previewLightStrength, 0.0f, 10.0f, "%.1f");
+                ImGui::SliderFloat(EditorStrings::Get("preview_light_strength", "Strength"), &m_previewLightStrength,
+                                   0.0f, 10.0f, "%.1f");
                 ImGui::SameLine();
-                ImGui::SliderFloat("X", &m_previewLightAngleX, 0.0f, 360.0f, "%.0f");
+                ImGui::SliderFloat(EditorStrings::Get("preview_light_x", "X"), &m_previewLightAngleX, 0.0f, 360.0f,
+                                   "%.0f");
                 ImGui::SameLine();
-                ImGui::SliderFloat("Y", &m_previewLightAngleY, 0.0f, 90.0f, "%.0f");
+                ImGui::SliderFloat(EditorStrings::Get("preview_light_y", "Y"), &m_previewLightAngleY, 0.0f, 90.0f,
+                                   "%.0f");
                 ImGui::PopItemWidth();
 
                 float radX = m_previewLightAngleX * 3.14159265f / 180.0f;
@@ -555,7 +498,8 @@ void EditorLayout::DrawProperties() {
 
     if (m_selectedEntity == DX12Engine::ECS::INVALID_ENTITY || !registry || !registry->IsValid(m_selectedEntity)) {
         // 无选中实体，显示提示
-        ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.8f, 1.0f), "No entity selected");
+        ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.8f, 1.0f), "%s",
+                           EditorStrings::Get("properties_no_selection", "No entity selected"));
         ImGui::Separator();
     } else {
         // ── 实体名称（如果存在 NameComponent） ──
@@ -568,18 +512,28 @@ void EditorLayout::DrawProperties() {
         ImGui::Separator();
 
         // ── 遍历注册的组件编辑器 ──
-        // 按 category 分组绘制
-        std::string lastCategory;
+        // 只绘制实体上已存在的组件
         for (const auto &[typeIndex, info] : ComponentEditorRegistry::GetAll()) {
-            // 检查实体是否拥有该组件
-            // 通过 type_index 无法直接检查 EnTT 组件存在性，需要各组件自行处理
-            // 当前策略：调用注册的编辑回调，回调内部通过 TryGetComponent 检查
-            // 用折叠分组包裹，但仅当组件存在时才展开
+            if (!info.hasFn || !info.hasFn(registry, m_selectedEntity))
+                continue;
+
             ImGui::PushID(static_cast<int>(typeIndex.hash_code()));
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4, 2));
 
             // 调用注册的编辑回调（由回调内部通过 TryGetComponent 检查组件存在性）
             info.drawFn(registry, m_selectedEntity);
+
+            // 移除按钮：在折叠标题同行右侧显示小型 "X" 按钮
+            if (info.removeFn) {
+                ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - ImGui::GetFontSize() * 2.5f);
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.6f, 0.05f, 0.05f, 0.6f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.8f, 0.1f, 0.1f, 0.8f));
+                if (ImGui::SmallButton(" X ")) {
+                    info.removeFn(registry, m_selectedEntity);
+                    m_context->Logging->Info("[EditorLayout] Removed component '{}' from entity", info.typeName);
+                }
+                ImGui::PopStyleColor(2);
+            }
 
             ImGui::PopStyleVar();
             ImGui::PopID();
@@ -587,19 +541,19 @@ void EditorLayout::DrawProperties() {
 
         // ── "添加组件" 按钮 ──
         ImGui::Separator();
-        if (ImGui::Button("+ Add Component", ImVec2(-1, 0))) {
+        if (ImGui::Button(EditorStrings::Get("properties_add_component", "+ Add Component"), ImVec2(-1, 0))) {
             ImGui::OpenPopup("AddComponentPopup");
         }
         if (ImGui::BeginPopup("AddComponentPopup")) {
-            // 收集已存在的组件类型
-            // 遍历所有注册的组件，显示未添加的
+            // 只显示实体上尚不存在的组件
             for (const auto &[typeIndex, info] : ComponentEditorRegistry::GetAll()) {
-                // 简化：弹出菜单中列出所有可添加的组件类型
-                // 实际检查需要 type_index → EnTT type 的映射，可后续完善
+                if (info.hasFn && info.hasFn(registry, m_selectedEntity))
+                    continue; // 已存在，跳过
                 if (ImGui::MenuItem(info.typeName.c_str())) {
-                    // 通过 type_index 无法直接创建 EnTT 组件，需要显式处理
-                    // 当前为占位，后续通过注册组件工厂方法来实现
-                    m_context->Logging->Info("[EditorLayout] Add component requested: %s", info.typeName.c_str());
+                    if (info.addFn) {
+                        info.addFn(registry, m_selectedEntity);
+                        m_context->Logging->Info("[EditorLayout] Added component '{}' to entity", info.typeName);
+                    }
                 }
             }
             ImGui::EndPopup();

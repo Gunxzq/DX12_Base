@@ -1,4 +1,5 @@
 #include "EditorViewportToolbar.h"
+#include "Core/EditorStrings.h"
 #include "EditorViewportInputActions.h"
 #include "Platform/Input/InputManager.h"
 #include "Platform/Input/InputSystem.h"
@@ -42,11 +43,16 @@ void EditorViewportToolbar::RegisterInputCallbacks() {
         return;
     }
 
-    // ToolCursor: Q 键切换到 Cursor 工具
+    // ToolCursor: Q 键切换到 Cursor 工具，并在 View/Select 子模式之间切换
     m_callbackIds[0] = inputSys->BindCallback(
         ActionId_ToolCursor,
         [this](const InputActionState &) {
+            // RMB 按住时不切换工具（处于自由视角模式）
+            if (ImGui::IsMouseDown(1))
+                return;
             SetCurrentTool(ViewportTool::Cursor);
+            // 切换 View/Select 子模式（与工具栏按钮点击行为一致）
+            m_cursorMode = (m_cursorMode == CursorMode::View) ? CursorMode::Select : CursorMode::View;
         },
         TriggerBehavior::OnPressed);
 
@@ -54,6 +60,8 @@ void EditorViewportToolbar::RegisterInputCallbacks() {
     m_callbackIds[1] = inputSys->BindCallback(
         ActionId_ToolTranslate,
         [this](const InputActionState &) {
+            if (ImGui::IsMouseDown(1))
+                return;
             SetCurrentTool(ViewportTool::Translate);
         },
         TriggerBehavior::OnPressed);
@@ -62,6 +70,8 @@ void EditorViewportToolbar::RegisterInputCallbacks() {
     m_callbackIds[2] = inputSys->BindCallback(
         ActionId_ToolRotate,
         [this](const InputActionState &) {
+            if (ImGui::IsMouseDown(1))
+                return;
             SetCurrentTool(ViewportTool::Rotate);
         },
         TriggerBehavior::OnPressed);
@@ -90,9 +100,7 @@ void EditorViewportToolbar::SetCurrentTool(ViewportTool tool) {
     m_context->Logging->Info("[EditorViewportToolbar] Tool switched to {}", static_cast<int>(tool));
 }
 
-void EditorViewportToolbar::SetCursorMode(CursorMode mode) {
-    m_cursorMode = mode;
-}
+void EditorViewportToolbar::SetCursorMode(CursorMode mode) { m_cursorMode = mode; }
 
 int EditorViewportToolbar::GetCurrentGizmoOp() const {
     switch (m_currentTool) {
@@ -101,7 +109,7 @@ int EditorViewportToolbar::GetCurrentGizmoOp() const {
     case ViewportTool::Rotate:
         return ImGuizmo::ROTATE;
     default:
-        return ImGuizmo::TRANSLATE;
+        return 0; // Cursor 模式下不显示 Gizmo
     }
 }
 
@@ -117,28 +125,36 @@ void EditorViewportToolbar::DrawToolbar(const ImVec2 &viewportPos, const ImVec2 
     ImGui::SetNextWindowBgAlpha(0.6f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 6.0f));
     ImGui::Begin("ViewportToolbar", nullptr,
-                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
-                     ImGuiWindowFlags_AlwaysAutoResize);
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_AlwaysAutoResize);
 
     // ── 工具按钮组 ──
     // Q: Cursor 工具 — 点击切换 View/Select 子模式，图标随模式变化
     {
-        const char *cursorIcon = (m_cursorMode == CursorMode::View)
-                                     ? "\xee\xa3\x9a" // \ue8da 手形（View 模式）
-                                     : "\xee\x9d\xb3"; // \ue773 光标（Select 模式）
-        const char *tooltip = (m_cursorMode == CursorMode::View) ? "View (Q)" : "Select (Q)";
+        const char *cursorIcon = (m_cursorMode == CursorMode::View) ? "\xee\xa3\x9a"  // \ue8da 手形（View 模式）
+                                                                    : "\xee\x9d\xb3"; // \ue773 光标（Select 模式）
+        const char *cursorLabelKey =
+            (m_cursorMode == CursorMode::View) ? "toolbar_cursor_view" : "toolbar_cursor_select";
+        const char *cursorLabelFallback = (m_cursorMode == CursorMode::View) ? "View" : "Select";
+        std::string tooltip = EditorStrings::Get(cursorLabelKey, cursorLabelFallback);
         bool isActive = (m_currentTool == ViewportTool::Cursor);
-        DrawToolButton(cursorIcon, tooltip, ViewportTool::Cursor, isActive);
+        DrawToolButton(cursorIcon, tooltip.c_str(), ViewportTool::Cursor, isActive);
         // 点击 Cursor 按钮时，在 View/Select 之间切换
         if (isActive && ImGui::IsItemClicked()) {
             m_cursorMode = (m_cursorMode == CursorMode::View) ? CursorMode::Select : CursorMode::View;
         }
     }
     ImGui::SameLine();
-    DrawToolButton("\xee\x98\x96", "Translate (W)", ViewportTool::Translate, m_currentTool == ViewportTool::Translate);
+    {
+        std::string tooltip = EditorStrings::Get("toolbar_translate", "Translate");
+        DrawToolButton("\xee\x98\x96", tooltip.c_str(), ViewportTool::Translate,
+                       m_currentTool == ViewportTool::Translate);
+    }
     ImGui::SameLine();
-    DrawToolButton("R", "Rotate (E)", ViewportTool::Rotate, m_currentTool == ViewportTool::Rotate);
+    {
+        std::string tooltip = EditorStrings::Get("toolbar_rotate", "Rotate");
+        DrawToolButton("\xee\x9e\x9a", tooltip.c_str(), ViewportTool::Rotate, m_currentTool == ViewportTool::Rotate);
+    }
 
     ImGui::End();
     ImGui::PopStyleVar();
