@@ -792,3 +792,23 @@ QueryAllFrustums:
   `Engine/Renderer/CullingLayer/CullingDataStore.h`（CullData 80B，shadowViewMask 偏移 24B）、
   `Shaders/InstanceCulling.cs.hlsl`（gCullData t0）、`Shaders/Shadow.hlsl`（方向/点光/聚光阴影 VS/PS）、
   `Game/Game/RenderPipeline/GameRenderPipeline.cpp`（三光源阴影 System，Game.cpp:94-101 阴影贴图创建）
+
+## 附：`shadowBias` 属性卡的有效范围（2026-12-03 核实）
+
+> 结论：**卡片对"点光/聚光"有效，对"方向光"无效**（方向光被 texel 换算覆盖，是刻意定案）。
+
+**链路是通的**：卡片 `LightEditor.cpp:105` → `Editor.cpp:709`（写入 ECS `light.ShadowBias`）→
+`EditorSceneManager.cpp:925/1235`（导出/加载 LightDesc 往返）→ `LightManager`。
+
+**但消费端分两种口径**：
+
+| 光源 | 消费点 | 卡片是否生效 |
+|:--|:--|:--|
+| 点光 | `LightManager.cpp:529` `params.Bias = light.ShadowBias` | **✅ 生效**（着色器 `ShadowSampling.hlsl:201` 点光 `compareDepth = … + shadow.Bias`） |
+| 点/聚光（另一路径） | `LightManager.cpp:833` `outParams.Bias = light.ShadowBias > 0 ? … : 0.005f` | **✅ 生效** |
+| **方向光** | `LightManager.cpp:745` `outParams.Bias = biasWorld / depthSpan`（`biasWorld = 2 texel`） | **❌ 被覆盖**——卡片值被忽略；依据是 2026-12-03 修自阴影时的定案（接收侧容差按 texel 换算，见 `ShadowSampling.hlsl:103` 的斜率缩放） |
+
+**已知观感问题（已修，2026-12-03）**：卡片自 2026-12-03 起**常显**（不再随 Cast Shadow 隐藏，`LightEditor.cpp`），
+对方向光而言拖它不会有任何效果 → **已实施**：`LightEditor` 在 `lc->type < 0.5f`（方向光）时
+`BeginDisabled` 置灰该滑块，并用新语言键 `component_light_shadow_bias_dir_hint`
+提示"偏置由 texel 在接收侧自动换算，此处值被忽略（点光/聚光使用此值）"。

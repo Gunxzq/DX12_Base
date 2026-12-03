@@ -98,17 +98,26 @@ void RegisterLightEditor() {
             }
             // 2026-12-03：ShadowBias **常显**——此前随 Cast Shadow 关闭而隐藏，
             //   表现为"找不到阴影参数"。现在关闭时置灰（BeginDisabled），语义更直观。
+            // 2026-12-03 追加：**方向光的 bias 由 LightManager 按 texel 自动换算**（接收侧容差，
+            //   见 LightManager.cpp 的 RebuildShadowConstants / ShadowSampling.hlsl），卡片值会被忽略
+            //   → 方向光时置灰并给出说明，避免"拖了没反应"的误导。点光/聚光仍以卡片值为准。
+            const bool directionalLight = lc->type < 0.5f;
             ImGui::Text(EditorStrings::Get("component_light_shadow_bias", "Shadow Bias"));
             ImGui::SameLine(120);
             ImGui::PushItemWidth(160);
-            ImGui::BeginDisabled(!castShadow);
+            ImGui::BeginDisabled(!castShadow || directionalLight);
             ImGui::SliderFloat("##ShadowBias", &lc->shadowBias, 0.0f, 0.1f, "%.4f");
             ImGui::EndDisabled();
             ImGui::PopItemWidth();
             if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%s", EditorStrings::Get(
-                                             "component_light_shadow_bias_hint",
-                                             "深度偏置：越大越不容易产生自阴影痤疮，但会加重 peter-panning（仅 Cast Shadow 开启时生效）"));
+                ImGui::SetTooltip(
+                    "%s", directionalLight
+                              ? EditorStrings::Get("component_light_shadow_bias_dir_hint",
+                                                   "Directional light: bias is auto-derived from texel size on the "
+                                                   "receiver side, this value is ignored (point/spot lights use it)")
+                              : EditorStrings::Get(
+                                    "component_light_shadow_bias_hint",
+                                    "深度偏置：越大越不容易产生自阴影痤疮，但会加重 peter-panning（仅 Cast Shadow 开启时生效）"));
             }
 
             ImGui::Unindent(16.0f);

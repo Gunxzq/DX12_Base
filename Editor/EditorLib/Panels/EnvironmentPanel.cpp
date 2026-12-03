@@ -5,11 +5,16 @@
 #include "Renderer/Effects/Bloom/BloomManager.h"
 #include "Renderer/Effects/SSR/SsrManager.h"
 #include "Renderer/Effects/Taa/TaaManager.h"
+#include "Renderer/Environment/EnvironmentLayer.h"      // 大气环境层（雾/天气统一入口）
+#include "Renderer/Environment/Fog/FogManager.h"        // 雾参数（Params 完整类型）
+#include "Renderer/Environment/Weather/WeatherManager.h" // 天气参数（RainParams/LightningParams）
 #include "Renderer/RHI/D3D12DeviceContext.h"
+#include "Renderer/Scene/LightManager/LightManager.h"    // 环境光（SetAmbientLight 会置脏）
 #include "ThirdParty/imgui/imgui.h"
 #include <cmath>
 
 using namespace DX12Engine::Renderer;
+using namespace DX12Engine::Renderer::Environment; // EnvironmentLayer 位于此层命名空间
 
 namespace {
 
@@ -106,6 +111,119 @@ void EnvironmentPanel::Draw(float deltaTime) {
     ImGui::TextDisabled(
         "%s", S("rs_hint_live", "Changes apply immediately and are saved into the scene file (sceneEnvironment.hdr)"));
     ImGui::Separator();
+
+    // ── 0. 光照与大气（环境光：写入 LightManager 并置脏，上传发生在场景数据同步点）──
+    SectionHeader("env_section_lighting", "Lighting & Atmosphere");
+    {
+        auto &lightMgr = LightManager::GetInstance();
+        const DirectX::XMFLOAT4 ambient = lightMgr.GetAmbientLight();
+        float rgb[3] = {ambient.x, ambient.y, ambient.z};
+        ImGui::TextUnformatted(S("env_ambient", "Ambient light"));
+        if (ImGui::ColorEdit3("##env_ambient_color", rgb, ImGuiColorEditFlags_NoLabel))
+            lightMgr.SetAmbientLight({rgb[0], rgb[1], rgb[2], ambient.w});
+
+        float intensity = ambient.w;
+        if (RowFloat("env_ambient_intensity", "Ambient intensity", "##env_ambient_intensity", &intensity, 0.01f, 0.0f,
+                     8.0f, "%.2f"))
+            lightMgr.SetAmbientLight({ambient.x, ambient.y, ambient.z, intensity});
+
+        ImGui::TextDisabled("%s", S("env_ambient_note",
+                                    "Applies via LightManager (dirty-marked); uploaded at the scene-data sync point."));
+    }
+
+    // ── 0b. 雾（含第二层高度雾与贴地雾；数据归 FogManager，随场景保存）──
+    SectionHeader("env_section_fog", "Fog");
+    {
+        auto &fogMgr = EnvironmentLayer::Get().Fog();
+        FogManager::Params p = fogMgr.GetParams(); // 值拷贝：逐项编辑后一次性 SetParams
+        bool changed = false;
+
+        float color[3] = {p.color.x, p.color.y, p.color.z};
+        ImGui::TextUnformatted(S("env_fog_color", "Fog color"));
+        if (ImGui::ColorEdit3("##env_fog_color", color, ImGuiColorEditFlags_NoLabel)) {
+            p.color = {color[0], color[1], color[2]};
+            changed = true;
+        }
+
+        changed |= RowFloat("env_fog_density", "Density", "##env_fog_density", &p.density, 0.001f, 0.0f, 0.2f, "%.3f");
+        changed |= RowFloat("env_fog_start", "Start distance", "##env_fog_start", &p.startDistance, 0.5f, 0.0f, 500.0f,
+                            "%.1f");
+        changed |= RowFloat("env_fog_end", "End distance", "##env_fog_end", &p.endDistance, 1.0f, 1.0f, 2000.0f,
+                            "%.1f");
+        changed |= RowFloat("env_fog_hbase", "Height base", "##env_fog_hbase", &p.heightBase, 0.5f, -50.0f, 500.0f,
+                            "%.1f");
+        changed |= RowFloat("env_fog_hfall", "Height falloff", "##env_fog_hfall", &p.heightFalloff, 0.005f, 0.0f, 1.0f,
+                            "%.3f");
+        changed |= RowFloat("env_fog_hscale", "Height density x", "##env_fog_hscale", &p.heightDensityScale, 0.01f,
+                            0.0f, 2.0f, "%.2f");
+        changed |= RowFloat("env_fog_sun", "Sun scatter", "##env_fog_sun", &p.sunScatter, 0.01f, 0.0f, 4.0f, "%.2f");
+        changed |= RowFloat("env_fog_aniso", "Anisotropy g", "##env_fog_aniso", &p.anisotropy, 0.01f, -0.95f, 0.95f,
+                            "%.2f");
+        changed |= RowFloat("env_fog_maxview", "Max view distance", "##env_fog_maxview", &p.maxViewDistance, 1.0f, 0.0f,
+                            5000.0f, "%.0f");
+
+        changed |= RowCheckbox("env_fog_mist", "Ground mist", "##env_fog_mist", &p.mistEnabled);
+        if (p.mistEnabled) {
+            changed |= RowFloat("env_fog_mist_h", "  Mist height", "##env_fog_mist_h", &p.mistHeight, 0.1f, 0.1f, 20.0f,
+                                "%.1f");
+            changed |= RowFloat("env_fog_mist_d", "  Mist density", "##env_fog_mist_d", &p.mistDensity, 0.05f, 0.0f,
+                                6.0f, "%.2f");
+            changed |= RowFloat("env_fog_mist_s", "  Mist noise scale", "##env_fog_mist_s", &p.mistNoiseScale, 0.01f,
+                                0.01f, 2.0f, "%.2f");
+        }
+
+        changed |= RowCheckbox("env_fog_layer", "Second height layer", "##env_fog_layer", &p.mistLayerEnabled);
+        if (p.mistLayerEnabled) {
+            changed |= RowFloat("env_fog_layer_d", "  Layer density", "##env_fog_layer_d", &p.mistLayerDensity, 0.005f,
+                                0.0f, 0.5f, "%.3f");
+            changed |= RowFloat("env_fog_layer_f", "  Layer falloff", "##env_fog_layer_f", &p.mistLayerFalloff, 0.01f,
+                                0.0f, 1.0f, "%.2f");
+            changed |= RowFloat("env_fog_layer_c", "  Layer tint", "##env_fog_layer_c", &p.mistLayerColorMix, 0.01f, 0.0f,
+                                1.0f, "%.2f");
+        }
+
+        if (changed)
+            fogMgr.SetParams(p);
+        ImGui::TextDisabled("%s", S("env_fog_note", "Saved with the scene (sceneEnvironment.fog)."));
+    }
+
+    // ── 0c. 天气（雨 / 地表湿度 / 闪电；数据归 WeatherManager，随场景保存）──
+    SectionHeader("env_section_weather", "Weather");
+    {
+        auto &weatherMgr = EnvironmentLayer::Get().Weather();
+        WeatherManager::RainParams rain = weatherMgr.GetRainParams();
+        bool rainChanged = false;
+        rainChanged |= RowCheckbox("env_rain", "Rain", "##env_rain", &rain.enabled);
+        rainChanged |= RowFloat("env_rain_intensity", "Rain intensity", "##env_rain_intensity", &rain.intensity, 0.01f,
+                                0.0f, 1.0f, "%.2f");
+        rainChanged |= RowFloat("env_rain_speed", "Fall speed", "##env_rain_speed", &rain.fallSpeed, 0.5f, 1.0f, 60.0f,
+                                "%.1f");
+        rainChanged |= RowFloat("env_rain_wind", "Wind angle", "##env_rain_wind", &rain.windAngle, 0.01f, 0.0f, 1.5f,
+                                "%.2f");
+        rainChanged |= RowFloat("env_rain_len", "Streak length", "##env_rain_len", &rain.streakLength, 0.05f, 0.1f, 10.0f,
+                                "%.2f");
+        rainChanged |= RowFloat("env_rain_opacity", "Rain opacity", "##env_rain_opacity", &rain.opacity, 0.01f, 0.0f,
+                                1.0f, "%.2f");
+        if (rainChanged)
+            weatherMgr.SetRainParams(rain);
+
+        float wetness = weatherMgr.GetWetness();
+        if (RowFloat("env_wetness", "Surface wetness", "##env_wetness", &wetness, 0.01f, 0.0f, 1.0f, "%.2f"))
+            weatherMgr.SetWetness(wetness);
+
+        // 闪电：参数是状态机输入（每帧 TickLightning 消费），就地修改即可
+        auto &lightning = weatherMgr.GetMutableLightningParams();
+        RowCheckbox("env_lightning", "Lightning", "##env_lightning", &lightning.enabled);
+        if (lightning.enabled) {
+            RowFloat("env_lightning_mul", "  Intensity x", "##env_lightning_mul", &lightning.intensityMul, 0.05f, 1.0f,
+                     6.0f, "%.2f");
+            RowFloat("env_lightning_min", "  Min interval (s)", "##env_lightning_min", &lightning.minInterval, 0.5f, 1.0f,
+                     120.0f, "%.1f");
+            RowFloat("env_lightning_max", "  Max interval (s)", "##env_lightning_max", &lightning.maxInterval, 0.5f, 1.0f,
+                     300.0f, "%.1f");
+        }
+        ImGui::TextDisabled("%s", S("env_weather_note", "Saved with the scene (sceneEnvironment.weather)."));
+    }
 
     // ── 1. 曝光与色调映射（HDR 已锁死，无开关）──
     SectionHeader("rs_section_exposure", "Exposure & Tonemap (HDR locked on)");

@@ -5,6 +5,7 @@
 #include "Logger/Logger.h"
 #include "Renderer/CullingLayer/CullingLayer.h"
 #include "Renderer/Effects/Hzb/HzbManager.h"
+#include "Renderer/Environment/EnvironmentLayer.h" // 大气环境层（统一入口：雾的最大可见距离）
 #include "Renderer/Environment/Fog/FogManager.h" // 雾的最大可见距离 → CullParams.maxViewDistance（阶段一截断）
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Scene/LightManager/LightManager.h"
@@ -114,7 +115,7 @@ void Editor::RegisterEditorCullingSystem() {    SystemRegistry::Register(
                  params.batchCount = static_cast<uint32_t>(m_frameDrawCommands.size());
                  // 2026-12-03：雾的最大可见距离 → 阶段一对**主视口**做距离截断（0 = 禁用）。
                  //   与解析雾的 falloff 同源（FogManager），保证"雾吞掉多远，绘制列表就砍到多远"。
-                 params.maxViewDistance = DX12Engine::Renderer::FogManager::GetInstance().GetMaxViewDistance();
+                 params.maxViewDistance = DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Fog().GetMaxViewDistance();
 
                  // 2026-11-01：Upload 签名是 (params, CullDataCount, segmentCount, drawCommandsCount)，
                  // 此前漏传 params（构造完即丢弃）→ 退化成 3 实参调用。

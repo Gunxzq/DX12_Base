@@ -3,6 +3,7 @@
 #include "DebugUI/DebugUIManager.h"
 #include "Framework/SystemRegistry.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
+#include "Renderer/Environment/EnvironmentLayer.h" // 大气环境层（统一入口：雾 CB 地址）
 #include "Renderer/Environment/Fog/FogManager.h" // 解析雾常量地址（天空 slot 4 / b3）
 #include "Renderer/Pipeline/SkyRenderer.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
@@ -417,7 +418,7 @@ void EditorViewport::RegisterRenderSystems() {
                  m_skyRenderer->SetIntensity(skyMgr.GetIntensity());
                  // 解析雾（slot 4, b3）：天空只在地平线带融雾，与 lighting/water 共用同一套参数
                  m_skyRenderer->BeginFrame(cmdList, passCBAddr, skyMgr.GetCubeSRV(),
-                                           DX12Engine::Renderer::FogManager::GetInstance().GetCBAddress());
+                                           DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Fog().GetCBAddress());
                  m_skyRenderer->DrawSky(cmdList, skyMgr.GetGeometry(), skyMgr.GetObjectCBAddress());
                  m_skyRenderer->EndFrame();
 

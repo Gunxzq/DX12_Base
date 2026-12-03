@@ -116,7 +116,7 @@ bool Editor::Initialize() {
             // 环境贴图 fallback（黑色 Cubemap，无天空盒时反射为黑）
             DX12Engine::Renderer::SkyboxManager::GetInstance().SetFallbackCubeSRV(blankTex.GetBlackCubeSRV());
             // 水环境贴图 fallback（黑色 Cubemap，无环境贴图时水面反射为黑）
-            DX12Engine::Renderer::WaterManager::GetInstance().SetEnvironmentMap(blankTex.GetBlackCubeSRV());
+            DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Water().SetEnvironmentMap(blankTex.GetBlackCubeSRV());
             m_context->Logging->Info("[Editor] BlankTextureProvider initialized (white2D + blackCube)");
         } else {
             m_context->Logging->Warn("[Editor] BlankTextureProvider initialization failed");
@@ -175,7 +175,7 @@ bool Editor::Initialize() {
     // 初始化雾管理器（2026-12-03）：解析雾（降级档）+ 未来 Froxel 体积雾共用一套参数。
     // 常量走自带 UPLOAD 环缓冲；lighting/sky/water 的根签名 b3 直接绑它的地址。
     {
-        auto &fogMgr = DX12Engine::Renderer::FogManager::GetInstance();
+        auto &fogMgr = DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Fog();
         if (fogMgr.Initialize(m_context->DeviceContext->GetDevice()))
             m_context->Logging->Info("[Editor] FogManager initialized（解析雾 = 降级档，最大可见距离接入剔除）");
         else
@@ -238,9 +238,9 @@ bool Editor::Initialize() {
     // 初始化大气环境层（2026-12-03：层负责其内部模块的初始化 —— 雾/天气/水）
     DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Initialize(m_context->DeviceContext->GetDevice());
     // 岸线渐隐距离（深度空间，>0 时 water.hlsl 采样场景深度做岸线渐隐）
-    WaterManager::GetInstance().SetFadeRange(2.0f);
+    DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Water().SetFadeRange(2.0f);
     // 世界 UV 平铺（worldPos.xz * UVTiling——纹理跨块连续；0.01 ≈ 每 100 世界单位一个纹理周期）
-    WaterManager::GetInstance().SetUVTiling(0.01f);
+    DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Water().SetUVTiling(0.01f);
     m_context->Logging->Info("[Editor] WaterManager initialized");
 
     // 初始化 GridManager（全局网格单例）
@@ -730,20 +730,18 @@ bool Editor::Initialize() {
                             }
                         }
 
-                        // 从场景环境恢复环境光（Clear 后 ambient 被清零）
-                        auto env = m_context->SceneMgr->GetEnvironment();
-                        if (!env.ambientLight.empty()) {
-                            lightMgr->SetAmbientLight(
-                                {env.ambientLight[0], env.ambientLight[1], env.ambientLight[2], env.ambientLight[3]});
-                        }
+                        // 环境光（2026-12-03 单向数据流）：**不再**从场景描述回灌。
+                        //   运行期唯一来源是 LightManager 自己的 m_ambientLight（ResetLightData 会自恢复）；
+                        //   场景描述只在场景加载时由 SceneConstructor 注入一次。
+                        //   （此前这里每帧回灌 → 面板/运行时改的环境光会被立即覆盖。）
 
                         uint64_t completedFence = m_context->GetFenceValue(D3D12_COMMAND_LIST_TYPE_DIRECT);
                         lightMgr->UpdateAndUpload(m_context->GetNextFence(), completedFence, camera);
                     }
                 }
 
-                WaterManager::GetInstance().CollectFromECS(registry);
-                WaterManager::GetInstance().UpdateAndUpload(m_context->GetNextFence(),
+                DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Water().CollectFromECS(registry);
+                DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Water().UpdateAndUpload(m_context->GetNextFence(),
                                                             m_context->GetCompletedFence());
                 GridManager::GetInstance().UpdateAndUpload(m_context->GetNextFence(), camera.ViewProjMatrix,
                                                            camera.Position);

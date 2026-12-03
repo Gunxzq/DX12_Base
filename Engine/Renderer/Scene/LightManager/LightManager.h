@@ -77,6 +77,10 @@ public:
 
     void SetDirectionalLight(const Light &light, uint32_t index = 0);
     void SetAmbientLight(const DirectX::XMFLOAT4 &light);
+    /// 环境光只读访问（2026-12-03）：供环境属性卡显示与回写。
+    ///   **单向数据流**：运行期唯一来源是本成员（`SetAmbientLight` 写入）；场景描述只在加载时注入一次，
+    ///   `ResetLightData()` 会用它恢复常量，绝不再从场景描述反向覆盖。
+    const DirectX::XMFLOAT4 &GetAmbientLight() const { return m_ambientLight; }
     /// 设置方向光阴影正交盒中心（2026-08-13：固定到场景中心——替代"每帧跟随相机"，
     /// 消除相机移动时阴影贴图内容逐帧变化导致的频闪 + 盒内背景误判黑块）
     void SetShadowCenter(const DirectX::XMFLOAT3 &center) {
@@ -222,6 +226,9 @@ private:
     // 脏标记
     bool m_lightDirty = true;
     float m_lightningFactor = 1.0f; // 闪电闪光倍率（2026-12-03；重建灯光常量时放大方向光）
+    /// 环境光（2026-12-03）：**运行期唯一来源**。`ResetLightData()` 的 memset 会清空常量，
+    ///   这里保存一份，重置后回填；场景描述只在加载时注入一次（单向数据流）。
+    DirectX::XMFLOAT4 m_ambientLight = {0.05f, 0.05f, 0.1f, 1.0f};
     bool m_shadowDirty = true;
 
     // 阴影标志（写入 LightConstants.Pad[0]；由 Editor 光照 pass 前设置，

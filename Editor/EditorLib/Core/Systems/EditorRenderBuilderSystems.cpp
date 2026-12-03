@@ -14,7 +14,8 @@
 #include "Renderer/RHI/D3D12DeviceContext.h" // m_context->DeviceContext 完整类型（GetDevice/GetCommandManager）
 #include "Renderer/RenderItemBuilder/OpaqueRenderItemBuilder.h"
 #include "Renderer/Scene/LightManager/LightManager.h" // 阴影盒半宽（GetShadowDistance）传给阴影构建器
-#include "Renderer/Environment/Fog/FogManager.h"          // 雾最大可见距离（GetMaxViewDistance）→ 阴影段裁剪
+#include "Renderer/Environment/EnvironmentLayer.h"          // 大气环境层（统一入口：雾的最大可见距离）
+#include "Renderer/Environment/Fog/FogManager.h"            // 雾：完整类型（GetMaxViewDistance）
 #include "Renderer/RenderItemBuilder/TRenderQueue.h"
 #include "Renderer/RenderItemBuilder/WaterRenderItemBuilder.h"
 #include "Scene/EditorSceneManager.h"
@@ -54,7 +55,7 @@ void Editor::RegisterEditorBuilderSystems() {
             // 雾最大可见距离：仅对"显式声明了可见距离"（cullDistance>0）的实体做 min 收紧；
             //   地形/map 块/程序化地面/水没有 cullDistance → 天然豁免，不会被雾剔出空洞。
             m_opaqueBuilder->SetMaxViewDistance(
-                DX12Engine::Renderer::FogManager::GetInstance().GetMaxViewDistance());
+                DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Fog().GetMaxViewDistance());
             m_opaqueBuilder->SetLODSystem(m_context->LODSystem);
 
             // §4.1b/c/d：缓存表 CRUD 驱动（实体增删改时 MarkDirty，见 SceneConstructor/SceneManager/
@@ -105,7 +106,7 @@ void Editor::RegisterEditorBuilderSystems() {
                 // 雾的最大可见距离：与主视口剔除同一个数值（FogManager 单一来源）→ 雾吞掉多远，
                 //   阴影段的投射体就收到多远，避免给看不见的远处几何白算阴影。
                 m_shadowBuilder->SetMaxViewDistance(
-                    DX12Engine::Renderer::FogManager::GetInstance().GetMaxViewDistance());
+                    DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Fog().GetMaxViewDistance());
             }
         })
         .AlwaysRun()

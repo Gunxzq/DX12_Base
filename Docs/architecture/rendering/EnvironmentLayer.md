@@ -73,7 +73,7 @@ auto &layer = sceneMgr->GetAtmosphereLayer();   // 注意：GetEnvironment() 返
 | 层骨架 + `AtmosphereParams` + 初始化职责 | **✅ 完成** |
 | `SceneManager::GetAtmosphereLayer()` 入口 | **✅ 完成** |
 | `EditorRenderPipelineSystems.cpp` 的 8 处消费点改走层 | **✅ 完成** |
-| 其余文件（`SceneConstructor` / `EditorViewport` / `EditorRenderCulling/Builder` / `EditorSceneManager` / `Game`） | **⏳ 仍直接取单例**：行为等价（层只是同一单例的转发），可增量替换，无需一次性大改 |
+| 其余文件（`SceneConstructor` / `EditorViewport` / `EditorRenderCulling/Builder` / `EditorSceneManager` / `Editor.cpp` / `GameRenderPipeline`） | **✅ 已全收敛（2026-12-03）**：上层 19 处 `XxxManager::GetInstance()` 全部改为 `EnvironmentLayer::Get().Fog()/Weather()/Water()`；全库仅剩三个管理器**自身实现文件**内的 `GetInstance()`（自引用，正常） |
 | 天气渐变状态机、雨天跳过 CSM 的 dispatch/pass | **⏳ 未做**（属消费者侧改造，见 `Priority_20261203.md` 风格的分级） |
 
 > 命名冲突提醒：`SceneManager::GetEnvironment()` 早已存在（返回场景描述的 `EnvironmentDesc`），

@@ -26,7 +26,9 @@
 #include "Renderer/PipelineLayer/ShaderRoute.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Scene/SkyboxManager.h"
-#include "Renderer/Environment/Fog/FogManager.h" // 场景 sceneEnvironment.fog → FogManager（雾参数唯一来源）
+#include "Renderer/Environment/EnvironmentLayer.h" // 大气环境层（统一入口：Fog/Weather/Water）
+#include "Renderer/Scene/LightManager/LightManager.h" // 环境光注入（加载时一次，单向数据流）
+#include "Renderer/Environment/Fog/FogManager.h"    // 雾：完整类型（SetParams 等）
 #include "Renderer/Effects/AutoExposure/AutoExposureManager.h" // 场景 sceneEnvironment.hdr.autoExposure → 自动曝光参数
 #include "Renderer/Effects/Bloom/BloomManager.h"               // 场景 sceneEnvironment.hdr.bloom → 泛光参数
 #include "Renderer/Environment/Weather/WeatherManager.h" // 场景 sceneEnvironment.weather → WeatherManager（雨参数唯一来源）
@@ -340,7 +342,7 @@ void SceneConstructor::OnDependenciesLoaded() {
 
                     auto cubeSRV = Renderer::SkyboxManager::GetInstance().GetCubeSRV();
                     if (cubeSRV.ptr != 0) {
-                        Renderer::WaterManager::GetInstance().SetEnvironmentMap(cubeSRV);
+                        Renderer::Environment::EnvironmentLayer::Get().Water().SetEnvironmentMap(cubeSRV);
                         log->Info("[SceneConstructor] Environment map injected into WaterManager");
                     }
                 } else {
@@ -396,7 +398,7 @@ void SceneConstructor::OnDependenciesLoaded() {
         fp.sunScatter = fd.sunScatter;
         fp.anisotropy = fd.anisotropy;
         fp.maxViewDistance = fd.maxViewDistance;
-        DX12Engine::Renderer::FogManager::GetInstance().SetParams(fp);
+        DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Fog().SetParams(fp);
     }
 
     // 天气（2026-12-03）：场景级 `sceneEnvironment.weather.rain` → WeatherManager（**雨参数唯一来源**）。
@@ -414,9 +416,9 @@ void SceneConstructor::OnDependenciesLoaded() {
         rp.streakWidth = rd.streakWidth;
         rp.opacity = rd.opacity;
         rp.fadeNDC = rd.fadeNDC;
-        DX12Engine::Renderer::WeatherManager::GetInstance().SetRainParams(rp);
+        DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Weather().SetRainParams(rp);
         // 地表湿润度（与雨独立）：光照 PS 读它做"湿地面"
-        DX12Engine::Renderer::WeatherManager::GetInstance().SetWetness(m_desc.sceneEnvironment.weather.wetness);
+        DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Weather().SetWetness(m_desc.sceneEnvironment.weather.wetness);
     }
 
     // 场景级 HDR / 曝光 / 泛光（2026-12-03）：从 `sceneEnvironment.hdr` 应用到渲染侧。
@@ -472,6 +474,15 @@ void SceneConstructor::OnDependenciesLoaded() {
         bp.intensity = h.bloom.intensity;
         bp.upsampleWeight = h.bloom.upsampleWeight;
         DX12Engine::Renderer::BloomManager::GetInstance().SetParams(bp);
+    }
+
+    // 环境光（2026-12-03 单向数据流）：**只在加载时注入一次** LightManager，此后运行期由它持有。
+    //   运行中不再从场景描述回灌（否则面板/运行时的修改会被每帧覆盖）；
+    //   场景保存时以 LightManager::GetAmbientLight() 为准回写（见 EditorSceneManager 导出）。
+    if (!m_desc.sceneEnvironment.ambient.ambientLight.empty()) {
+        const auto &ambient = m_desc.sceneEnvironment.ambient.ambientLight;
+        DX12Engine::Renderer::LightManager::GetInstance().SetAmbientLight(
+            {ambient[0], ambient[1], ambient[2], ambient.size() > 3 ? ambient[3] : 1.0f});
     }
     sceneData->waterBlocks = m_desc.waterBlocks; // 水块（邻接 Sea 合并——程序化水面四边形）
 

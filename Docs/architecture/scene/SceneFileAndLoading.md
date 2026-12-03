@@ -535,3 +535,34 @@ JSON 文件（$schema + 键顺序 + hash）
 | `materials` | ✅ 非空时写入 | |
 | `entities` | ✅ 始终写入 | |
 | `hash` | ✅ 自动计算写入 | SaveToFile 中计算 FNV-1a 64-bit |
+
+## 附：`Content/Scenes` 文件校验与清理（2026-12-03）
+
+**校验方法**：`Schemas/scene.schema.json`（顶层 required = `version` / `entities`）+ JSON 合法性 +
+按各文件自己的 `baseURL` 解析 `dependencies`/`materials` 里的 `*.dxmesh` / `*.dds` 引用是否存在。
+
+| 文件 | 结构 | 引用 | 处置 |
+|:--|:--|:--|:--|
+| `async_test.scene.json` | version=1，8 实体，含 `blockConfig` | 4/4 存在 | ✅ **保留**（`GameWorld.cpp:45` 引用） |
+| `simple_test.scene.json` | 3 实体 | 3/3 存在 | ✅ **保留** |
+| `mini_city.scene.json` | 4 实体 | 6/7（缺 `Textures/Sky.dds`） | ⚠️ **保留**：可加载，但天空盒纹理缺失（降级表现） |
+| `mini_city.scene.json.bak` | 与 mini_city 同 | — | 🗑 **清理**：备份文件，非可加载场景 |
+| `shadow_diag.scene.json` | 4 实体 | 6/6 | 🗑 **清理**：属"直绘诊断"时代场景，对应直绘路径已删除，用途失效 |
+| `shadow_test.scene.json` | 51 实体 | 8/9（缺 `sphere.dxmesh`） | 🗑 **清理**：13 个球体无本体/无阴影（既有已知缺陷场景） |
+
+**注意**：`Content/` 在 `.gitignore` 中被忽略（`.gitignore:48`），这批文件**不受版本控制**，
+直接删除不可恢复 → 清理采用**移出而非销毁**：三份文件现存于 `Content/_obsolete_scenes/`，
+确认无用后可手动删除该目录。
+
+## 附：环境光（`sceneEnvironment.ambient`）的读写语义（2026-12-03 定案）
+
+环境光是**运行期自行设置**的参数，**不参与任何计算推导**；场景文件只承担两个角色：
+
+| 角色 | 方向 | 落点 |
+|:--|:--|:--|
+| 加载初值 | 场景文件 → 运行时，**仅一次** | `SceneConstructor` → `LightManager::SetAmbientLight` |
+| 保存快照 | 运行时 → 场景文件 | `EditorSceneManager::ExportToDescription` 读 `LightManager::GetAmbientLight()` |
+
+运行期唯一来源是 `LightManager::m_ambientLight`：`SetAmbientLight` 写入它（面板/API 均可），
+`ResetLightData()` 的 `memset(m_lightConstants)` 之后由它回填；**任何时刻都不再从场景描述反向覆盖**。
+此前的 bug 正是 `Editor.cpp` 的灯光重建块每帧回灌 `sceneEnvironment.ambient`，把面板改动冲掉。

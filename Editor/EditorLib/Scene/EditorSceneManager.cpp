@@ -28,7 +28,8 @@
 #include "Renderer/Scene/CameraManager.h"
 #include "Renderer/Scene/LightManager/LightManager.h"
 #include "Renderer/Scene/SkyboxManager.h"
-#include "Renderer/Environment/Fog/FogManager.h" // 导出场景时回写雾参数（sceneEnvironment.fog）
+#include "Renderer/Environment/EnvironmentLayer.h" // 大气环境层（统一入口：Fog/Weather/Water）
+#include "Renderer/Environment/Fog/FogManager.h"    // 雾：完整类型（GetParams 回写用）
 #include <cmath>                                 // std::exp2（HDR 回写时从 GetHdrExposure 反推基础曝光）
 #include "Renderer/Environment/Weather/WeatherManager.h" // 导出场景时回写天气/雨参数（sceneEnvironment.weather）
 #include "Renderer/Environment/Water/WaterManager.h"
@@ -413,7 +414,7 @@ Resource::SceneDescription EditorSceneManager::ExportToDescription() const {
     // 雾（2026-12-03）：从 FogManager（雾参数的唯一来源）回写场景文件，
     //   保证"场景里调参 → 保存 → 再加载"闭环；保存后可直接在 JSON 里改 density/maxViewDistance 等。
     {
-        const auto &fp = DX12Engine::Renderer::FogManager::GetInstance().GetParams();
+        const auto &fp = DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Fog().GetParams();
         auto &fd = desc.sceneEnvironment.fog;
         fd.enabled = fp.enabled;
         fd.color = {fp.color.x, fp.color.y, fp.color.z};
@@ -431,7 +432,7 @@ Resource::SceneDescription EditorSceneManager::ExportToDescription() const {
     // 天气（2026-12-03）：从 WeatherManager（雨参数的唯一来源）回写 sceneEnvironment.weather.rain，
     //   保证"场景里调雨 → 保存 → 再加载"闭环。
     {
-        const auto &rp = DX12Engine::Renderer::WeatherManager::GetInstance().GetRainParams();
+        const auto &rp = DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Weather().GetRainParams();
         auto &rd = desc.sceneEnvironment.weather.rain;
         rd.enabled = rp.enabled;
         rd.intensity = rp.intensity;
@@ -444,7 +445,7 @@ Resource::SceneDescription EditorSceneManager::ExportToDescription() const {
         rd.opacity = rp.opacity;
         rd.fadeNDC = rp.fadeNDC;
         // 地表湿润度（与雨独立）
-        desc.sceneEnvironment.weather.wetness = DX12Engine::Renderer::WeatherManager::GetInstance().GetWetness();
+        desc.sceneEnvironment.weather.wetness = DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Weather().GetWetness();
     }
 
     // HDR / 曝光 / 泛光（2026-12-03）：从 DeviceContext 回写 `sceneEnvironment.hdr`，闭合"改 → 存 → 载"。
@@ -1186,7 +1187,7 @@ void EditorSceneManager::ApplyTabState(size_t index) {
     Renderer::LightManager::GetInstance().Clear();
     m_sceneMgr->SetSkybox({});
     m_sceneMgr->SetEnvironment({});
-    Renderer::WaterManager::GetInstance().SetEnvironmentMap({});
+    Renderer::Environment::EnvironmentLayer::Get().Water().SetEnvironmentMap({});
 
     // 2. Rebuild 全局管理器状态
     m_sceneMgr->SetSkybox(snap.skybox);
@@ -1198,7 +1199,7 @@ void EditorSceneManager::ApplyTabState(size_t index) {
         // 将环境贴图注入 WaterManager
         auto cubeSRV = Renderer::SkyboxManager::GetInstance().GetCubeSRV();
         if (cubeSRV.ptr != 0) {
-            Renderer::WaterManager::GetInstance().SetEnvironmentMap(cubeSRV);
+            Renderer::Environment::EnvironmentLayer::Get().Water().SetEnvironmentMap(cubeSRV);
         }
     }
 
@@ -1281,10 +1282,12 @@ bool EditorSceneManager::SceneSnapshot::SaveTo(const std::filesystem::path &path
         j["skybox"] = std::move(sb);
     }
 
-    // environment
-    if (!environment.ambientLight.empty()) {
+    // environment（2026-12-03 单向数据流）：环境光以 **LightManager 运行期值** 为准导出，
+    //   而不是读场景描述里的旧值——否则"改了环境光却不保存/保存旧值"。
+    {
+        const auto &ambient = DX12Engine::Renderer::LightManager::GetInstance().GetAmbientLight();
         nlohmann::json env;
-        env["ambientLight"] = environment.ambientLight;
+        env["ambientLight"] = {ambient.x, ambient.y, ambient.z, ambient.w};
         j["environment"] = std::move(env);
     }
 

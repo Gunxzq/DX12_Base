@@ -88,8 +88,13 @@ struct HdrDesc {
 | 场景导出回写（改 → 存 → 载闭环） | **✅ 已实施**：`EditorSceneManager::ExportToDescription` 从 DeviceContext 读回写（`GetHdrExposure()/2^EV` 反推基础曝光，tonemap operator ↔ 字符串互转） |
 | 面板改名 | **✅ 已实施**：`RenderSettingsPanel` → **`EnvironmentPanel`**（文件/类/窗口名 `Environment###Environment`/语言包键 `environment`/`DockWindowId::Environment`） |
 | TAA / SSR 归属调整 | **✅ 已实施**：改为**引擎全局只读展示**（`ImGui::BeginDisabled` + “edit renderer.json”提示），不再提供会“改了却不保存”的编辑项 |
-| 面板新增 雾/天气/光照 分组 | **⏳ 未做**：当前面板仍是“曝光/自动曝光/泛光 + 只读全局”，雾与天气的控件尚未并入本卡（数据链路已具备：`sceneEnvironment.fog`/`weather` 四端早就闭环） |
+| 面板新增 雾/天气/光照 分组 | **✅ 已实施（2026-12-03）**：新增 **光照与大气**（环境光 → `LightManager::SetAmbientLight`，自带置脏、上传发生在场景数据同步点）、**雾**（`FogManager::Params` 值拷贝逐项编辑 → `SetParams`，含第二层高度雾与贴地雾）、**天气**（`RainParams`/`SetWetness`/`LightningParams`）；三者均即时生效并按既有四端随场景保存 |
+| 环境光的**单向数据流**（2026-12-03 修复） | **✅ 已闭合**：此前每帧从场景描述回灌（`Editor.cpp` 灯光重建块）导致面板改动被立即覆盖。现在：①`LightManager` 自持 `m_ambientLight` 作为**运行期唯一来源**；②`ResetLightData()` 的 `memset` 之后用它回填；③**加载时**由 `SceneConstructor` 注入一次（`sceneEnvironment.ambient`）；④运行中**不再**回灌；⑤导出以 `LightManager::GetAmbientLight()` 为准写回 `sceneEnvironment.ambient` |
+| 归属说明 | 环境光是**运行期自行设置**的参数（API/面板写入），**不参与任何计算推导**；场景文件只承担"加载初值 + 保存快照"两个角色 |
 
 > 说明：曝光/泛光在面板里仍是“改 `DeviceContext` 即时生效”，保存时由场景导出写进 `sceneEnvironment.hdr`——
 > 与 `fog`（`FogManager`）/`weather`（`WeatherManager`）同一套“运行时单例 + 导出回写”模式，不引入第二个真相源。
+
+| 语言包 | **✅ 已补齐（2026-12-03）**：环境卡用到的 **37 个 `env_*` 键**在 `editor_strings_zh-CN.json` / `en-US.json` 中**全部命中**（递归校验 0 缺失）；另新增 `component_light_shadow_bias_dir_hint`（方向光 bias 说明） |
+| 其他"颜色类"参数的双向同步审计 | **✅ 审计通过（2026-12-03）**：逐项检查了 `fog`（色/密度）/`weather`（雨/湿度）/`skybox`（色/强度）/`HDR`（曝光/饱和度/对比度）的写入路径——**均只有单一写入者**（面板或加载注入），未发现除环境光之外的"每帧从场景描述回灌"；光源颜色走 ECS → `LightManager`（ECS 是唯一来源，单向） |
 

@@ -305,6 +305,8 @@ void LightManager::ResetLightData() {
     m_pointLights.clear();
     m_spotLights.clear();
     memset(&m_lightConstants, 0, sizeof(LightConstants));
+    // 环境光不受"清空灯列表"影响：从自有成员回填（单向数据流的运行期来源）
+    m_lightConstants.AmbientLight = m_ambientLight;
     m_lightDirty = true;
     m_shadowDirty = true;
 }
@@ -335,7 +337,8 @@ void LightManager::SetDirectionalLight(const Light &light, uint32_t index) {
 }
 
 void LightManager::SetAmbientLight(const DirectX::XMFLOAT4 &light) {
-    m_lightConstants.AmbientLight = light;
+    m_ambientLight = light;               // 运行期唯一来源
+    m_lightConstants.AmbientLight = light; // 立即写常量（等同步点重建+上传）
     m_lightDirty = true;
 }
 
