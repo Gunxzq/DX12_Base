@@ -29,6 +29,7 @@
 #include "Renderer/Scene/LightManager/LightManager.h"
 #include "Renderer/Scene/SkyboxManager.h"
 #include "Renderer/Effects/Fog/FogManager.h" // 导出场景时回写雾参数（sceneEnvironment.fog）
+#include <cmath>                                 // std::exp2（HDR 回写时从 GetHdrExposure 反推基础曝光）
 #include "Renderer/Effects/Weather/WeatherManager.h" // 导出场景时回写天气/雨参数（sceneEnvironment.weather）
 #include "Renderer/Scene/WaterManager.h"
 #include "Resource/Manager/GeometryResourceManager.h"
@@ -444,6 +445,39 @@ Resource::SceneDescription EditorSceneManager::ExportToDescription() const {
         rd.fadeNDC = rp.fadeNDC;
         // 地表湿润度（与雨独立）
         desc.sceneEnvironment.weather.wetness = DX12Engine::Renderer::WeatherManager::GetInstance().GetWetness();
+    }
+
+    // HDR / 曝光 / 泛光（2026-12-03）：从 DeviceContext 回写 `sceneEnvironment.hdr`，闭合"改 → 存 → 载"。
+    //   TAA/SSR 属引擎全局（renderer.json），这里不写。
+    if (m_context && m_context->DeviceContext) {
+        auto *dc = m_context->DeviceContext;
+        auto &h = desc.sceneEnvironment.hdr;
+
+        const float ev = dc->GetHdrEv();
+        // GetHdrExposure() 返回的是 mHdrExposure × 2^EV，回写必须除回去（与面板显示口径一致）
+        h.exposure = dc->GetHdrExposure() / std::exp2(ev);
+        h.ev = ev;
+        const uint32_t op = dc->GetHdrTonemapOperator();
+        h.tonemap = (op == 1) ? "Reinhard" : (op == 2 ? "Clamp" : "ACES");
+        h.saturation = dc->GetHdrSaturation();
+        h.contrast = dc->GetHdrContrast();
+        h.srgbEncode = dc->IsHdrSrgbEncode();
+        h.debugOverRange = dc->IsHdrDebugOverRange();
+
+        h.autoExposure.enabled = dc->IsHdrAutoExposureEnabled();
+        h.autoExposure.key = dc->GetHdrAutoKey();
+        h.autoExposure.minScale = dc->GetHdrAutoMinScale();
+        h.autoExposure.maxScale = dc->GetHdrAutoMaxScale();
+        h.autoExposure.speedBrighten = dc->GetHdrAutoSpeedBrighten();
+        h.autoExposure.speedDarken = dc->GetHdrAutoSpeedDarken();
+        h.autoExposure.deadbandEV = dc->GetHdrAutoDeadbandEV();
+        h.autoExposure.maxStepEV = dc->GetHdrAutoMaxStepEV();
+
+        h.bloom.enabled = dc->IsHdrBloomEnabled();
+        h.bloom.threshold = dc->GetHdrBloomThreshold();
+        h.bloom.softKnee = dc->GetHdrBloomSoftKnee();
+        h.bloom.intensity = dc->GetHdrBloomIntensity();
+        h.bloom.upsampleWeight = dc->GetHdrBloomUpsampleWeight();
     }
 
     // 2. 还原原始依赖和材质定义（从活跃 Tab 快照中读取，保留 key → 相对路径映射）

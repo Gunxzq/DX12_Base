@@ -7,7 +7,7 @@ class D3D12DeviceContext;
 }
 
 // ========================================================================
-// RenderSettingsPanel — 渲染参数面板（2026-12-02）
+// EnvironmentPanel — 渲染参数面板（2026-12-02）
 //
 // 职责：
 //   - 把此前只能手改 renderer.json 的参数搬到编辑器里，**改完即时生效**
@@ -18,18 +18,18 @@ class D3D12DeviceContext;
 //   - 每帧把当前值推给各管理器（Params 热更新），无需重启
 // ========================================================================
 
-class RenderSettingsPanel : public IEditorPanel {
+class EnvironmentPanel : public IEditorPanel {
 public:
-    RenderSettingsPanel() = default;
-    ~RenderSettingsPanel() override = default;
+    EnvironmentPanel() = default;
+    ~EnvironmentPanel() override = default;
 
-    RenderSettingsPanel(const RenderSettingsPanel &) = delete;
-    RenderSettingsPanel &operator=(const RenderSettingsPanel &) = delete;
+    EnvironmentPanel(const EnvironmentPanel &) = delete;
+    EnvironmentPanel &operator=(const EnvironmentPanel &) = delete;
 
     // ── IEditorPanel ──
-    const char *GetWindowName() const override { return "Render Settings###RenderSettings"; }
-    const char *GetWindowLabelKey() const override { return "render_settings"; }
-    DockWindowId GetDockWindowId() const override { return DockWindowId::RenderSettings; }
+    const char *GetWindowName() const override { return "Environment###Environment"; }
+    const char *GetWindowLabelKey() const override { return "environment"; }
+    DockWindowId GetDockWindowId() const override { return DockWindowId::Environment; }
     DockZone GetDockZone() const override { return DockZone::Right; }
     void Draw(float deltaTime) override;
 

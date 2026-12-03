@@ -7,7 +7,7 @@
 #include "Panels/ConsolePanel.h"
 #include "Panels/FileBrowser.h"
 #include "Panels/OutlinerPanel.h"
-#include "Panels/RenderSettingsPanel.h"
+#include "Panels/EnvironmentPanel.h"
 #include "Preview/PreviewCacheManager.h"
 #include "Preview/PreviewManager.h"
 #include "Preview/PreviewPBRRenderer.h"
@@ -18,14 +18,12 @@
 #include "Renderer/FrameResources/FrameScratchAllocator.h"
 #include "Renderer/Pipeline/LightingRenderer.h"
 #include "Renderer/Pipeline/OpaqueRenderer.h"
-#include "Renderer/Pipeline/ShadowRenderer.h" // 阴影渲染器（2026-08-13 GPU 驱动间接绘制——EditorShadowRenderSystem 复用实体桶数据）
+#include "Renderer/Pipeline/ShadowRenderer.h" // 阴影渲染器（间接绘制：Editor 走 ShadowPipeline::Indirect + ExecuteIndirect）
 #include "Renderer/Pipeline/WaterRenderer.h"
 #include "Renderer/Pipeline/RainRenderer.h" // 雨丝（T1：实例化 + 程序化轮廓，RenderPhase::Transparent）
 #include "Renderer/PipelineLayer/RenderSlotCache.h"
 #include "Renderer/RenderItemBuilder/OpaqueRenderItemBuilder.h"
-// 2026-08-18 阴影渲染暂时不做（用户指示）：ShadowRenderItemBuilder.h 已不存在（无桶迁移），
-// 相关 include/成员/调用全部注释——EditorShadowRenderSystem 停用，阴影图不生成（gHasShadow=0）。
-#include "Renderer/RenderItemBuilder/ShadowRenderItemBuilder.h" // 阴影独立渲染项构建器（2026-12-03 恢复：整几何命令 + 独立段）
+#include "Renderer/RenderItemBuilder/ShadowRenderItemBuilder.h" // 阴影独立渲染项构建器（整几何命令 + 独立段）
 #include "Renderer/Pipeline/BillboardRenderer.h"                   // 公告牌渲染器（VS 展开）
 #include "Renderer/Pipeline/TonemapRenderer.h"                     // HDR → LDR 色调映射（RenderPhase::LdrProcess）
 #include "Renderer/RenderItemBuilder/BillboardRenderItemBuilder.h" // 公告牌（桶模式，shaderType=Billboard）
@@ -106,7 +104,7 @@ private:
     ConsolePanel m_consolePanel;                // 控制台
     OutlinerPanel m_outlinerPanel;              // 场景大纲
     AnimationViewportPanel m_animViewportPanel; // 动画视口（资产级预览）
-    RenderSettingsPanel m_renderSettingsPanel;  // 渲染参数面板（HDR/曝光/Bloom/TAA/SSR 实时调）
+    EnvironmentPanel m_environmentPanel; // 环境属性卡（光照/大气/天气/曝光/泛光；TAA/SSR 为引擎全局只读）
 
     // 资产预览系统
     PreviewManager m_previewManager;

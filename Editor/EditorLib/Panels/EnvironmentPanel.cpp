@@ -1,4 +1,4 @@
-#include "RenderSettingsPanel.h"
+#include "EnvironmentPanel.h"
 
 #include "EditorStrings.h"
 #include "Renderer/Effects/AutoExposure/AutoExposureManager.h"
@@ -49,7 +49,7 @@ bool RowCombo(const char *labelKey, const char *labelFallback, const char *id, i
 
 } // namespace
 
-void RenderSettingsPanel::SyncManagers() {
+void EnvironmentPanel::SyncManagers() {
     if (!m_context)
         return;
 
@@ -93,7 +93,7 @@ void RenderSettingsPanel::SyncManagers() {
     SsrManager::GetInstance().SetConeScale(m_ssrConeScale);
 }
 
-void RenderSettingsPanel::Draw(float deltaTime) {
+void EnvironmentPanel::Draw(float deltaTime) {
     (void)deltaTime;
     if (!m_visible || !m_context)
         return;
@@ -103,7 +103,8 @@ void RenderSettingsPanel::Draw(float deltaTime) {
         return;
     }
 
-    ImGui::TextDisabled("%s", S("rs_hint_live", "Changes apply immediately (no restart)"));
+    ImGui::TextDisabled(
+        "%s", S("rs_hint_live", "Changes apply immediately and are saved into the scene file (sceneEnvironment.hdr)"));
     ImGui::Separator();
 
     // ── 1. 曝光与色调映射（HDR 已锁死，无开关）──
@@ -207,37 +208,39 @@ void RenderSettingsPanel::Draw(float deltaTime) {
         ImGui::EndDisabled();
     }
 
-    // ── 4. TAA（锁死恒开）──
-    SectionHeader("rs_section_taa", "Temporal AA (always on)");
+    // ── 4. TAA（引擎全局：只读展示，不随场景保存）──
+    SectionHeader("rs_section_taa", "Temporal AA (engine-global, read-only)");
     {
+        // 2026-12-03 归属调整：TAA 是**游戏整体**的技术状态（renderer.json 的 taa 段），
+        //   不属于场景美术参数 → 本卡只显示、不提供编辑，避免"改了却没被保存"的误导。
+        ImGui::BeginDisabled();
         float blend = m_context->GetTaaBlendWeight();
-        if (RowFloat("rs_taa_blend", "Blend weight", "##rs_taa_blend", &blend, 0.005f, 0.02f, 0.6f))
-            m_context->SetTaaBlendWeight(blend);
+        RowFloat("rs_taa_blend", "Blend weight", "##rs_taa_blend", &blend, 0.005f, 0.02f, 0.6f);
 
         float sharp = m_context->GetTaaSharpen();
-        if (RowFloat("rs_taa_sharpen", "Sharpen", "##rs_taa_sharpen", &sharp, 0.01f, 0.0f, 1.0f))
-            m_context->SetTaaSharpen(sharp);
+        RowFloat("rs_taa_sharpen", "Sharpen", "##rs_taa_sharpen", &sharp, 0.01f, 0.0f, 1.0f);
 
         float gamma = m_context->GetTaaVarianceGamma();
-        if (RowFloat("rs_taa_vargamma", "Variance clamp gamma", "##rs_taa_vargamma", &gamma, 0.01f, 0.0f, 3.0f))
-            m_context->SetTaaVarianceGamma(gamma);
+        RowFloat("rs_taa_vargamma", "Variance clamp gamma", "##rs_taa_vargamma", &gamma, 0.01f, 0.0f, 3.0f);
 
         float ntol = m_context->GetTaaNormalTol();
-        if (RowFloat("rs_taa_normaltol", "Normal threshold", "##rs_taa_normaltol", &ntol, 0.005f, 0.5f, 1.0f))
-            m_context->SetTaaNormalTol(ntol);
-
-        ImGui::TextDisabled("%s", S("rs_taa_note", "Smaller blend = stronger accumulation (smoother, softer)."));
-    }
-
-    // ── 5. SSR ──
-    SectionHeader("rs_section_ssr", "Screen Space Reflections");
-    {
-        auto &ssrMgr = SsrManager::GetInstance();
-        if (RowFloat("rs_ssr_cone", "Cone jitter (stochastic)", "##rs_ssr_cone", &m_ssrConeScale, 0.01f, 0.0f, 2.0f))
-            ssrMgr.SetConeScale(m_ssrConeScale);
+        RowFloat("rs_taa_normaltol", "Normal threshold", "##rs_taa_normaltol", &ntol, 0.005f, 0.5f, 1.0f);
+        ImGui::EndDisabled();
 
         ImGui::TextDisabled(
-            "%s", S("rs_ssr_note", "Thickness / mip scale are compile-time constants in SSR.hlsl / SsrManager."));
+            "%s", S("rs_taa_note", "Engine-global: edit renderer.json (taa section). Not saved with the scene."));
+    }
+
+    // ── 5. SSR（引擎全局：只读展示）──
+    SectionHeader("rs_section_ssr", "Screen Space Reflections (engine-global, read-only)");
+    {
+        ImGui::BeginDisabled();
+        float cone = m_ssrConeScale;
+        RowFloat("rs_ssr_cone", "Cone jitter (stochastic)", "##rs_ssr_cone", &cone, 0.01f, 0.0f, 2.0f);
+        ImGui::EndDisabled();
+
+        ImGui::TextDisabled(
+            "%s", S("rs_ssr_note", "Engine-global: thickness / mip scale are compile-time constants in SSR.hlsl."));
     }
 
     ImGui::End();

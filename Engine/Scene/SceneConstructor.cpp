@@ -27,6 +27,8 @@
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Scene/SkyboxManager.h"
 #include "Renderer/Effects/Fog/FogManager.h" // 场景 sceneEnvironment.fog → FogManager（雾参数唯一来源）
+#include "Renderer/Effects/AutoExposure/AutoExposureManager.h" // 场景 sceneEnvironment.hdr.autoExposure → 自动曝光参数
+#include "Renderer/Effects/Bloom/BloomManager.h"               // 场景 sceneEnvironment.hdr.bloom → 泛光参数
 #include "Renderer/Effects/Weather/WeatherManager.h" // 场景 sceneEnvironment.weather → WeatherManager（雨参数唯一来源）
 #include "Renderer/Scene/WaterManager.h"
 #include "Renderer/Utils/GeometryGenerator.h"
@@ -415,6 +417,61 @@ void SceneConstructor::OnDependenciesLoaded() {
         DX12Engine::Renderer::WeatherManager::GetInstance().SetRainParams(rp);
         // 地表湿润度（与雨独立）：光照 PS 读它做"湿地面"
         DX12Engine::Renderer::WeatherManager::GetInstance().SetWetness(m_desc.sceneEnvironment.weather.wetness);
+    }
+
+    // 场景级 HDR / 曝光 / 泛光（2026-12-03）：从 `sceneEnvironment.hdr` 应用到渲染侧。
+    //   与编辑器"环境属性卡"走同一条路径（DeviceContext setter + Manager::Params）；
+    //   TAA / SSR / 质量档属引擎全局，仍留在 renderer.json，不参与这里。
+    if (m_context && m_context->DeviceContext) {
+        auto *dc = m_context->DeviceContext;
+        const auto &h = m_desc.sceneEnvironment.hdr;
+
+        dc->SetHdrExposure(h.exposure);
+        dc->SetHdrEv(h.ev);
+        dc->SetHdrSaturation(h.saturation);
+        dc->SetHdrContrast(h.contrast);
+        dc->SetHdrSrgbEncode(h.srgbEncode);
+        dc->SetHdrDebugOverRange(h.debugOverRange);
+
+        // tonemap 字符串 → operator（0=ACES 拟合 1=Reinhard 2=Clamp）
+        uint32_t tonemapOp = 0;
+        if (h.tonemap == "Reinhard")
+            tonemapOp = 1;
+        else if (h.tonemap == "Clamp")
+            tonemapOp = 2;
+        dc->SetHdrTonemapOperator(tonemapOp);
+
+        // 自动曝光：enabled 由 DeviceContext 侧读取，其余参数进 Manager::Params
+        dc->SetHdrAutoExposureEnabled(h.autoExposure.enabled);
+        dc->SetHdrAutoKey(h.autoExposure.key);
+        dc->SetHdrAutoMinScale(h.autoExposure.minScale);
+        dc->SetHdrAutoMaxScale(h.autoExposure.maxScale);
+        dc->SetHdrAutoSpeedBrighten(h.autoExposure.speedBrighten);
+        dc->SetHdrAutoSpeedDarken(h.autoExposure.speedDarken);
+        dc->SetHdrAutoDeadbandEV(h.autoExposure.deadbandEV);
+        dc->SetHdrAutoMaxStepEV(h.autoExposure.maxStepEV);
+        DX12Engine::Renderer::AutoExposureManager::Params ae;
+        ae.key = h.autoExposure.key;
+        ae.minScale = h.autoExposure.minScale;
+        ae.maxScale = h.autoExposure.maxScale;
+        ae.speedBrighten = h.autoExposure.speedBrighten;
+        ae.speedDarken = h.autoExposure.speedDarken;
+        ae.deadbandEV = h.autoExposure.deadbandEV;
+        ae.maxStepEV = h.autoExposure.maxStepEV;
+        DX12Engine::Renderer::AutoExposureManager::GetInstance().SetParams(ae);
+
+        // 泛光
+        dc->SetHdrBloomEnabled(h.bloom.enabled);
+        dc->SetHdrBloomThreshold(h.bloom.threshold);
+        dc->SetHdrBloomSoftKnee(h.bloom.softKnee);
+        dc->SetHdrBloomIntensity(h.bloom.intensity);
+        dc->SetHdrBloomUpsampleWeight(h.bloom.upsampleWeight);
+        DX12Engine::Renderer::BloomManager::Params bp;
+        bp.threshold = h.bloom.threshold;
+        bp.softKnee = h.bloom.softKnee;
+        bp.intensity = h.bloom.intensity;
+        bp.upsampleWeight = h.bloom.upsampleWeight;
+        DX12Engine::Renderer::BloomManager::GetInstance().SetParams(bp);
     }
     sceneData->waterBlocks = m_desc.waterBlocks; // 水块（邻接 Sea 合并——程序化水面四边形）
 

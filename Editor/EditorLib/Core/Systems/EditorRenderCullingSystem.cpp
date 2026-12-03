@@ -169,16 +169,11 @@ void Editor::RegisterEditorCullingSystem() {    SystemRegistry::Register(
                  // 2026-12-02 清理：原先"从共享段基址推算每视口地址"的登记块已删除——
                  //   每视口地址统一由 builder 写入 ViewRegistry（ViewResources），不再有共享段推导。
 
-                 // ── 阴影剔除（S7_ShadowCulling.md，2026-08-13）：贡献光源循环 dispatch ──
-                 // 收集各贡献光源视锥（LightViewProj → 6 平面）→ 上传 shadowFrustumsUp（每帧 Map，
-                 // 固定地址）→ 每光源 DispatchCulling(cullTask=1, lightIndex=i) 阴影任务（无
-                 // HZB）。 2026-08-18 阴影渲染暂时不做（用户指示）：整块注释停用——CS
-                 // 阴影分支（gCullTask==1） 仍会 CountVisible 写
-                 // shadowAppend/gDrawCommands，无阴影渲染消费且与主视口共槽 冲突；恢复时按
-                 // BindlessMerge_Snapshot §十三 无桶流程重新接线。 2026-08-19
-                 // 死资源清理注：本注释块引用的 kMaxShadowLights/GetShadowAppend/
-                 // GetLightAppend/shadowAppend/lightAppend 等旧可见性列表接口已全部删除
-                 // （CS 改走 gDrawCommands 共槽），恢复阴影时需按新接口重写本块。
+                 // ── 阴影剔除（S7_ShadowCulling.md）：贡献光源视锥 dispatch ──
+                 // 现状（2026-12-03）：阴影视口（view1）已恢复，阴影走"光源视口命令流 + ExecuteIndirect"，
+                 //   下面 `/* ... */` 是**历史注释块**（逐光源直绘/共享段时代），其引用的
+                 //   kMaxShadowLights / GetShadowAppend / GetLightAppend / shadowAppend / lightAppend
+                 //   等旧可见性列表接口均已删除——**不要照此恢复**，需要时按当前 gDrawCommands 共槽流程重写。
                  /* {
                      auto &lightMgr = DX12Engine::Renderer::LightManager::GetInstance();
                      // 方向光投射阴影标志（2026-08-14 提升到外层：光源视角日志块也需访问——
@@ -310,29 +305,21 @@ void Editor::RegisterEditorCullingSystem() {    SystemRegistry::Register(
          .renderPhase = RenderPhase::Dispatch,
          .alwaysRun = true});
 
-    // ── EditorShadowDirectDiagSystem（2026-12-02）：阴影**直绘诊断** ──
-    // 目的：绕过 GPU 剔除（三阶段 CS + gShadowAppend 间接索引），改用传统非间接绘制参数直绘少量
-    //       物体到阴影图，用来判定"阴影异常"到底来自剔除链路，还是阴影图本身（矩阵/深度/bias/采样）。
-    // 路径：ShadowRenderer::BeginOffscreen 绑的是 m_pso（DirShadowVS：gInstanceData[SV_InstanceID].World）
-    //       → 逐物体 DrawInstanced（slot2 = 本系统自建的实例缓冲段）
-    //       → EndOffscreen；**不绑** t13 gShadowAppend，**不绑** b4 CullParamsL2c。
-    // 读数方式：
-    //   · 直绘正常、间接模式异常 → 问题在剔除/间接参数；
-    //   · 直绘也异常 → 问题在阴影图本身（矩阵/深度约定/PSO/采样）。
-    // 切回间接模式：把 kShadowDirectDiagEnabled 置 false，并恢复下方被注释的 EditorShadowRenderSystem。
+    // ── EditorShadowRenderSystem：阴影图生成（RenderPhase::PrePass）──
+    // Editor 固定走**间接绘制**：BeginOffscreen(..., ShadowPipeline::Indirect) →
+    //   ExecuteIndirect 消费光源视口(view1)的命令流（56B/条）+ 紧凑实例列表。
+    // 直绘路径（逐物体 DrawInstanced + DirShadowVS 直索引）仅 **Game 端** 保留
+    //   （GameRenderPipeline.cpp 的阴影 pass），Editor 侧已无直绘分支。
+    // 开关语义：kShadowEnabled 就是**阴影总开关**（false = 不生成阴影图，着色器因 gHasShadow=0 跳过采样）。
     {
-        // 2026-12-02 用户定案：**恢复阴影图生成**用于验证（阴影采样仍关闭，只看阴影图是否正确生成）。
-        constexpr bool kShadowDirectDiagEnabled = true;
-        // 2026-12-03 直绘验证模式（用户要求"暂时不走间接绘制，先验证阴影图生成本身"）：
-        // 2026-12-03 清理（用户定案）：**移除直绘路径及其开关**。
-        //   阴影固定走"间接绘制 + 光源视口(view1)"这一条路径；此前的
-        //   `kShadowUseDirectDraw` / `kShadowUseMainViewCommands` / `kMaxDiagObjects` 一并删除。
-        //   根因已定位在着色器（`gStartInstance` 未真正绑定 b5，见 BugFix §二十一）。
+        constexpr bool kShadowEnabled = true;
+        // 历史：此前的 kShadowUseDirectDraw / kShadowUseMainViewCommands / kMaxDiagObjects 已删除。
+        // 自阴影/闪烁的根因已定位在着色器侧（gStartInstance 未真正绑定 b5，见 BugFix §二十一）。
         SystemRegistry::Register(
-            {.name = "EditorShadowDirectDiagSystem",
+            {.name = "EditorShadowRenderSystem",
              .func =
                  [this](const MessageContext &) {
-                     if (!kShadowDirectDiagEnabled || !m_shadowRenderer || !m_context || !m_context->DeviceContext)
+                     if (!kShadowEnabled || !m_shadowRenderer || !m_context || !m_context->DeviceContext)
                          return;
                      auto &lightMgr = LightManager::GetInstance();
 
@@ -366,7 +353,7 @@ void Editor::RegisterEditorCullingSystem() {    SystemRegistry::Register(
                          if (!s_samplingLogged && m_context->Logging) {
                              s_samplingLogged = true;
                              m_context->Logging->Info(
-                                 "[ShadowDirectDiag] 光照侧阴影采样已开启（gHasShadow=1，lighting.hlsl 将采样 "
+                                 "[Shadow] 光照侧阴影采样已开启（gHasShadow=1，lighting.hlsl 将采样 "
                                  "gShadowMaps）；若画面仍无阴影，检查 light.CastShadow 与 gShadowParams 上传");
                          }
                      }
@@ -432,11 +419,12 @@ void Editor::RegisterEditorCullingSystem() {    SystemRegistry::Register(
                      bIn.Transition.StateAfter = D3D12_RESOURCE_STATE_DEPTH_WRITE;
                      cmd.Get()->ResourceBarrier(1, &bIn);
 
-                     // 2026-12-03 清理（用户定案）：直绘路径与相关开关已删除 → **间接绘制为唯一路径**。
-                     //   PSO 固定 m_indirectPSO（DirShadowVS_Indirect 用 b5 gStartInstance + SV_InstanceID）。
-                     m_shadowRenderer->SetUseIndirectPipeline(true);
+                     // 2026-12-03 结构收拢：管线由**显式参数**指定（原 SetUseIndirectPipeline 隐式开关已删除，
+                     //   避免"成对 set true/false + 中途 early-return → 状态残留污染下一个使用者"）。
+                     //   注意：直绘 PSO 仍为 Game 端保留，不能删——见 ShadowRenderer.h 的 ShadowPipeline 注释。
                      m_shadowRenderer->BeginOffscreen(cmd, shadowRes.cbvAddress, dsvHandle, shadowRes.resolution,
-                                                      shadowRes.resolution);
+                                                      shadowRes.resolution,
+                                                      DX12Engine::Renderer::ShadowRenderer::ShadowPipeline::Indirect);
                      {
                          // ── 间接路径（路径 A：消费主视口的 56B 命令流 + 紧凑实例列表）──
                          // 命令由剔除三阶段产出（OpaqueIndirectCommand 56B：VBV/IBV/CONSTANT→b5/DRAW_INDEXED），
@@ -501,7 +489,7 @@ void Editor::RegisterEditorCullingSystem() {    SystemRegistry::Register(
                              if (!s_segWarned && m_context->Logging) {
                                  s_segWarned = true;
                                  m_context->Logging->Error(
-                                     "[ShadowDirectDiag] 间接绘制段越界/未对齐 → 跳过：segOff={} align8={} cmdCount={} "
+                                     "[Shadow] 间接绘制段越界/未对齐 → 跳过：segOff={} align8={} cmdCount={} "
                                      "segBytes={} resBytes={} segCapacity={} wanted={}",
                                      segOff, segAligned ? 1 : 0, cmdCount, segBytes, resBytes, segCapacity, cmdWanted);
                              }
@@ -536,7 +524,7 @@ void Editor::RegisterEditorCullingSystem() {    SystemRegistry::Register(
                              if (!s_indirectLogged && m_context->Logging) {
                                  s_indirectLogged = true;
                                  m_context->Logging->Info(
-                                     "[ShadowDirectDiag] 间接模式：ExecuteIndirect cmds={} segOff={} viewCmdOff={} "
+                                     "[Shadow] 间接模式：ExecuteIndirect cmds={} segOff={} viewCmdOff={} "
                                      "compact=0x{:X} | 命令流来源 view={}（{}）",
                                      cmdCount, segOff, viewCmdOff,
                                      static_cast<unsigned long long>(compactViewAddr), shadowViewIdx, "光源视口 V1");
@@ -546,16 +534,15 @@ void Editor::RegisterEditorCullingSystem() {    SystemRegistry::Register(
                              if (!s_indirectWarned && m_context->Logging) {
                                  s_indirectWarned = true;
                                  m_context->Logging->Error(
-                                     "[ShadowDirectDiag] 间接模式跳过绘制：cmdsRes={} compactAddr=0x{:X} cmdCount={}",
+                                     "[Shadow] 间接模式跳过绘制：cmdsRes={} compactAddr=0x{:X} cmdCount={}",
                                      shadowCmdRes != nullptr ? 1 : 0,
                                      static_cast<unsigned long long>(compactViewAddr), cmdCount);
                              }
                          }
                      }
-                     // 2026-12-03 清理：直绘路径（逐物体 DrawInstanced）及其 CPU 侧实例缓冲
-                     //   （objs 收集 / s_instBuf 每帧 Map+填充）已**全部删除**；间接绘制为唯一路径。
+                     // Editor 侧直绘路径（逐物体 DrawInstanced + CPU 实例缓冲）已删除，间接绘制为唯一路径；
+                     //   **Game 端阴影仍走直绘**（DirShadowVS / m_pso 保留），勿据此推断全局。
                      m_shadowRenderer->EndOffscreen(cmd);
-                     m_shadowRenderer->SetUseIndirectPipeline(false);
 
                      D3D12_RESOURCE_BARRIER bOut = {};
                      bOut.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -580,134 +567,8 @@ void Editor::RegisterEditorCullingSystem() {    SystemRegistry::Register(
              .alwaysRun = true});
     }
 
-    // ── EditorShadowRenderSystem：阴影图生成（RenderPhase::PrePass，2026-08-13 GPU 驱动间接绘制）──
-    // 复用实体构建器桶数据（m_opaqueQueue 每桶 RenderItem）+ 阴影剔除结果（shadowIndirectArgs_光源
-    // 桶段 InstanceCount，由 DispatchCulling 桶分段填充）→ 逐桶 ExecuteIndirect——不自动收集可见性
-    // （S7_ShadowCulling.md 定案：阴影渲染复用实体桶数据，Game 端暂缓，编辑器端实施）。
-    // 2026-08-18 阴影渲染暂时不做（用户指示）：整个 system 注释停用——ShadowRenderItemBuilder 已不存在
-    // （无桶迁移），GetShadowIndirectArgs/GetBucketOffset/ExecuteIndirect/kMaxSubMeshRanges 等旧桶接口
-    // 已全部移除；阴影图不生成（LightManager gHasShadow=0，shader 跳过阴影采样）。恢复时按
-    // BindlessMerge_Snapshot §十三 无桶命令缓冲流程重新接线（阴影走 gDrawCommands 共槽）。
-    // 2026-08-19 死资源清理注：本注释块下方引用的 GetShadowAppend(0) 已随可见性列表删除
-    // （CullingRenderer 阴影 dispatch 分支已删），恢复时按新接口（gDrawCommands 共槽）重写。
-    // SystemRegistry::Register(
-    //     {.name = "EditorShadowRenderSystem",
-    //      .func =
-    //          [this](const MessageContext &) {
-    //              if (!m_shadowRenderer || !m_context->DeviceContext)
-    //                  return;
-    //              auto &lightMgr = DX12Engine::Renderer::LightManager::GetInstance();
-    //              // 方向光投射阴影判定（不依赖阴影贴图 isValid——下方首次创建；CastShadow>0.5）
-    //              bool hasDirShadow = false;
-    //              const uint32_t dirCount = lightMgr.GetLightCount(DX12Engine::Renderer::LightType::Directional);
-    //              for (uint32_t di = 0; di < dirCount; ++di) {
-    //                  if (const auto *l = lightMgr.GetLight(DX12Engine::Renderer::LightType::Directional, di)) {
-    //                      if (l->CastShadow > 0.5f) {
-    //                          hasDirShadow = true;
-    //                          break;
-    //                      }
-    //                  }
-    //              }
-    //              if (!hasDirShadow)
-    //                  return;
-    //
-    //              // 首次创建方向光阴影贴图（2048，对齐 Game 端 Game.cpp:95 先例）
-    //              if (!lightMgr.HasShadow(DX12Engine::Renderer::LightType::Directional)) {
-    //                  lightMgr.CreateShadowMapForDirectionalLight(0, 2048, m_context->GetNextFence());
-    //              }
-    //              const auto &shadowRes = lightMgr.GetDirShadowResource();
-    //              ID3D12Resource *depthTexture =
-    //              Resource::DepthStencilPool::GetInstance().GetResource(shadowRes.handle); if (!depthTexture ||
-    //              shadowRes.cbvAddress == 0)
-    //                  return;
-    //              // 阴影独立渲染项构建器判空（2026-08-15 方向三；规则 26：early-return 必须在 Acquire 前）
-    //              if (!m_shadowBuilder)
-    //                  return;
-    //              // 规则 17（2026-08-13 修复）：编辑器多堆模式下 GetCpuHandle 必须显式传 HeapTag——
-    //              // LightManager::Initialize 用 HeapTag::EditorViewport 创建 DSV（CreateShadowMapForDirectionalLight
-    //              // 内 GetCpuHandle(Dsv, dsvSlot, m_heapTag)），此处缺参落到 Default 堆未初始化槽位 → #646
-    //              D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle = m_context->DescriptorHeaps->GetCpuHandle(
-    //                  PartitionType::Dsv, shadowRes.dsvSlot, DX12Engine::Resource::HeapTag::EditorViewport);
-    //
-    //              // 规则 26：命令池 Acquire→Release 完整配对（阴影渲染独立命令列表）
-    //              auto &cmdMgr = m_context->DeviceContext->GetCommandManager();
-    //              uint64_t fence = m_context->GetFenceValue(D3D12_COMMAND_LIST_TYPE_DIRECT);
-    //              auto allocH = cmdMgr.AcquireAllocator<D3D12_COMMAND_LIST_TYPE_DIRECT>(fence);
-    //              auto *alloc = cmdMgr.GetAllocator<D3D12_COMMAND_LIST_TYPE_DIRECT>(allocH);
-    //              auto cmdH = cmdMgr.AcquireCommandListHandle<D3D12_COMMAND_LIST_TYPE_DIRECT>(alloc);
-    //              auto cmd = cmdMgr.GetCommandList<D3D12_COMMAND_LIST_TYPE_DIRECT>(cmdH);
-    //
-    //              // 规则 10 对称屏障（2026-08-13 修复 #538）：ShadowMap_Depth 创建初始 COMMON
-    //              // （DepthStencilPool.cpp:116），ClearDepthStencilView 需 DEPTH_WRITE——缺屏障报
-    //              // #538 INVALID_SUBRESOURCE_STATE。入口 COMMON→DEPTH_WRITE，出口 DEPTH_WRITE→COMMON
-    //              D3D12_RESOURCE_BARRIER bShadowDepthIn = CD3DX12_RESOURCE_BARRIER::Transition(
-    //                  depthTexture, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-    //              cmd.Get()->ResourceBarrier(1, &bShadowDepthIn);
-    //
-    //              m_shadowRenderer->BeginOffscreen(cmd, shadowRes.cbvAddress, dsvHandle, shadowRes.resolution,
-    //                                               shadowRes.resolution);
-    //
-    //              // 阴影独立渲染项（2026-08-15 方向三）：消费 ShadowRenderItemBuilder 产出的
-    //              // m_shadowBucketItems（按桶编号索引，仅投射桶）——不依赖主视口 m_opaqueQueue
-    //              // 遍历顺序（桶编号由 FrameSync 统一分配，与 shadowIndirectArgs 桶段同源）
-    //              auto &culling = CullingLayer::CullingLayer::GetInstance();
-    //              auto &gpuMgr = Resource::GpuResourceManager::GetInstance();
-    //              ID3D12Resource *shadowArgsRes = gpuMgr.GetResource(culling.GetShadowIndirectArgs(0));
-    //              ID3D12Resource *shadowAppendRes = gpuMgr.GetResource(culling.GetShadowAppend(0));
-    //              if (shadowArgsRes && shadowAppendRes) {
-    //                  D3D12_GPU_VIRTUAL_ADDRESS shadowAppendAddr = shadowAppendRes->GetGPUVirtualAddress();
-    //                  // m_shadowBuilder 判空在 func 开头（规则 26：Acquire 前 early-return）——此处已保证非空
-    //                  const auto &shadowItems = m_shadowBuilder->GetShadowBucketItems();
-    //                  // 2026-08-13 ExecuteIndirect 参数日志（节流 120 帧）：记录阴影渲染桶数 + 每桶偏移
-    //                  // 阴影独立渲染项逐桶 ExecuteIndirect（方向光=lightIndex 0；ShadowEI 桶 hash 验证
-    //                  // 日志已移除 2026-08-15——阴影修正后桶顺序确定性不再需要推断验证）
-    //                  static uint32_t s_shadowEiDiagFrame = 0;
-    //                  const bool diagEi = (++s_shadowEiDiagFrame % 120) == 1;
-    //                  for (uint32_t bi = 0; bi < shadowItems.size(); ++bi) {
-    //                      const auto &item = shadowItems[bi];
-    //                      if (!item.IsValid())
-    //                          continue;
-    //                      // 桶段字节偏移：shadowIndirectArgs 前部桶段区 = bucketIndex × 5 × kMaxSubMeshRanges × 4B
-    //                      const uint64_t bucketByteOff = static_cast<uint64_t>(item.bucketIndex) * 5u *
-    //                                                     Renderer::RenderItemCommon::kMaxSubMeshRanges *
-    //                                                     sizeof(uint32_t);
-    //                      // instanceBuffer：阴影渲染用全局实例段（t12 gInstanceData 间接索引——
-    //                      // ShadowRenderItem.instanceBuffer 未填充，用剔除层全局段地址；与主视口
-    //                      // OpaqueRenderItem.instanceBuffer（globalInstanceBase）同源）
-    //                      // 每桶 CullParamsL2c CBV（b4，2026-08-15 对齐主视口：gBucketBase = 本桶
-    //                      // shadowAppend 起始偏移——VS gShadowAppend[gBucketBase+instanceID]；
-    //                      // 阴影无材质语义 materialIndex=0；ObjectCB 256B 对齐分配（#710））
-    //                      struct CullParamsL2cData {
-    //                          uint32_t enabled;
-    //                          uint32_t bucketBase;
-    //                          uint32_t materialIndex;
-    //                          uint32_t pad3;
-    //                      };
-    //                      const uint32_t shadowBucketOffset = culling.GetBucketOffset(item.bucketIndex);
-    //                      CullParamsL2cData cbData{1u, shadowBucketOffset, 0u, 0u};
-    //                      D3D12_GPU_VIRTUAL_ADDRESS cbAddr =
-    //                          m_context->FrameResourceManager->Allocate("ObjectCB", &cbData, sizeof(cbData));
-    //                      m_shadowRenderer->ExecuteIndirect(cmd, item.geometryHandle, culling.GetBufferAddress(),
-    //                                                        shadowAppendAddr, shadowArgsRes, bucketByteOff,
-    //                                                        item.subMeshRangeCount, cbAddr);
-    //                  }
-    //              }
-    //
-    //              m_shadowRenderer->EndOffscreen(cmd);
-    //
-    //              // 规则 10 对称屏障（2026-08-13 修复 #538）：出口 DEPTH_WRITE→COMMON（恢复初始状态）
-    //              D3D12_RESOURCE_BARRIER bShadowDepthOut = CD3DX12_RESOURCE_BARRIER::Transition(
-    //                  depthTexture, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COMMON);
-    //              cmd.Get()->ResourceBarrier(1, &bShadowDepthOut);
-    //
-    //              cmd.Close();
-    //              m_context->FrameDriver->SubmitRenderCommand(RenderPhase::PrePass, cmdH);
-    //              uint64_t seq = m_context->GetNextSequence();
-    //              m_context->ReleaseAllocator<D3D12_COMMAND_LIST_TYPE_DIRECT>(allocH, seq);
-    //          },
-    //      .phase = TaskPhase::Render,
-    //      .threadType = ThreadType::Render,
-    //      .priority = TaskPriority::Normal,
-    //      .renderPhase = RenderPhase::PrePass,
-    //      .alwaysRun = true});
+    // 2026-12-03 清理：此处原有一整块被注释掉的旧 EditorShadowRenderSystem（桶流程时代，约 130 行），
+    //   引用的接口（GetShadowIndirectArgs / GetBucketOffset / GetShadowAppend / kMaxSubMeshRanges /
+    //   m_shadowBuilder 的 GetShadowBucketItems 等）均已删除，恢复价值为零 → 已删除。
+    //   现役阴影生成见本文件上方的 EditorShadowRenderSystem（间接绘制 + 光源视口 view1）。
 }

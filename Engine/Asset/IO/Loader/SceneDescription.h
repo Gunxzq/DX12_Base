@@ -714,6 +714,112 @@ inline void to_json(nlohmann::json &j, const WeatherDesc &w) {
 }
 
 // ========================================================================
+// HdrDesc / AutoExposureDesc / BloomDesc — 场景级 HDR 后期参数（2026-12-03）
+//
+// 语义：曝光/色调/泛光属**场景美术**（同一引擎下不同关卡该有不同亮度），从 renderer.json 的
+//       `hdr` 段迁移到 `sceneEnvironment.hdr`；TAA / SSR / 质量档仍留 renderer.json（引擎全局）。
+// 解析：全部 `j.value` **容错**（规则 31），缺键取默认。
+// 应用：`SceneConstructor` → `DeviceContext::SetHdr*` + `AutoExposureManager/BloomManager::SetParams`。
+// ========================================================================
+struct AutoExposureDesc {
+    bool enabled = false;
+    float key = 0.18f;            // 目标中灰
+    float minScale = 0.5f;
+    float maxScale = 2.0f;
+    float speedBrighten = 1.0f;
+    float speedDarken = 3.0f;
+    float deadbandEV = 0.1f;
+    float maxStepEV = 0.2f;
+};
+
+inline void from_json(const nlohmann::json &j, AutoExposureDesc &a) {
+    a.enabled = j.value("enabled", a.enabled);
+    a.key = j.value("key", a.key);
+    a.minScale = j.value("minScale", a.minScale);
+    a.maxScale = j.value("maxScale", a.maxScale);
+    a.speedBrighten = j.value("speedBrighten", a.speedBrighten);
+    a.speedDarken = j.value("speedDarken", a.speedDarken);
+    a.deadbandEV = j.value("deadbandEV", a.deadbandEV);
+    a.maxStepEV = j.value("maxStepEV", a.maxStepEV);
+}
+
+inline void to_json(nlohmann::json &j, const AutoExposureDesc &a) {
+    j = nlohmann::json::object();
+    j["enabled"] = a.enabled;
+    j["key"] = a.key;
+    j["minScale"] = a.minScale;
+    j["maxScale"] = a.maxScale;
+    j["speedBrighten"] = a.speedBrighten;
+    j["speedDarken"] = a.speedDarken;
+    j["deadbandEV"] = a.deadbandEV;
+    j["maxStepEV"] = a.maxStepEV;
+}
+
+struct BloomDesc {
+    bool enabled = true;
+    float threshold = 1.0f;
+    float softKnee = 0.5f;
+    float intensity = 0.35f;
+    float upsampleWeight = 0.85f;
+};
+
+inline void from_json(const nlohmann::json &j, BloomDesc &b) {
+    b.enabled = j.value("enabled", b.enabled);
+    b.threshold = j.value("threshold", b.threshold);
+    b.softKnee = j.value("softKnee", b.softKnee);
+    b.intensity = j.value("intensity", b.intensity);
+    b.upsampleWeight = j.value("upsampleWeight", b.upsampleWeight);
+}
+
+inline void to_json(nlohmann::json &j, const BloomDesc &b) {
+    j = nlohmann::json::object();
+    j["enabled"] = b.enabled;
+    j["threshold"] = b.threshold;
+    j["softKnee"] = b.softKnee;
+    j["intensity"] = b.intensity;
+    j["upsampleWeight"] = b.upsampleWeight;
+}
+
+struct HdrDesc {
+    float exposure = 0.6f;
+    float ev = 1.0f;
+    std::string tonemap = "ACES"; // ACES / Reinhard / Clamp
+    float saturation = 1.20f;
+    float contrast = 1.0f;
+    bool srgbEncode = true;
+    bool debugOverRange = false;
+    AutoExposureDesc autoExposure;
+    BloomDesc bloom;
+};
+
+inline void from_json(const nlohmann::json &j, HdrDesc &h) {
+    h.exposure = j.value("exposure", h.exposure);
+    h.ev = j.value("ev", h.ev);
+    h.tonemap = j.value("tonemap", h.tonemap);
+    h.saturation = j.value("saturation", h.saturation);
+    h.contrast = j.value("contrast", h.contrast);
+    h.srgbEncode = j.value("srgbEncode", h.srgbEncode);
+    h.debugOverRange = j.value("debugOverRange", h.debugOverRange);
+    if (j.contains("autoExposure") && j["autoExposure"].is_object())
+        h.autoExposure = j["autoExposure"].get<AutoExposureDesc>();
+    if (j.contains("bloom") && j["bloom"].is_object())
+        h.bloom = j["bloom"].get<BloomDesc>();
+}
+
+inline void to_json(nlohmann::json &j, const HdrDesc &h) {
+    j = nlohmann::json::object();
+    j["exposure"] = h.exposure;
+    j["ev"] = h.ev;
+    j["tonemap"] = h.tonemap;
+    j["saturation"] = h.saturation;
+    j["contrast"] = h.contrast;
+    j["srgbEncode"] = h.srgbEncode;
+    j["debugOverRange"] = h.debugOverRange;
+    j["autoExposure"] = h.autoExposure;
+    j["bloom"] = h.bloom;
+}
+
+// ========================================================================
 // SceneEnvironment — 管理器全局场景数据
 //
 // 语义：所有不进入 ECS Registry 的场景级全局参数（管理器特有数据）。
@@ -727,6 +833,7 @@ struct SceneEnvironment {
     std::optional<SkyboxDesc> skybox; // 天空盒配置
     FogDesc fog;                      // 雾配置（2026-12-03；缺省 = 用 FogDesc 默认值）
     WeatherDesc weather;              // 天气配置（雨等，2026-12-03；缺省 = RainDesc 默认值）
+    HdrDesc hdr;                      // 场景级 HDR/曝光/泛光（2026-12-03：从 renderer.json 迁移而来）
 
     // 场景动静比例：未设置 StaticComponent 的实体按此默认分配（默认 "static"）
     std::string entityMotionPolicy = "static";
@@ -749,6 +856,9 @@ inline void from_json(const nlohmann::json &j, SceneEnvironment &e) {
     // 天气（2026-12-03）：整段可选，缺省保留 WeatherDesc/RainDesc 默认值
     if (j.contains("weather") && j["weather"].is_object())
         e.weather = j["weather"].get<WeatherDesc>();
+    // HDR/曝光/泛光（2026-12-03）：整段可选，缺省保留 HdrDesc 默认值
+    if (j.contains("hdr") && j["hdr"].is_object())
+        e.hdr = j["hdr"].get<HdrDesc>();
     if (j.contains("entityMotionPolicy") && j["entityMotionPolicy"].is_string())
         e.entityMotionPolicy = j["entityMotionPolicy"].get<std::string>();
     if (j.contains("precomputed") && j["precomputed"].is_object()) {

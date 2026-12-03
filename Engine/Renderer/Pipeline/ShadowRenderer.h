@@ -37,17 +37,18 @@ public:
     void BeginOffscreen(CommandList &cmdList) override;
 
     // 开始离屏阴影 Pass（设置 DSV、清除深度、设置视口/裁剪、绑定 PSO）
+    //   2026-12-03 结构收拢：管线由**显式参数**指定（原来的 SetUseIndirectPipeline 隐式开关删除）——
+    //   隐式开关的真实风险：调用点必须成对 set true/false，中途 early-return 会把状态残留到下一帧/下一个使用者。
+    //   Direct   = m_pso（DirShadowVS 直索引，Game 端逐物体 DrawInstanced 使用）
+    //   Indirect = m_indirectPSO（DirShadowVS_Indirect，读紧凑实例列表；命令签名 CONSTANT b5 提供 gStartInstance）
+    enum class ShadowPipeline : uint32_t { Direct = 0, Indirect = 1 };
+
     void BeginOffscreen(CommandList &cmdList, D3D12_GPU_VIRTUAL_ADDRESS lightCBAddress,
-                        D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle, uint32_t width, uint32_t height);
+                        D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle, uint32_t width, uint32_t height,
+                        ShadowPipeline pipeline = ShadowPipeline::Direct);
 
     // 结束离屏阴影 Pass
     void EndOffscreen(CommandList &cmdList) override;
-
-    // 2026-12-02 间接绘制（路径 A）：BeginOffscreen 默认绑 m_pso（DirShadowVS 直索引）；
-    // 置 true 后改绑 m_indirectPSO（DirShadowVS_Indirect，读紧凑实例列表
-    // gInstanceData[gStartInstance + instanceID]，命令签名 CONSTANT b5 提供 gStartInstance）。
-    void SetUseIndirectPipeline(bool useIndirect) { m_useIndirectPSO = useIndirect; }
-    bool IsUsingIndirectPipeline() const { return m_useIndirectPSO; }
 
     // 预设阴影 Pass 参数
     void SetShadowPassParams(D3D12_GPU_VIRTUAL_ADDRESS lightCBAddress, D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle,
@@ -163,8 +164,6 @@ private:
     // ExecuteIndirect 逐桶消费复用实体桶数据；Game 端 DrawInstanced 仍用 m_pso/DirShadowVS 直接索引）
     Microsoft::WRL::ComPtr<ID3DBlob> m_indirectVSBlob;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> m_indirectPSO;
-    // 2026-12-02 路径 A：BeginOffscreen 是否绑间接 PSO（默认 false = DirShadowVS 直索引路径）
-    bool m_useIndirectPSO = false;
 
     // 当前 Pass 状态
     bool m_inPass = false;

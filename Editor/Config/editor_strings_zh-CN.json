@@ -18,7 +18,7 @@
     "animation_viewport.reset_camera": "重置相机",
     "animation_viewport.hint": "加载资产以预览",
     "animation_viewport.status": "状态",
-    "render_settings": "渲染设置",
+    "environment": "环境",
     "rs_hint_live": "修改即时生效（无需重启）",
     "rs_section_exposure": "曝光与色调映射（HDR 已锁死）",
     "rs_exposure": "曝光",

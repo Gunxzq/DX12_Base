@@ -18,7 +18,7 @@
     "animation_viewport.reset_camera": "Reset Camera",
     "animation_viewport.hint": "Load an asset to preview",
     "animation_viewport.status": "Status",
-    "render_settings": "Render Settings",
+    "environment": "Environment",
     "rs_hint_live": "Changes apply immediately (no restart)",
     "rs_section_exposure": "Exposure & Tonemap (HDR locked on)",
     "rs_exposure": "Exposure",

@@ -583,7 +583,7 @@ void LightManager::ComputeDirShadowMatrix(const Light &light, ShadowParams &outP
     // 此前半宽 30 仅覆盖相机近旁小区域 → 场景大部分无阴影 + 相机移动时正交盒内容逐帧
     // 剧烈变化（怪异）。扩大后盒子远大于场景局部，相机移动内容变化平滑（参考大型引擎
     // UE CSM：跟随相机 + 范围覆盖足够大）。
-    // 2026-12-02 诊断：改为按场景实体范围自动收紧（见 EditorShadowDirectDiagSystem 的 auto-fit），
+    // 2026-12-02 诊断：改为按场景实体范围自动收紧（见 EditorShadowRenderSystem 的 shadow-box 跟随相机），
     //   600 单位盒把 2048 贴图摊薄到 texel≈0.29 世界单位，小场景阴影必然糊；
     //   收紧到实体包围范围（如 30 单位）后 texel≈0.015，阴影边缘才有分辨力。
     const float SHADOW_DISTANCE = m_shadowDistance;                    // 正交盒半宽（可设）

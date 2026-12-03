@@ -317,7 +317,7 @@ bool Editor::Initialize() {
     m_lightingRenderer->Initialize();
     m_context->Logging->Info("[Editor] LightingRenderer initialized");
 
-    // ── 阴影渲染器（2026-08-13 GPU 驱动间接绘制——复用实体桶数据，EditorShadowRenderSystem 消费）──
+    // ── 阴影渲染器（Editor 走 ShadowPipeline::Indirect + ExecuteIndirect；直绘 PSO 保留给 Game 端）──
     m_shadowRenderer = std::make_unique<Renderer::ShadowRenderer>();
     m_shadowRenderer->SetDeviceContext(m_context->DeviceContext);
     m_shadowRenderer->SetGeometryResourceManager(m_context->GeometryResourceManager);
@@ -518,8 +518,8 @@ bool Editor::Initialize() {
     m_layout->RegisterPanel(&m_outlinerPanel);
     m_layout->RegisterPanel(&m_animViewportPanel);
     // 渲染参数面板（2026-12-02）：注入 DeviceContext 后注册；参数改动即时生效
-    m_renderSettingsPanel.SetDeviceContext(m_context->DeviceContext);
-    m_layout->RegisterPanel(&m_renderSettingsPanel);
+    m_environmentPanel.SetDeviceContext(m_context->DeviceContext);
+    m_layout->RegisterPanel(&m_environmentPanel);
 
     // 初始化编辑器视口预览
     m_viewport = std::make_unique<EditorViewport>(m_context);

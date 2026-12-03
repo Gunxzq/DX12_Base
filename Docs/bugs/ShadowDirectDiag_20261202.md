@@ -2,6 +2,19 @@
 
 > 2026-12-03 整理：已移除方法论与“已删除日志”相关章节（判读手册、帧健康度/相位/等待段/GPU 度量等），章节编号保留不改以维持外部引用。
 
+> **状态注记（2026-12-03，清理后）**：本文记录的“直绘诊断”路径**已在 Editor 侧移除**——
+> 现役阴影生成固定走**间接绘制**（`ShadowRenderer::BeginOffscreen(..., ShadowPipeline::Indirect)`
+> → `ExecuteIndirect` 消费光源视口 view1 的命令流）；相关标识已更名：
+> 系统 `EditorShadowDirectDiagSystem` → **`EditorShadowRenderSystem`**，
+> 开关 `kShadowDirectDiagEnabled` → **`kShadowEnabled`**（它就是**阴影总开关**，false = 不生成阴影图），
+> 日志前缀 `[ShadowDirectDiag]` → **`[Shadow]`**。
+>
+> **重要边界**：`ShadowRenderer` 的**直绘 PSO（`DirShadowVS` / `m_pso`）并未删除**——**Game 端阴影仍用它**
+> （`GameRenderPipeline.cpp` 的逐物体 `DrawInstanced` + 点光 GS/instanced PSO），因此
+> “直绘已全部删除”只对 Editor 成立；`SetUseIndirectPipeline` 隐式开关已改为显式的
+> `ShadowPipeline` 参数（消除“成对 set true/false + 中途 early-return 状态残留”的隐患）。
+> 本文其余章节保留为历史判读手册。
+
 > 日期：2026-12-02
 > 目的：**把"阴影异常"归因到「GPU 剔除链路」还是「阴影图本身」**。
 > 手法：在阴影 pass 里**绕过 GPU 剔除与间接索引**，用传统非间接绘制参数直绘少量物体，

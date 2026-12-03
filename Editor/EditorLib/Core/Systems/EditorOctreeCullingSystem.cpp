@@ -249,7 +249,7 @@ void Editor::RegisterEditorOctreeCullingSystem() {
                              DX12Engine::Renderer::FrustumUtils::BuildFromMatrix(lightFrustum,
                                                                                  DirectX::XMLoadFloat4x4(&dirVp));
                              cullingLayer.SpatialIndex().SetFrustum(1, lightFrustum);
-                             // 2026-12-02 M2 接线（多视口层，**仅登记不改数据流**）：
+                             // 2026-12-02 M2 多视口层（本处登记；每视口缓冲地址由 builder 写入 ViewRegistry，剔除层按视口取用）：
                              //   key=1 即 viewIndex=1（viewBit = 1<<1），与 SpatialHashGrid 的分配同源。
                              {
                                  DX12Engine::ViewLayer::ViewDesc shadowView{};
@@ -299,7 +299,7 @@ void Editor::RegisterEditorOctreeCullingSystem() {
                              0, m_context->CameraMgr->GetPredictedCamera(m_context->MainTimer->GetDeltaTime()),
                              hzbReady ? 0u : 0xFFFFFFFFu, hzbReady ? hzbMgr.GetMipCount() : 0u);
 
-                         // 2026-12-02 M2 接线（多视口层，**仅登记不改数据流**）：
+                         // 2026-12-02 M2 多视口层（本处登记；每视口缓冲地址由 builder 写入 ViewRegistry，剔除层按视口取用）：
                          //   key=0 → viewIndex=0、viewBit=1；HZB 元数据与上方 SetFrustum 同源，
                          //   供 HzbManager 侧"上层填表"（sliceCount/depthSourceId）与消费端查询使用。
                          {

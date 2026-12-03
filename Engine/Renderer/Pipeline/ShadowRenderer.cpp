@@ -92,7 +92,8 @@ void ShadowRenderer::BeginOffscreen(CommandList &cmdList) {
 }
 
 void ShadowRenderer::BeginOffscreen(CommandList &cmdList, D3D12_GPU_VIRTUAL_ADDRESS lightCBAddress,
-                                    D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle, uint32_t width, uint32_t height) {
+                                    D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle, uint32_t width, uint32_t height,
+                                    ShadowPipeline pipeline) {
     if (!m_pso || !m_rootSignature) {
         ErrorReporter::Report("ShadowRenderer::BeginOffscreen: PSO or RootSignature not initialized");
         return;
@@ -111,14 +112,16 @@ void ShadowRenderer::BeginOffscreen(CommandList &cmdList, D3D12_GPU_VIRTUAL_ADDR
                                           nullptr); // Reversed-Z：远值 = 0
     cmdList.Get()->OMSetRenderTargets(0, nullptr, FALSE, &dsvHandle);
 
-    // 2026-12-02 路径 A：间接模式绑 m_indirectPSO（DirShadowVS_Indirect 读紧凑实例列表），
-    // 直接模式仍绑 m_pso（DirShadowVS 用 root SRV 直索引自建实例缓冲）
+    // 管线选择（2026-12-03 结构收拢）：由**显式参数**决定，不再依赖隐式开关状态
+    //   Direct   = m_pso（DirShadowVS 用 root SRV 直索引自建实例缓冲，Game 端逐物体 DrawInstanced）
+    //   Indirect = m_indirectPSO（DirShadowVS_Indirect 读紧凑实例列表，Editor 端 ExecuteIndirect）
+    //   两者的 PSO 描述/根签名完全一致（仅 VS 不同），因此切换不影响根参数对齐。
     ID3D12PipelineState *psoToBind = m_pso.Get();
-    if (m_useIndirectPSO) {
+    if (pipeline == ShadowPipeline::Indirect) {
         if (m_indirectPSO)
             psoToBind = m_indirectPSO.Get();
         else
-            ErrorReporter::Report("ShadowRenderer::BeginOffscreen: indirect mode requested but m_indirectPSO is null");
+            ErrorReporter::Report("ShadowRenderer::BeginOffscreen: indirect pipeline requested but m_indirectPSO is null");
     }
     cmdList.Get()->SetPipelineState(psoToBind);
     cmdList.Get()->SetGraphicsRootSignature(m_rootSignature.Get());

@@ -30,7 +30,7 @@ enum class DockWindowId : uint32_t {
     AssetManager,
     ContentBrowser,
     AnimationViewport,
-    RenderSettings, // 渲染参数面板（2026-12-02）：HDR/曝光/Bloom/TAA/SSR 运行时可调
+    Environment, // 环境属性卡（原渲染设置卡，2026-12-03 改名）：光照/大气/曝光/泛光按场景保存；TAA/SSR 属引擎全局
 };
 
 /// 将 DockWindowId 转换为 "###xxx" 字符串
@@ -50,8 +50,8 @@ inline const char *DockWindowIdToStr(DockWindowId id) {
         return "###ContentBrowser";
     case DockWindowId::AnimationViewport:
         return "###AnimationViewport";
-    case DockWindowId::RenderSettings:
-        return "###RenderSettings";
+    case DockWindowId::Environment:
+        return "###Environment";
     default:
         return "###Unknown";
     }
