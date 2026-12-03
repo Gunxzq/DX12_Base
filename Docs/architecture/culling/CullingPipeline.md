@@ -85,7 +85,7 @@
 > + CullParams 瘦身（仅传数组大小，单次 dispatch 逐实例全视口循环）+ HZB 改 Texture2DArray（Slice=视口索引）。
 > 掩码落点：不设独立缓冲，随 `gVisibleList[u2]` 三元组（groupId, srcSlot, viewBit，uint2→uint3，阶段三同步修改）承载。
 > 改前基线 = `Engine/Renderer/CullingLayer/CullData.h` + `Shaders/InstanceCulling.cs.hlsl`；详见
-> `S7_ShadowCulling.md`「改造定案（2026-08-27）」节（待实施）。
+> `S7_ShadowCulling.md`「改造定案（2026-08-27）」节（待实施）。〔**2026-12-03 已落地**〕
 
 ### 补充环节（职责归属定案）
 

@@ -2,6 +2,7 @@
 #include "CullData.h" // CullParams（288B——b0 CBV 数据，CreateUAVs 补建 UPLOAD 缓冲）
 
 #include "Logger/Logger.h"
+#include "Renderer/RHI/DeviceRemovalDiag.h"                     // 设备移除第一因诊断（2026-12-02）
 #include "Renderer/RenderItemBuilder/OpaqueRenderItemBuilder.h" // OpaqueIndirectCommand（2026-08-18 合批命令缓冲）
 
 using namespace DX12Engine::Resource;
@@ -22,12 +23,32 @@ void CullingResourceManager::Initialize(ID3D12Device *device, Resource::Descript
     // 此前写成 `if (!m_initialized)`：初始化成功时反而跳过分配 → 6 个槽位停留 UINT32_MAX →
     // 所有 Get*SRV()/Get*UAV() 返回空句柄 {} → 根表绑定 ptr=0 → D3D12 #646。
     if (device != nullptr && descHeaps != nullptr) {
-        m_cullDataSrvSlot = m_descHeaps->Allocate(heapTag, PartitionType::Buffer);
-        m_cullSegSrvSlot = m_descHeaps->Allocate(heapTag, PartitionType::Buffer);
-        m_batchSegSrvSlot = m_descHeaps->Allocate(heapTag, PartitionType::Buffer);
-        m_drawCommandsUAVSlot = m_descHeaps->Allocate(heapTag, PartitionType::Buffer);
-        m_compactInstanceDataUAVSlot = m_descHeaps->Allocate(heapTag, PartitionType::Buffer);
-        m_viewFrustumsSrvSlot = m_descHeaps->Allocate(heapTag, PartitionType::Buffer);
+        // 2026-12-02：**全部槽位按视口独占**（5 个输入 + 2 个输出）。
+        //   只读输入的内容可以同源（同一资源/同一地址），但**描述符槽必须各自独立**——
+        //   否则后写的视口会覆盖前者（描述符是 CPU 立即写、GPU 执行时读）。
+        for (uint32_t v = 0; v < kMaxCullingViews; ++v) {
+            m_cullDataSrvSlots[v] = m_descHeaps->Allocate(heapTag, PartitionType::Buffer);
+            m_cullSegSrvSlots[v] = m_descHeaps->Allocate(heapTag, PartitionType::Buffer);
+            m_batchSegSrvSlots[v] = m_descHeaps->Allocate(heapTag, PartitionType::Buffer);
+            m_viewFrustumsSrvSlots[v] = m_descHeaps->Allocate(heapTag, PartitionType::Buffer);
+            m_hzbSrvSlots[v] = m_descHeaps->Allocate(heapTag, PartitionType::Buffer);
+            m_drawCommandsUAVSlots[v] = m_descHeaps->Allocate(heapTag, PartitionType::Buffer);
+            m_compactInstanceDataUAVSlots[v] = m_descHeaps->Allocate(heapTag, PartitionType::Buffer);
+        }
+
+        // 2026-12-02：**null SRV 槽**。t1(gHzbArray) 在本视口没有 HZB 时必须显式绑 null——
+        //   否则"不重绑"等于沿用上一位写入者的描述符（PSO 导出实测 view1 的 t1 变成 RW Image/UAV）。
+        m_nullSrvSlot = m_descHeaps->Allocate(heapTag, PartitionType::Buffer);
+        if (m_nullSrvSlot != UINT32_MAX) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC nullDesc{};
+            nullDesc.Format = DXGI_FORMAT_R32_FLOAT;
+            nullDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            nullDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            nullDesc.Texture2D.MipLevels = 1;
+            m_device->CreateShaderResourceView(
+                nullptr, &nullDesc,
+                m_descHeaps->GetPartitionCpuHandle(PartitionType::Buffer, m_nullSrvSlot, m_heapTag));
+        }
     }
 
     // 一次性准备（持久资源）：三阶段压缩 UAV 组（groupCounts / groupOffsets / groupAtomic /
@@ -50,46 +71,32 @@ void CullingResourceManager::Initialize(ID3D12Device *device, Resource::Descript
     CreateCullParamsBuffer();
     CreateViewFrustumBuffer(64);         // 64 是最大视锥数
     CreateZeroCountsBuffer(1024 * 1024); // 假设最大 1M 实例
-
-    // 诊断：剔除结果回读 staging（READBACK 堆，仅用于打日志，不参与渲染）
-    CreateDiagReadbackBuffer();
 }
 
 void CullingResourceManager::Shutdown() {
     ReleaseCullingResources(UINT64_MAX);
 
-    // 诊断回读缓冲（不随 ReleaseCullingResources 释放，避免误伤：那里会被 CreateUAVs 复用）
-    if (m_diagReadback.IsValid()) {
-        Resource::GpuResourceManager::GetInstance().Release(m_diagReadback, UINT64_MAX);
-        m_diagReadback = {};
-    }
-
     if (m_descHeaps) {
 
-        if (m_cullDataSrvSlot != UINT32_MAX) {
-            m_descHeaps->Free(m_heapTag, PartitionType::Buffer, m_cullDataSrvSlot, UINT64_MAX);
-            m_cullDataSrvSlot = UINT32_MAX;
+        if (m_nullSrvSlot != UINT32_MAX) {
+            m_descHeaps->Free(m_heapTag, PartitionType::Buffer, m_nullSrvSlot, UINT64_MAX);
+            m_nullSrvSlot = UINT32_MAX;
         }
-
-        if (m_cullSegSrvSlot != UINT32_MAX) {
-            m_descHeaps->Free(m_heapTag, PartitionType::Buffer, m_cullSegSrvSlot, UINT64_MAX);
-            m_cullSegSrvSlot = UINT32_MAX;
-        }
-        if (m_batchSegSrvSlot != UINT32_MAX) {
-            m_descHeaps->Free(m_heapTag, PartitionType::Buffer, m_batchSegSrvSlot, UINT64_MAX);
-            m_batchSegSrvSlot = UINT32_MAX;
-        }
-        if (m_drawCommandsUAVSlot != UINT32_MAX) {
-            m_descHeaps->Free(m_heapTag, PartitionType::Buffer, m_drawCommandsUAVSlot, UINT64_MAX);
-            m_drawCommandsUAVSlot = UINT32_MAX;
-        }
-        if (m_compactInstanceDataUAVSlot != UINT32_MAX) {
-            m_descHeaps->Free(m_heapTag, PartitionType::Buffer, m_compactInstanceDataUAVSlot, UINT64_MAX);
-            m_compactInstanceDataUAVSlot = UINT32_MAX;
-        }
-        if (m_viewFrustumsSrvSlot != UINT32_MAX) {
-            m_descHeaps->Free(m_heapTag, PartitionType::Buffer, m_viewFrustumsSrvSlot, UINT64_MAX);
-            m_viewFrustumsSrvSlot = UINT32_MAX;
+        // 2026-12-02：7 个每视口槽统一释放
+        for (uint32_t v = 0; v < kMaxCullingViews; ++v) {
+            auto freeSlot = [this](std::array<uint32_t, kMaxCullingViews> &slots, uint32_t idx) {
+                if (slots[idx] != UINT32_MAX) {
+                    m_descHeaps->Free(m_heapTag, PartitionType::Buffer, slots[idx], UINT64_MAX);
+                    slots[idx] = UINT32_MAX;
+                }
+            };
+            freeSlot(m_cullDataSrvSlots, v);
+            freeSlot(m_cullSegSrvSlots, v);
+            freeSlot(m_batchSegSrvSlots, v);
+            freeSlot(m_viewFrustumsSrvSlots, v);
+            freeSlot(m_hzbSrvSlots, v);
+            freeSlot(m_drawCommandsUAVSlots, v);
+            freeSlot(m_compactInstanceDataUAVSlots, v);
         }
     }
 
@@ -111,22 +118,29 @@ bool CullingResourceManager::UploadSRVs(D3D12_GPU_VIRTUAL_ADDRESS cullDataAddr, 
         return false;
 
     // CullData SRV（每实例一条）
-    buildBufferDescriptor(cullDataRes, cullDataAddr, sizeof(CullData), cullDataCount, false, m_cullDataSrvSlot);
+    buildBufferDescriptor(cullDataRes, cullDataAddr, sizeof(CullData), cullDataCount, false,
+                          m_cullDataSrvSlots[m_viewSlotIndex]);
 
     // DrawCommands UAV（每批一条命令）——必须建在 DrawCommandsUAV（default + ALLOW_UNORDERED_ACCESS）上。
-    // 此前误传 DrawCommands（upload + flags=none）→ CreateUnorderedAccessView 触发 #340。
-    buildBufferDescriptor(drawCommandsUAVRes, drawCommandsUAVAddr, sizeof(OpaqueIndirectCommand), drawCommandsCount,
-                          true, m_drawCommandsUAVSlot);
+    // 此前误传 DrawCommands（upload + flags=none）→ CreateUnorderedArrayView 触发 #340。
+    // 2026-12-02 Step 2 / M2：按视口分段 → 元素数 × 乘子。
+    //   共享段 = kMaxCullingViews（一份缓冲装 V 段）；每视口独立缓冲 = 1（只装一个视口）。
+    //   乘子取错（每视口缓冲却按 ×V）会越出缓冲范围 → #345 → DEVICE_REMOVED。
+    buildBufferDescriptor(drawCommandsUAVRes, drawCommandsUAVAddr, sizeof(OpaqueIndirectCommand),
+                          drawCommandsCount * m_viewElementMultiplier, true, m_drawCommandsUAVSlots[m_viewSlotIndex]);
 
     // CompactInstanceData UAV（阶段三产物 = 每实例一条，不是每段一条）
-    buildBufferDescriptor(compactInstanceDataRes, compactInstanceDataAddr, sizeof(InstanceData), cullDataCount, true,
-                          m_compactInstanceDataUAVSlot);
+    buildBufferDescriptor(compactInstanceDataRes, compactInstanceDataAddr, sizeof(InstanceData),
+                          cullDataCount * m_viewElementMultiplier, true,
+                          m_compactInstanceDataUAVSlots[m_viewSlotIndex]);
 
     // CullSegTable SRV（每段一条）
-    buildBufferDescriptor(cullSegRes, cullSegAddr, sizeof(uint32_t), segmentCount, false, m_cullSegSrvSlot);
+    buildBufferDescriptor(cullSegRes, cullSegAddr, sizeof(uint32_t), segmentCount, false,
+                          m_cullSegSrvSlots[m_viewSlotIndex]);
 
     // BatchSegTable SRV（每段一条）
-    buildBufferDescriptor(batchSegRes, batchSegAddr, sizeof(uint32_t), segmentCount, false, m_batchSegSrvSlot);
+    buildBufferDescriptor(batchSegRes, batchSegAddr, sizeof(uint32_t), segmentCount, false,
+                          m_batchSegSrvSlots[m_viewSlotIndex]);
 
     return true;
 }
@@ -138,7 +152,7 @@ bool CullingResourceManager::CreateViewFrustumBuffer(uint32_t maxViewCount) {
     auto &gpuMgr = Resource::GpuResourceManager::GetInstance();
 
     // 幂等守卫只看【资源是否已创建】：槽位在 Initialize 里已先分配，
-    // 把 `m_viewFrustumsSrvSlot != UINT32_MAX` 纳入判断会让首次调用直接返回，
+    // 把 `m_viewFrustumsSrvSlots[m_viewSlotIndex] != UINT32_MAX` 纳入判断会让首次调用直接返回，
     // 视锥缓冲永远不存在 → UploadViewFrustums 恒返回空句柄 → 视锥数据上不了 GPU。
     if (m_viewFrustumsRes.IsValid()) {
         return true; // 幂等：已创建
@@ -157,9 +171,18 @@ bool CullingResourceManager::CreateViewFrustumBuffer(uint32_t maxViewCount) {
     srvDesc.Buffer.FirstElement = 0;
     srvDesc.Buffer.NumElements = maxViewCount;
     srvDesc.Buffer.StructureByteStride = sizeof(ViewFrustumData);
-    m_device->CreateShaderResourceView(
-        gpuMgr.GetResource(m_viewFrustumsRes), &srvDesc,
-        m_descHeaps->GetCpuHandle(PartitionType::Buffer, m_viewFrustumsSrvSlot, m_heapTag));
+    // 2026-12-02 修复（GBV #939 DESCRIPTOR_UNINITIALIZED @ root param 5 / InstanceCulling.cs.hlsl）：
+    //   `m_viewFrustumsSrvSlots` 已改为**每视口独占槽**，但这里原来只写 `[m_viewSlotIndex]`（= 0）
+    //   → 视口 1 的槽从未被写 → 第二次 dispatch 绑到未初始化描述符。
+    //   视锥缓冲是**只读共享**内容（同一资源/同一地址），因此给**每个视口槽各写一份相同描述符**。
+    ID3D12Resource *frustumRes = gpuMgr.GetResource(m_viewFrustumsRes);
+    for (uint32_t v = 0; v < kMaxCullingViews; ++v) {
+        if (m_viewFrustumsSrvSlots[v] == UINT32_MAX)
+            continue;
+        m_device->CreateShaderResourceView(
+            frustumRes, &srvDesc,
+            m_descHeaps->GetCpuHandle(PartitionType::Buffer, m_viewFrustumsSrvSlots[v], m_heapTag));
+    }
 
     m_maxViewFrustumCount = maxViewCount;
     return true;
@@ -172,32 +195,12 @@ bool CullingResourceManager::CreateCullParamsBuffer() {
         return true; // 幂等
 
     auto &gpuMgr = Resource::GpuResourceManager::GetInstance();
-    m_cullParamsUp = gpuMgr.CreateBuffer(m_device, sizeof(CullParams), L"Culling_CullParams", D3D12_HEAP_TYPE_UPLOAD,
+    // 2026-12-02：**每视口一份 CullParams**（kCullParamsStride 步长 × 视口数）。
+    //   单份会让一帧内两次 Upload 互相覆盖（GPU 执行时只读到最后一次 → viewIndex 恒为同一个）。
+    const uint64_t totalBytes = static_cast<uint64_t>(kCullParamsStride) * kMaxCullingViews;
+    m_cullParamsUp = gpuMgr.CreateBuffer(m_device, totalBytes, L"Culling_CullParams", D3D12_HEAP_TYPE_UPLOAD,
                                          D3D12_RESOURCE_STATE_GENERIC_READ);
     return m_cullParamsUp.IsValid();
-}
-
-bool CullingResourceManager::CreateDiagReadbackBuffer() {
-    if (!m_initialized || !m_device)
-        return false;
-    if (m_diagReadback.IsValid())
-        return true; // 幂等
-
-    auto &gpuMgr = Resource::GpuResourceManager::GetInstance();
-    const size_t bytes = static_cast<size_t>(1 + 2 * kDiagMaxCmd) * sizeof(uint32_t);
-    m_diagReadback = gpuMgr.CreateBuffer(m_device, bytes, L"Culling_DiagReadback", D3D12_HEAP_TYPE_READBACK,
-                                        D3D12_RESOURCE_STATE_COPY_DEST);
-    if (!m_diagReadback.IsValid()) {
-        Logger::Logger::GetInstance()->Warn("[CullingResourceManager] 诊断回读缓冲创建失败（剔除结果回读将不可用）");
-        return false;
-    }
-    return true;
-}
-
-ID3D12Resource *CullingResourceManager::GetDiagReadbackRes() const {
-    if (!m_diagReadback.IsValid())
-        return nullptr;
-    return Resource::GpuResourceManager::GetInstance().GetResource(m_diagReadback);
 }
 
 bool CullingResourceManager::CreateZeroCountsBuffer(uint32_t cullDataCount) {
@@ -234,7 +237,8 @@ D3D12_GPU_DESCRIPTOR_HANDLE CullingResourceManager::UploadViewFrustums(std::vect
     memcpy(mapped, viewFrustums.data(), viewCount * sizeof(ViewFrustumData));
     res->Unmap(0, nullptr);
 
-    return m_descHeaps->GetPartitionGpuHandle(PartitionType::Buffer, m_viewFrustumsSrvSlot, m_heapTag);
+    return m_descHeaps->GetPartitionGpuHandle(PartitionType::Buffer, m_viewFrustumsSrvSlots[m_viewSlotIndex],
+                                              m_heapTag);
 }
 
 D3D12_GPU_VIRTUAL_ADDRESS CullingResourceManager::UploadCullParams(const CullParams &params) {
@@ -250,11 +254,15 @@ D3D12_GPU_VIRTUAL_ADDRESS CullingResourceManager::UploadCullParams(const CullPar
     if (FAILED(mapHr) || !mapped)
         return 0;
 
-    memcpy(mapped, &params, sizeof(CullParams));
+    // 2026-12-02：写入**本视口**那一段（m_viewSlotIndex 由 SetViewSlotIndex 设置）。
+    //   每视口 256B 步长，互不覆盖 —— 否则两次 dispatch 会读到同一份参数
+    //   （RenderDoc 实测 gCullingViewIndex 恒为 1、各类输入参数也不变化）。
+    const uint64_t viewOffset = static_cast<uint64_t>(m_viewSlotIndex) * kCullParamsStride;
+    memcpy(static_cast<uint8_t *>(mapped) + viewOffset, &params, sizeof(CullParams));
     res->Unmap(0, nullptr);
 
-    // 更新缓存的 GPU 地址（固定地址，每帧都是同一个）
-    m_cullParamsAddr = res->GetGPUVirtualAddress();
+    // 更新缓存的 GPU 地址（= 基址 + 本视口偏移）
+    m_cullParamsAddr = res->GetGPUVirtualAddress() + viewOffset;
     return m_cullParamsAddr;
 }
 
@@ -307,18 +315,25 @@ bool CullingResourceManager::CreateUAVs(uint32_t cullDataCount, uint64_t release
 
     CompactRes newGroupCounts, newGroupOffsets, newVisibleList, newGroupAtomic, newVisibleCount;
     bool compactOk = true;
-    compactOk = compactOk && createCompactRes(cullDataCount, sizeof(uint32_t), L"Culling_GroupCounts",
-                                              D3D12_RESOURCE_STATE_UNORDERED_ACCESS, newGroupCounts);
-    compactOk = compactOk && createCompactRes(cullDataCount, sizeof(uint32_t), L"Culling_GroupOffsets",
-                                              D3D12_RESOURCE_STATE_UNORDERED_ACCESS, newGroupOffsets);
-    compactOk = compactOk && createCompactRes(cullDataCount, sizeof(uint32_t), L"Culling_GroupAtomic",
-                                              D3D12_RESOURCE_STATE_UNORDERED_ACCESS, newGroupAtomic);
+    compactOk =
+        compactOk && createCompactRes(cullDataCount * kMaxCullingViews, sizeof(uint32_t), L"Culling_GroupCounts",
+                                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS, newGroupCounts);
+    compactOk =
+        compactOk && createCompactRes(cullDataCount * kMaxCullingViews, sizeof(uint32_t), L"Culling_GroupOffsets",
+                                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS, newGroupOffsets);
+    compactOk =
+        compactOk && createCompactRes(cullDataCount * kMaxCullingViews, sizeof(uint32_t), L"Culling_GroupAtomic",
+                                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS, newGroupAtomic);
     // visibleList 元素是 uint3(groupId, srcSlot, viewBit) = 12B（HLSL 侧 RWStructuredBuffer<uint3>）。
     // 2026-11-01 修复：原为 2u * sizeof(uint32_t)（8B，uint2 时代的步长）→ UAV 描述符 stride 与
     // 着色器寻址不一致 → 阶段一写 uint3 时元素互相重叠、阶段三读出垃圾。
-    compactOk = compactOk && createCompactRes(cullDataCount, 3u * sizeof(uint32_t), L"Culling_VisibleList",
-                                              D3D12_RESOURCE_STATE_UNORDERED_ACCESS, newVisibleList);
-    compactOk = compactOk && createCompactRes(1u, sizeof(uint32_t), L"Culling_VisibleCount",
+    // 2026-12-03 方案 A（共享分配 + 每视口切片）：
+    //   visibleList 按 `[v*gInstanceCount + i]` 索引 → 容量必须是 `cullDataCount * V`；
+    //   visibleCount 按 `[v]` 索引 → 容量必须是 V。
+    compactOk =
+        compactOk && createCompactRes(cullDataCount * kMaxCullingViews, 3u * sizeof(uint32_t), L"Culling_VisibleList",
+                                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS, newVisibleList);
+    compactOk = compactOk && createCompactRes(kMaxCullingViews, sizeof(uint32_t), L"Culling_VisibleCount",
                                               D3D12_RESOURCE_STATE_UNORDERED_ACCESS, newVisibleCount);
 
     if (!compactOk) {
@@ -409,6 +424,9 @@ D3D12_GPU_VIRTUAL_ADDRESS CullingResourceManager::UploadZeroCounts(uint32_t coun
     if (FAILED(mapHr) || !mapped) {
         Logger::Logger::GetInstance()->Error("[CullingResourceManager] ZeroCounts Map failed: hr=0x{:08X}",
                                              (unsigned)mapHr);
+        // 2026-12-02：设备移除只有"第一因"有价值（此后所有 Map/GBV 都是后果噪声）
+        if (mapHr == DXGI_ERROR_DEVICE_REMOVED)
+            DX12Engine::Renderer::Detail::LogDeviceRemovedReasonOnce(m_device, "CullingResourceManager/ZeroCounts");
         return 0;
     }
     memset(mapped, 0, bytes);
@@ -448,26 +466,27 @@ void CullingResourceManager::buildBufferDescriptor(ID3D12Resource *res, D3D12_GP
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE CullingResourceManager::GetCullDataSRV() const {
-    if (m_cullDataSrvSlot == UINT32_MAX)
+    if (m_cullDataSrvSlots[m_viewSlotIndex] == UINT32_MAX)
         return {};
-    return m_descHeaps->GetPartitionGpuHandle(PartitionType::Buffer, m_cullDataSrvSlot, m_heapTag);
+    return m_descHeaps->GetPartitionGpuHandle(PartitionType::Buffer, m_cullDataSrvSlots[m_viewSlotIndex], m_heapTag);
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE CullingResourceManager::GetCullSegSRV() const {
-    if (m_cullSegSrvSlot == UINT32_MAX)
+    if (m_cullSegSrvSlots[m_viewSlotIndex] == UINT32_MAX)
         return {};
-    return m_descHeaps->GetPartitionGpuHandle(PartitionType::Buffer, m_cullSegSrvSlot, m_heapTag);
+    return m_descHeaps->GetPartitionGpuHandle(PartitionType::Buffer, m_cullSegSrvSlots[m_viewSlotIndex], m_heapTag);
 }
 D3D12_GPU_DESCRIPTOR_HANDLE CullingResourceManager::GetBatchSegSRV() const {
-    if (m_batchSegSrvSlot == UINT32_MAX)
+    if (m_batchSegSrvSlots[m_viewSlotIndex] == UINT32_MAX)
         return {};
-    return m_descHeaps->GetPartitionGpuHandle(PartitionType::Buffer, m_batchSegSrvSlot, m_heapTag);
+    return m_descHeaps->GetPartitionGpuHandle(PartitionType::Buffer, m_batchSegSrvSlots[m_viewSlotIndex], m_heapTag);
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE CullingResourceManager::GetViewFrustumsSRV() const {
-    if (m_viewFrustumsSrvSlot == UINT32_MAX)
+    if (m_viewFrustumsSrvSlots[m_viewSlotIndex] == UINT32_MAX)
         return {};
-    return m_descHeaps->GetPartitionGpuHandle(PartitionType::Buffer, m_viewFrustumsSrvSlot, m_heapTag);
+    return m_descHeaps->GetPartitionGpuHandle(PartitionType::Buffer, m_viewFrustumsSrvSlots[m_viewSlotIndex],
+                                              m_heapTag);
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE CullingResourceManager::GetGroupCountsUAV() const {
@@ -500,16 +519,58 @@ D3D12_GPU_DESCRIPTOR_HANDLE CullingResourceManager::GetGroupAtomicUAV() const {
     return m_descHeaps->GetPartitionGpuHandle(PartitionType::Buffer, m_groupAtomicUavIndex, m_heapTag);
 }
 
-D3D12_GPU_DESCRIPTOR_HANDLE CullingResourceManager::GetDrawCommandsUAV() const {
-    if (m_drawCommandsUAVSlot == UINT32_MAX)
+D3D12_GPU_DESCRIPTOR_HANDLE CullingResourceManager::UploadHzbSRV(ID3D12Resource *hzbRes) {
+    if (!m_initialized || !m_device || !m_descHeaps)
         return {};
-    return m_descHeaps->GetPartitionGpuHandle(PartitionType::Buffer, m_drawCommandsUAVSlot, m_heapTag);
+
+    const uint32_t slot = m_hzbSrvSlots[m_viewSlotIndex];
+    if (slot == UINT32_MAX)
+        return {};
+
+    auto cpuH = m_descHeaps->GetPartitionCpuHandle(PartitionType::Buffer, slot, m_heapTag);
+
+    // HLSL: `Texture2DArray<float> gHzbArray : register(t1)` → 必须是 ARRAY 视图。
+    D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
+    desc.Format = DXGI_FORMAT_R32_FLOAT;
+    desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+    desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    desc.Texture2DArray.MostDetailedMip = 0;
+    desc.Texture2DArray.FirstArraySlice = 0;
+    desc.Texture2DArray.PlaneSlice = 0;
+    desc.Texture2DArray.ResourceMinLODClamp = 0.0f;
+
+    if (hzbRes != nullptr) {
+        const auto d = hzbRes->GetDesc();
+        desc.Texture2DArray.MipLevels = (d.MipLevels > 0) ? d.MipLevels : 1;
+        desc.Texture2DArray.ArraySize = (d.DepthOrArraySize > 0) ? d.DepthOrArraySize : 1;
+    } else {
+        // 本视口没有 HZB → 写 null SRV（**显式**绑定，绝不沿用上一次内容）
+        desc.Texture2DArray.MipLevels = 1;
+        desc.Texture2DArray.ArraySize = 1;
+    }
+
+    m_device->CreateShaderResourceView(hzbRes, &desc, cpuH);
+    return m_descHeaps->GetPartitionGpuHandle(PartitionType::Buffer, slot, m_heapTag);
+}
+
+D3D12_GPU_DESCRIPTOR_HANDLE CullingResourceManager::GetNullSRV() const {
+    if (m_nullSrvSlot == UINT32_MAX)
+        return {};
+    return m_descHeaps->GetPartitionGpuHandle(PartitionType::Buffer, m_nullSrvSlot, m_heapTag);
+}
+
+D3D12_GPU_DESCRIPTOR_HANDLE CullingResourceManager::GetDrawCommandsUAV() const {
+    const uint32_t slot = m_drawCommandsUAVSlots[m_viewSlotIndex];
+    if (slot == UINT32_MAX)
+        return {};
+    return m_descHeaps->GetPartitionGpuHandle(PartitionType::Buffer, slot, m_heapTag);
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE CullingResourceManager::GetCompactInstanceDataUAV() const {
-    if (m_compactInstanceDataUAVSlot == UINT32_MAX)
+    const uint32_t slot = m_compactInstanceDataUAVSlots[m_viewSlotIndex];
+    if (slot == UINT32_MAX)
         return {};
-    return m_descHeaps->GetPartitionGpuHandle(PartitionType::Buffer, m_compactInstanceDataUAVSlot, m_heapTag);
+    return m_descHeaps->GetPartitionGpuHandle(PartitionType::Buffer, slot, m_heapTag);
 }
 
 ID3D12Resource *CullingResourceManager::GetGroupCountsRes() const {

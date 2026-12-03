@@ -24,6 +24,13 @@ public:
     // ========================================================================
 
     void Initialize(const DirectX::XMFLOAT3 &worldCenter, float worldSize);
+
+    /// 场景世界范围（2026-12-02）：供阴影正交盒 auto-fit 等"需要覆盖整个场景"的用途读取。
+    /// worldSize 是由实体 worldBounds 推导的最大跨度（含 1.2 余量），未初始化时为 0。
+    const DirectX::XMFLOAT3 &GetWorldCenter() const { return m_worldCenter; }
+    float GetWorldSize() const { return m_worldSize; }
+    /// 是否已初始化（worldSize > 0 才可用于拟合）
+    bool HasWorldBounds() const { return m_initialized && m_worldSize > 0.0f; }
     void Shutdown();
     bool IsInitialized() const { return m_initialized; }
 

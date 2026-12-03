@@ -55,7 +55,8 @@ void WaterRenderer::BeginFrame(CommandList &cmdList, D3D12_GPU_VIRTUAL_ADDRESS p
                                D3D12_GPU_VIRTUAL_ADDRESS lightCBAddress, D3D12_GPU_DESCRIPTOR_HANDLE materialBufferSRV,
                                D3D12_GPU_VIRTUAL_ADDRESS waterCBAddress, D3D12_GPU_DESCRIPTOR_HANDLE textureHeapStart,
                                D3D12_GPU_DESCRIPTOR_HANDLE depthSRV, D3D12_GPU_DESCRIPTOR_HANDLE hzbSRV,
-                               D3D12_GPU_DESCRIPTOR_HANDLE sceneColorSRV, D3D12_GPU_DESCRIPTOR_HANDLE ssrReflectionSRV) {
+                               D3D12_GPU_DESCRIPTOR_HANDLE sceneColorSRV, D3D12_GPU_DESCRIPTOR_HANDLE ssrReflectionSRV,
+                               D3D12_GPU_VIRTUAL_ADDRESS fogCBAddress) {
     if (!m_pso || !m_rootSignature)
         return;
 
@@ -91,6 +92,8 @@ void WaterRenderer::BeginFrame(CommandList &cmdList, D3D12_GPU_VIRTUAL_ADDRESS p
     if (ssrReflectionSRV.ptr != 0) {
         cmdList.Get()->SetGraphicsRootDescriptorTable(10, ssrReflectionSRV);
     }
+    // 解析雾（slot 11, b4）：地址为 0 时雾关闭（gFog.SunColor.w=0）
+    cmdList.Get()->SetGraphicsRootConstantBufferView(11, fogCBAddress);
 }
 
 void WaterRenderer::DrawWater(CommandList &cmdList, Resource::GeometryHandle geometryHandle,
@@ -194,7 +197,7 @@ void WaterRenderer::CreateRootSignature() {
     //   slot 9: t13,space0          场景颜色 SRV (描述符表——水面反射交点采样，2026-08-12)
     //   slot 10: t14,space0         SSR 反射图 SRV (描述符表——半分辨率反射图采样，SsrManager，2026-08-12)
     // ========================================================================
-    CD3DX12_ROOT_PARAMETER slotRootParameter[11];
+    CD3DX12_ROOT_PARAMETER slotRootParameter[12];
 
     CD3DX12_DESCRIPTOR_RANGE materialBufferRange;
     materialBufferRange.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 1, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND);
@@ -228,6 +231,8 @@ void WaterRenderer::CreateRootSignature() {
     slotRootParameter[8].InitAsDescriptorTable(1, &hzbTable, D3D12_SHADER_VISIBILITY_PIXEL);            // t12
     slotRootParameter[9].InitAsDescriptorTable(1, &sceneColorTable, D3D12_SHADER_VISIBILITY_PIXEL);     // t13
     slotRootParameter[10].InitAsDescriptorTable(1, &ssrReflectionTable, D3D12_SHADER_VISIBILITY_PIXEL); // t14
+    // slot 11: b4 cbFog（解析雾参数，2026-12-03）——本 pass b3 被 cbWater 占用，故雾走 b4
+    slotRootParameter[11].InitAsConstantBufferView(4, 0, D3D12_SHADER_VISIBILITY_PIXEL);
 
     // ========================================================================
     // 静态采样器 (与 OpaqueRenderer 一致)
@@ -249,7 +254,7 @@ void WaterRenderer::CreateRootSignature() {
     staticSamplers[6].Init(10, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP,
                            D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_WRAP);
 
-    CD3DX12_ROOT_SIGNATURE_DESC rootSigDesc(11, slotRootParameter, 7, staticSamplers,
+    CD3DX12_ROOT_SIGNATURE_DESC rootSigDesc(12, slotRootParameter, 7, staticSamplers,
                                             D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
 
     Microsoft::WRL::ComPtr<ID3DBlob> serializedRootSig = nullptr;

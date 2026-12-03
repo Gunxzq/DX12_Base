@@ -30,7 +30,7 @@ struct CullData
 {
     float4 worldPos;  // 0-15B 世界坐标 xyz（w 预留）
     uint viewMask;    // 16-19B 全局可见性位掩码（Bit0=主视口，Bit1-15=CSM，Bit16-31=光源）
-    uint castsShadow; // 20-23B 是否投射阴影（阴影剔除过滤，地形等不投射）
+    uint flags;         // 20-23B 标志位：bit0=投射阴影；bit1=允许雾距离截断（opt-in）
     uint groupId;     // 24-27B 合批命令段内索引（CS 经 批次段表[seg] + groupId 定位命令）
     uint srcSlot;     // 28-31B 合并段源槽位（阶段三按此从源实例段拷贝到紧凑列表）
 
@@ -59,8 +59,8 @@ cbuffer CullParams : register(b0)
     // 2026-11-01：原为 `uint CullParamsPad0[2];` —— 数组在 DXBC 下按 16B 元素对齐，
     // 会被放到 offset 32（元素 32/48），总长被撑到 64B，而 C++ 侧 CullParams 是 32B →
     // RenderDoc 报 “64 bytes needed, 32 provided”。已用两个标量替代，保持 32B。
-    uint _pad0; // 24-27
-    uint _pad1; // 28-31
+    uint gCullingViewIndex; // 24-27（2026-12-02 M1：0xFFFFFFFF = 全部视口；具体值 = 只服务该视口）
+    float gMaxViewDistance; // 28-31（2026-12-03：雾的最大可见距离 m；0 = 禁用截断，仅主视口生效）
 };
 
 StructuredBuffer<CullData> gCullData : register(t0);
@@ -207,6 +207,10 @@ bool HZBOcclusionTest(CullData inst, ViewFrustumData viewData)
     return false;
 }
 
+// CullData.flags 位定义（与 CullData.h 逐位一致，2026-12-03）
+static const uint kCullFlagCastsShadow = 1u << 0;  // 投射阴影
+static const uint kCullFlagFogCullOptIn = 1u << 1; // 允许雾距离截断（opt-in）
+
 // ============================================================================
 // 2026-08-18 段区定位（不假定单段——定案见讨论）：SV_DispatchThreadID.x = 合并后 CullData 数组的
 // 全局元素索引。culldata 段表 = 每段 culldata 起始偏移前缀和（如 [300,400,500]：段0 起始 0 隐含、
@@ -249,14 +253,30 @@ void CountVisible(CullData inst, uint globalCullIndex, uint visibleMask)
     if (cmdGlobalIndex >= gBatchCount)
         return;
 
-    // 三阶段：组可见计数（阶段二前缀和输入）
-    InterlockedAdd(gGroupCounts[cmdGlobalIndex], 1u);
+    // ── 2026-12-02 M2（每视口独立资源）：本 dispatch 只服务 `gCullingViewIndex` 时 ──
+    //   计数索引退化为 [cmdGlobalIndex]（缓冲按视口独立，无 v*B），且只统计**含本视口位**的实例。
+    //   可见列表仍一条/实例（供阶段三过滤），与旧路径语义一致。
+    // 2026-12-02 清理：共享段模式已废弃 → 必须由调用方指定视口。
+    if (gCullingViewIndex == 0xFFFFFFFFu)
+        return;
+    {
+        if ((visibleMask & (1u << gCullingViewIndex)) == 0u)
+            return;
+        // 2026-12-03 方案 A（共享分配 + 每视口切片）：
+        //   计数/可见列表/可见计数按 `gCullingViewIndex` 切片，与"每视口独立输出缓冲"对齐。
+        //   切片基数用**本帧实际规模**（gBatchCount / gInstanceCount），同一帧内三阶段一致。
+        const uint vBase = gCullingViewIndex * gBatchCount;
+        const uint visBase = gCullingViewIndex * gInstanceCount;
+        InterlockedAdd(gGroupCounts[vBase + cmdGlobalIndex], 1u);
 
-    // 三阶段：可见列表（阶段三输入）——(groupId, 源槽位) 对
-    uint visIdx;
-    InterlockedAdd(gVisibleCount[0], 1u, visIdx);
+        uint visIdxM2;
+        InterlockedAdd(gVisibleCount[gCullingViewIndex], 1u, visIdxM2);
+        gVisibleList[visBase + visIdxM2] = uint3(cmdGlobalIndex, inst.srcSlot, visibleMask);
+        return;
+    }
 
-    gVisibleList[visIdx] = uint3(cmdGlobalIndex, inst.srcSlot, visibleMask);
+    // 2026-12-02 清理：共享段的"按掩码逐视口计数 + 重复写可见列表"已删除
+    //   （每视口一次 dispatch，计数与可见列表写在上面的单视口分支里）。
 }
 
 // ============================================================================
@@ -281,28 +301,53 @@ void CountVisible(CullData inst, uint globalCullIndex, uint visibleMask)
     // 初始化全局掩码，用于记录该实例被哪些视口看到
     uint aggregatedMask = 0;
 
-    // 遍历所有视口
-    for (uint v = 0; v < gViewCount; ++v)
+    // ── 2026-12-02 M2（每视口独立资源）：只评估**本视口** ──
+    //   RenderDoc 观察到的"第二阶段用主视口 HZB"根因：旧写法每次 dispatch 都循环全部视口，
+    //   于是阴影视口那次 dispatch 也会对 frustum[0]（主视口）跑 HZBOcclusionTest。
+    //   每视口模式下各 dispatch 只产出自己的输出，因此只需评估 `gCullingViewIndex` 这一个视锥。
+    // 2026-12-02 清理：**共享段模式已废弃** → 必须由调用方指定视口（每视口一次 dispatch）。
+    if (gCullingViewIndex == 0xFFFFFFFFu)
+        return;
     {
-        ViewFrustumData viewData = gViewFrustums[v];
+        ViewFrustumData selfView = gViewFrustums[gCullingViewIndex];
 
-        // 当前视口不是主视口（Bit 0），而实例又不投射阴影，则直接跳过。
-        if ((viewData.viewBit != 1u) && !inst.castsShadow)
-            continue;
+        // 2026-12-03：索引 == 视口 key（按 key 固定占位）。**viewBit==0 表示该槽无对应视口**
+        //   （CPU 侧写入的禁用占位），直接跳过——否则会用错位/空视锥做剔除。
+        if (selfView.viewBit == 0u)
+            return;
 
-        // 1. 视锥球测试
-        bool visible = FrustumCullSphere(center, radius, viewData.planes);
+        // 非主视口（bit != 1）只收投影体（**按 bit0 判**，flags 其它位不得参与）
+        if ((selfView.viewBit != 1u) && (inst.flags & kCullFlagCastsShadow) == 0u)
+            return;
 
-        // 2. HZB 遮挡测试（有HZB才做）
-        if (visible && viewData.hzbIndex != 0xFFFFFFFF)
-            visible = !HZBOcclusionTest(inst, viewData);
+        // ── 2026-12-03：雾距离截断（**仅主视口**）──
+        //   距离雾把 maxViewDistance 之外的物体完全遮蔽 → 这些实例不必进入绘制列表，
+        //   直接减少 gGroupCounts / 紧凑实例数 / ExecuteIndirect 的 InstanceCount（环形缓冲压力同步下降）。
+        //   w 的取法必须用 **乘积的 w 分量**（`mul(v, M).w`），不是矩阵第 4 行：
+        //   行向量约定下 w = dot(v, M 的**第 3 列**)；写成 `dot(v, M[3])` 得到的是投影 z 行，
+        //   其值随相机旋转剧烈变化 → 会表现为"相机稍微一转就全被剔除"（2026-12-03 实际踩坑）。
+        //   阴影视口（viewBit != 1）**不能**用：光空间的 w 与相机距离无关，会误砍投射体。
+        //   **opt-in**：只有 flags.bit1 置位的实例才参与（显式声明了可见距离的对象）。
+        //   地形 / map 区块 / 程序化地面 / 水没有 cullDistance，默认豁免——否则升高度或远距离
+        //   会把"必须一直画"的连续几何剔掉，露出空洞（2026-12-03 实测 381 个地块被误剔）。
+        if (selfView.viewBit == 1u && gMaxViewDistance > 0.0f && (inst.flags & kCullFlagFogCullOptIn) != 0u)
+        {
+            const float clipW = mul(float4(center, 1.0f), selfView.viewProj).w;
+            // clipW <= 0 表示在相机后方/退化，交给视锥剔除处理，这里不做距离判定
+            if (clipW > 0.0f && clipW > gMaxViewDistance + radius)
+                return;
+        }
 
-        // 3. 根据视口位掩码记录可见性
-        if (visible)
-            aggregatedMask |= viewData.viewBit;
+        bool selfVisible = FrustumCullSphere(center, radius, selfView.planes);
+        // 仅当该视口**自身**带 HZB 时才做遮挡测试（阴影视口 hzbIndex=0xFFFFFFFF → 跳过）
+        if (selfVisible && selfView.hzbIndex != 0xFFFFFFFF)
+            selfVisible = !HZBOcclusionTest(inst, selfView);
+
+        if (selfVisible)
+            CountVisible(inst, dtid.x, selfView.viewBit);
+        return;
     }
 
-    // 4. 最终检查：只要被任何一个视口看到，就写入列表
-    if (aggregatedMask != 0)
-        CountVisible(inst, dtid.x, aggregatedMask); // 写入列表时带上掩码，供后续阶段使用
+    // 2026-12-02 清理：共享段的"遍历所有视口 + aggregatedMask"已删除。
+    //   现在每次 dispatch 只服务 `gCullingViewIndex` 一个视口（见上），函数到此结束。
 }

@@ -372,8 +372,7 @@ void SpatialHashGrid::QueryFrustum(const Renderer::Frustum &frustum, Renderer::C
                     }
                     // 锥形预筛：截面尺寸与径向偏移一律以视锥顶点为基准量取
                     // （refPos/cameraPos 对光源视锥不是顶点，混用会算错径向距离 → 误剔）
-                    const float apexDepth = (cc.x - frustum.apexPos.x) * axis.x +
-                                            (cc.y - frustum.apexPos.y) * axis.y +
+                    const float apexDepth = (cc.x - frustum.apexPos.x) * axis.x + (cc.y - frustum.apexPos.y) * axis.y +
                                             (cc.z - frustum.apexPos.z) * axis.z;
                     float secW = 0.0f, secH = 0.0f;
                     Renderer::FrustumUtils::GetSectionSize(frustum, apexDepth, secW, secH);
@@ -384,7 +383,8 @@ void SpatialHashGrid::QueryFrustum(const Renderer::Frustum &frustum, Renderer::C
                         const float py = cc.y - frustum.apexPos.y - axis.y * apexDepth;
                         const float pz = cc.z - frustum.apexPos.z - axis.z * apexDepth;
                         const float rad = std::sqrt(px * px + py * py + pz * pz);
-                        const float rMax = 0.5f * std::sqrt(secW * secW + secH * secH) + h * 1.7321f; // 保守：截面外接球 + h
+                        const float rMax =
+                            0.5f * std::sqrt(secW * secW + secH * secH) + h * 1.7321f; // 保守：截面外接球 + h
                         if (rad > rMax) {
                             continue; // 锥形外（保守球测试，不误删）
                         }
@@ -464,11 +464,19 @@ void SpatialHashGrid::SetFrustum(uint32_t key, const Renderer::Frustum &frustum)
         return; // 超限忽略（1 主 + 8 光源）
 
     // 2026-11-01：视口位掩码在这里统一分配（此前全链路无人赋值，viewBit 恒为 0）。
-    // 阶段一 CS 依赖它：`if (viewData.viewBit != 1u && !inst.castsShadow) continue;`
+    // 阶段一 CS 依赖它：`if (viewData.viewBit != 1u && (inst.flags & kCullFlagCastsShadow) == 0u) continue;`
     // 且 `viewMask |= viewData.viewBit` —— viewBit=0 会让掩码恒 0，可见列表一条都写不进去。
     // key=0 主视口 → bit0（==1，CS 用它识别主视口）；key>=1（光源）→ bit(key)。
     Renderer::Frustum f = frustum;
     f.viewBit = 1u << key;
+    // 2026-12-02 修复（RenderDoc 观察：阴影视口那次 dispatch 用了主视口的 HZB）：
+    //   只有主视口（key=0）才允许绑定 HZB；光源/阴影视口（key>=1）**没有自己的 HZB**，
+    //   必须显式置 0xFFFFFFFF，否则 CS 的 `viewData.hzbIndex != 0xFFFFFFFF` 成立 →
+    //   用 gHzbArray 的 slice 0（主视口 HZB）做遮挡测试 → 阴影视口被错误剔除。
+    if (key >= 1) {
+        f.hzbIndex = 0xFFFFFFFFu;
+        f.hzbMipCount = 0u;
+    }
     m_frustums[key] = f;
 }
 
@@ -480,6 +488,11 @@ void SpatialHashGrid::UpdateFrustum(uint32_t key, const Renderer::Frustum &frust
         return; // 只更新已存在的视锥（每帧更新，不隐式新增）
     it->second = frustum;
     it->second.viewBit = 1u << key; // 与 SetFrustum 保持一致（调用方通常传未经标定的新视锥）
+    // 2026-12-02 同上：非主视口无 HZB（否则会误用主视口 HZB 的 slice 0）
+    if (key >= 1) {
+        it->second.hzbIndex = 0xFFFFFFFFu;
+        it->second.hzbMipCount = 0u;
+    }
 }
 
 void SpatialHashGrid::ClearFrustum(uint32_t key) { m_frustums.erase(key); }
@@ -677,8 +690,7 @@ void SpatialHashGrid::QueryAllFrustumsChunk(Renderer::CulledSet &outSet, const D
                     if (depth + h < nearDepth || depth - h > farDepth)
                         continue;
                     // 锥形预筛：截面尺寸与径向偏移一律以视锥顶点为基准（refPos 对光源视锥不是顶点）
-                    const float apexDepth = (cc.x - frustum.apexPos.x) * axis.x +
-                                            (cc.y - frustum.apexPos.y) * axis.y +
+                    const float apexDepth = (cc.x - frustum.apexPos.x) * axis.x + (cc.y - frustum.apexPos.y) * axis.y +
                                             (cc.z - frustum.apexPos.z) * axis.z;
                     float secW = 0.0f, secH = 0.0f;
                     Renderer::FrustumUtils::GetSectionSize(frustum, apexDepth, secW, secH);
@@ -890,15 +902,33 @@ uint32_t SpatialHashGrid::GetViewFrustumData(std::vector<Renderer::ViewFrustumDa
     if (!m_initialized || m_frustums.empty())
         return 0;
 
-    outData.reserve(m_frustums.size());
+    // 2026-12-03 修复（"阴影图随相机位置变化" + City 阴影闪烁的根因）：
+    //   ① 原实现**按注册数量紧凑填充**：少注册一个视锥（如主视锥本帧未设）时，
+    //      后面所有视锥整体前移 → CS 里 `gViewFrustums[gCullingViewIndex]` 读到**别人的视锥**，
+    //      于是阴影视口用了主相机的视锥 → 阴影图内容随相机变化；
+    //   ② 容器实际是 `std::unordered_map`（旧注释误写 std::map），**遍历顺序未定义** →
+    //      即使两个视锥都在，索引也会逐帧/逐构建换序 → City 场景阴影持续闪烁。
+    //   修法：**按 key 固定占位**（index == key），空槽写入"禁用占位"（viewBit=0, 无 HZB），
+    //   由 CS 侧 `viewBit==0` 守卫跳过。这样视口身份与索引永久一一对应。
+    uint32_t maxKey = 0;
+    for (const auto &kv : m_frustums)
+        maxKey = (std::max)(maxKey, kv.first);
 
-    // 遍历有序 map（std::map 保证 key 递增，即主视口在前，光源在后）
-    for (const auto &[key, frustum] : m_frustums) {
-        // POD 化后 Frustum 不再有成员转换函数，统一走 FrustumUtils::ToViewFrustumData
-        outData.push_back(Renderer::FrustumUtils::ToViewFrustumData(frustum));
+    outData.resize(static_cast<size_t>(maxKey) + 1);
+    for (auto &slot : outData) {
+        slot = Renderer::ViewFrustumData{};
+        slot.viewBit = 0u;           // 0 = 该槽无对应视口（CS 跳过）
+        slot.hzbIndex = 0xFFFFFFFFu; // 无 HZB
+        slot.hzbMipCount = 0u;
     }
 
-    return static_cast<uint32_t>(outData.size());
+    for (const auto &[key, frustum] : m_frustums) {
+        if (key > maxKey)
+            continue;
+        outData[key] = Renderer::FrustumUtils::ToViewFrustumData(frustum);
+    }
+
+    return maxKey + 1;
 }
 
 } // namespace CullingLayer

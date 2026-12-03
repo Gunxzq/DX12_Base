@@ -10,6 +10,7 @@
 #include "ECS/World.h"
 #include "Event/MessageDispatcher.h"
 #include "GameContext.h"
+#include "DebugUI/Monitor/MonitorHub.h" // 引擎监控（引擎级单例，Bootstrap 初始化并挂到 GameContext）
 #include "Logger/Logger.h"
 #include "Platform/Input/InputManager.h"
 #include "Platform/Windows/Window.h"
@@ -668,6 +669,16 @@ GameContext *Bootstrap::CreateContext() {
     auto &debugUI = DebugUI::DebugUIManager::Get();
     debugUI.SetGameContext(m_context.get());
     debugUI.AutoRegisterToFrameDriver(m_context.get());
+
+    // ── 引擎监控（只读，2026-12-03）──
+    // 与 CullingLayer 同款「引擎级单例 + GameContext 指针」：Bootstrap 统一初始化并挂到上下文，
+    //   Editor / Game 都自动获得，**Game 端不需要任何额外代码**（面板不可见时零采样）。
+    {
+        auto &monitorHub = MonitorHub::Get();
+        monitorHub.Initialize(m_context.get());
+        monitorHub.RegisterPanel();
+        m_context->MonitorHub = &monitorHub;
+    }
 
     return m_context.get();
 }

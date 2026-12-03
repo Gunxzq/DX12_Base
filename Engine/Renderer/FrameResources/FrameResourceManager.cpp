@@ -64,6 +64,32 @@ FrameResourceManager::RingBufferEntry *FrameResourceManager::FindEntry(const std
     return nullptr;
 }
 
+void FrameResourceManager::CollectRingBufferStats(std::vector<RingBufferStat> &out) const {
+    out.clear();
+    out.reserve(m_ringBuffers.size());
+    for (const auto &entry : m_ringBuffers) {
+        RingBufferStat stat;
+        stat.name = entry.name;
+        for (const auto &segment : entry.segments) {
+            stat.capacity += segment.buffer.GetSize();
+            stat.allocated += segment.buffer.GetAllocatedSize();
+        }
+        out.push_back(std::move(stat));
+    }
+}
+
+uint64_t FrameResourceManager::GetRingBufferUsageBytes(const std::string &name) const {
+    for (const auto &entry : m_ringBuffers) {
+        if (entry.name != name)
+            continue;
+        uint64_t used = 0;
+        for (const auto &segment : entry.segments)
+            used += segment.buffer.GetAllocatedSize();
+        return used;
+    }
+    return 0;
+}
+
 void FrameResourceManager::WarnMissingNameOnce(const std::string &name, const char *reason) const {
     // 同一名字只报一次：GetBufferResource 每帧都会查，缺键时会逐帧刷屏
     if (!m_warnedNames.insert(name).second)
@@ -84,15 +110,41 @@ void FrameResourceManager::WarnMissingNameOnce(const std::string &name, const ch
 
 D3D12_GPU_VIRTUAL_ADDRESS FrameResourceManager::AllocateFrom(RingBuffer &buffer, const void *data, uint32_t size,
                                                              uint64_t fence, uint32_t alignment) {
-    if (data) {
-        return buffer.AllocateUpload(data, size, fence, alignment);
+    const D3D12_GPU_VIRTUAL_ADDRESS addr =
+        data ? buffer.AllocateUpload(data, size, fence, alignment) : buffer.Allocate(size, fence, alignment);
+
+    // 2026-12-02 资源日志（方向 B 多视口分段：DrawCommandsUAV / CompactInstanceData 等）：
+    //   · 成功：**节流**输出（全局每 240 次一条；单次 ≥4MB 必报），带 size/alignment/offset/addr/环占用；
+    //   · 失败：由 RingBuffer 侧必报（含环状态），这里不再重复。
+    //   offset 是相对环基址的段内偏移，可直接与 RenderDoc 里的资源地址对照。
+    const std::wstring &wname = buffer.GetName();
+    const std::string name(wname.begin(), wname.end());
+    if (addr != 0) {
+        static uint64_t s_allocCalls = 0;
+        ++s_allocCalls;
+        const bool bigAlloc = size >= (4u << 20);
+        if (bigAlloc || (s_allocCalls % 240) == 1) {
+            const uint32_t offset = static_cast<uint32_t>(addr - buffer.GetGPUAddress());
+            Logger::Logger::GetInstance()->Info("[RingBuffer] Allocate 成功: name={} size={} alignment={} offset={} "
+                                                "addr=0x{:X} ringSize={} allocated={} "
+                                                "fence={}",
+                                                name, size, alignment, offset, static_cast<unsigned long long>(addr),
+                                                buffer.GetSize(), buffer.GetAllocatedSize(), fence);
+        }
     }
-    return buffer.Allocate(size, fence, alignment);
+    return addr;
 }
 
 RingBuffer *FrameResourceManager::CreateSegment(RingBufferEntry &entry, uint32_t size, uint64_t fence) {
 
     if (!entry.allowExpand) {
+        // 2026-12-02 资源日志：不允许扩容导致的分配失败——必报（含请求尺寸与当前总容量）
+        uint32_t totalSizeNow = 0;
+        for (const auto &seg : entry.segments)
+            totalSizeNow += seg.buffer.GetSize();
+        Logger::Logger::GetInstance()->Error(
+            "[FrameResourceManager] 分配失败（allowExpand=false）: name={} 请求={} B 当前总容量={} B 段数={} fence={}",
+            entry.name, size, totalSizeNow, entry.segments.size(), fence);
         return nullptr; // 不允许扩容
     }
 
@@ -115,6 +167,10 @@ RingBuffer *FrameResourceManager::CreateSegment(RingBufferEntry &entry, uint32_t
             L"[ERROR] FrameResourceManager: '%hs' ringbuffer 扩容失败: 已达 %u MB 硬上限 (upload %u B, total %u MB)\n",
             entry.name.c_str(), entry.maxSize / (1024 * 1024), size, totalSize / (1024 * 1024));
         OutputDebugStringW(failMsg);
+        // 2026-12-02 资源日志：达到硬上限的扩容失败——必报（请求尺寸 / 当前总容量 / 上限）
+        Logger::Logger::GetInstance()->Error(
+            "[FrameResourceManager] 扩容失败（已达硬上限）: name={} 请求={} B 当前总={} B 上限={} B 段数={} fence={}",
+            entry.name, size, totalSize, entry.maxSize, entry.segments.size(), fence);
         return nullptr; // 已达上限，明确失败而非无限增长
     }
 
@@ -130,6 +186,10 @@ RingBuffer *FrameResourceManager::CreateSegment(RingBufferEntry &entry, uint32_t
             L"[ERROR] FrameResourceManager: '%hs' 新段创建失败: buffer.Initialize(%u MB) 返回 false (upload %u B)\n",
             entry.name.c_str(), newSize / (1024 * 1024), size);
         OutputDebugStringW(failMsg);
+        // 2026-12-02 资源日志：新段创建失败（显存不足/参数非法）——必报
+        Logger::Logger::GetInstance()->Error(
+            "[FrameResourceManager] 新段创建失败: name={} 新段={} B 请求={} B 当前总={} B 堆类型={} fence={}",
+            entry.name, newSize, size, totalSize, static_cast<int>(entry.heapType), fence);
         return nullptr;
     }
 
@@ -138,6 +198,13 @@ RingBuffer *FrameResourceManager::CreateSegment(RingBufferEntry &entry, uint32_t
     entry.segments.push_back(std::move(newSeg));
     entry.currentSegment = static_cast<uint32_t>(entry.segments.size() - 1);
     entry.segments[entry.currentSegment].lastFence = fence;
+
+    // 2026-12-02 资源日志：扩容成功——必报（旧总容量 → 新段容量、新段基址、段数、请求尺寸）。
+    // 旧段保留在 segments 中按 fence 延迟回收，因此"段数"会短暂 >1，属预期。
+    Logger::Logger::GetInstance()->Info(
+        "[FrameResourceManager] 扩容成功: name={} 旧总={} B → 新段={} B 段数={} 请求={} B base=0x{:X} fence={}",
+        entry.name, totalSize, newSize, entry.segments.size(), size,
+        static_cast<unsigned long long>(entry.segments[entry.currentSegment].buffer.GetGPUAddress()), fence);
 
     return &entry.segments[entry.currentSegment].buffer;
 }
@@ -202,6 +269,12 @@ void FrameResourceManager::Shutdown() {
     }
 
     for (auto &entry : m_ringBuffers) {
+        // 2026-12-02 资源日志：关停销毁汇总——每条目一条（低频率，带段数与总容量）
+        uint32_t totalBytes = 0;
+        for (const auto &seg : entry.segments)
+            totalBytes += seg.buffer.GetSize();
+        Logger::Logger::GetInstance()->Info("[FrameResourceManager] 销毁: name={} 段数={} 总容量={} B", entry.name,
+                                            entry.segments.size(), totalBytes);
         for (auto &seg : entry.segments)
             seg.buffer.Shutdown();
     }
@@ -239,6 +312,12 @@ void FrameResourceManager::BeginFrame(uint64_t completedFence, uint64_t nextFenc
                     continue;
                 }
                 if (entry.segments[i].lastFence <= completedFence) {
+                    // 2026-12-02 资源日志：旧段被真正销毁——必报（名称/段容量/fence）。
+                    // 这是"扩容后旧段何时真正释放"的唯一证据，长跑时用于确认没有段堆积。
+                    Logger::Logger::GetInstance()->Info(
+                        "[FrameResourceManager] 段销毁: name={} size={} B lastFence={} completedFence={} 剩余段数={}",
+                        entry.name, entry.segments[i].buffer.GetSize(), entry.segments[i].lastFence, completedFence,
+                        entry.segments.size() - 1);
                     entry.segments[i].buffer.Shutdown();
                     entry.segments.erase(entry.segments.begin() + i);
                     if (entry.currentSegment > i)
@@ -349,7 +428,8 @@ ID3D12Resource *FrameResourceManager::GetBufferResource(const std::string &name)
             if (entry.segments.empty()) {
                 // 条目存在但还没建段：通常是本帧上游尚未 Allocate 过（首帧/空场景），也可能是初始化失败
                 WarnMissingNameOnce(
-                    name, "GetBufferResource 失败：条目存在但尚无段（本帧上游尚未 Allocate，或 RingBuffer 初始化失败）");
+                    name,
+                    "GetBufferResource 失败：条目存在但尚无段（本帧上游尚未 Allocate，或 RingBuffer 初始化失败）");
                 return nullptr;
             }
             // 当前段资源（Allocate 固定分配在当前段，SRV 段偏移 = GPU地址 - 当前段基址）

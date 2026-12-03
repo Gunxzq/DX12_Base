@@ -4,6 +4,14 @@
 > 后续按以下待办推进。关联快照：`../snapshots/BillboardAsset_Snapshot_20260815.md`。
 
 > **状态（2026-12-01）：P0+P1 已落地；下方列表需按新方向重读。**
+>
+> **状态（2026-12-03，用户定案）：⚠️ 本文档的「位置纹理 / 矩阵存纹理」路线已判为失败方向，作废。**
+> 具体：L62-63、L68-70、L76-77、L84-86 描述的"4 张行纹理存 4×4 矩阵 + GS/VS 采样重组矩阵"
+> 属**反模式**——把实例矩阵这类高频、带宽敏感的数据放进纹理、再在着色器里解码，带来
+> 带宽放大、无法走实例缓冲的硬件路径、调试困难三宗代价。正确方向（对齐 2026-08-26 定案）：
+> 数据纹理只承载**灰度图/高度图**这类由 CPU 或离线工具消费的数据，产出**标准几何/实例缓冲**；
+> 实例矩阵就该走 StructuredBuffer / 实例缓冲。现行实现已走「组件标签 + JSON（`components.billboard`）
+> + 薄实例数据」路线，本文档保留为历史记录，**后续如重启公告牌资产化，须按新方向重新规划**。
 > - 已完成：`ShaderType::Billboard` 材质路由 + `SceneConstructor` 构建路径（BillboardComponent +
 >   RenderSlotComponent 单槽）+ Builder 桶模式 + `EditorBuildBillboard` / `EditorBillboardRenderSystem`
 >   接线 + 着色器 **VS 展开替换 GS**（详见 `BillboardSystemArchitecture.md` 顶部状态）。

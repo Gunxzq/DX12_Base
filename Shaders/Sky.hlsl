@@ -52,6 +52,14 @@ VertexOut VS(VertexIn vin)
 }
 
 // =================================================================================================
+// 解析雾（2026-12-03）：天空不整体加雾（会丢失天空细节），只在地平线带融入雾色，
+//   让"远端地形 → 雾 → 天空"无缝衔接，从而可以更激进地压低可见距离（剔除截断）。
+#include "Fog.hlsl"
+cbuffer cbFog : register(b3)
+{
+    FogParams gFog;
+};
+
 // 天空亮度乘子：LDR 天空贴图 ≤1，乘上后进入 HDR 区间，tonemap 才有高光可压
 cbuffer SkyParams : register(b2)
 {
@@ -66,5 +74,16 @@ float4 PS(VertexOut pin) : SV_Target
 {
 	// 使用局部位置作为方向向量采样立方体贴图
 	// 注意: 使用各向异性或线性采样，避免马赫带
-	return gEnvMap.Sample(gSamplerAnisotropicWrap, pin.PosL) * gSkyIntensity;
+	float3 skyColor = gEnvMap.Sample(gSamplerAnisotropicWrap, pin.PosL).rgb * gSkyIntensity;
+
+	// 地平线带融雾（2026-12-03）：权重按 |dir.y| 衰减，天顶保持原样；
+	//   雾强度取基础密度的温和映射，避免天空被整体染成雾色。
+	if (gFog.SunColor.w > 0.5f)
+	{
+		const float3 dir = normalize(pin.PosL);
+		const float horizon = saturate(1.0f - abs(dir.y));
+		const float fogAmount = horizon * horizon * saturate(gFog.ColorDensity.w * 20.0f);
+		skyColor = lerp(skyColor, gFog.ColorDensity.rgb, fogAmount);
+	}
+	return float4(skyColor, 1.0f);
 }

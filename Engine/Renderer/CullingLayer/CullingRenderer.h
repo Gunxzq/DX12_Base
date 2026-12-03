@@ -50,7 +50,6 @@ struct CullingPassContext {
 
     /// 诊断回读 staging（READBACK 堆）。EndFrame 把 visibleCount / groupCounts / groupOffsets
     /// 拷进来，下一帧（fence 完成后）由 CullingLayer::Upload Map 并打日志。
-    ID3D12Resource *diagReadbackRes = nullptr;
     ID3D12Resource *hzbRes = nullptr;
     ID3D12Resource *zeroCountsUploadRes = nullptr;
 
@@ -66,6 +65,18 @@ struct CullingPassContext {
     uint32_t segmentCount = 0;
     uint32_t drawCommandsCount = 0;
 
+    // === 2026-12-02 Step 2 多视口分段 ===
+    // 命令/组计数/组偏移/组原子/紧凑实例都按「视口 × 批」划分：
+    //   命令：gDrawCommands[v * batchCount + cmd]（每视口 batchCount 条）
+    //   紧凑：gCompactInstanceList[v * cullDataCount + slot]（每视口 cullDataCount 条）
+    uint32_t viewCount = 1;  // 本帧输出视口数（已按 CullingResourceManager::kMaxCullingViews 钳制）
+    uint32_t batchCount = 0; // 每视口命令数（= drawCommandsCount）
+
+    // 2026-12-02 M1（多视口层）：本次 dispatch 服务的视口身份。
+    //   viewIndex = 0xFFFFFFFF 表示"全部视口"（旧行为）；M2 起每视口一次 dispatch 时为具体值。
+    uint32_t viewIndex = 0xFFFFFFFFu;
+    uint32_t viewBit = 0; // = 1u << viewIndex（viewIndex 为 0xFFFFFFFF 时保持 0）
+
     // === 阶段三 源实例数据 ===
     D3D12_GPU_VIRTUAL_ADDRESS instanceSegmentAddr = 0;
 };
@@ -80,7 +91,6 @@ public:
 
     /// 诊断（2026-11-01）：BeginFrame 是否已把 CBV_SRV_UAV 堆绑到命令列表。
     bool IsDescriptorHeapBound() const { return m_heapBound; }
-
 
     void BeginFrame(Renderer::CommandList &cmd, const CullingPassContext &ctx);
     void EndFrame(Renderer::CommandList &cmd, const CullingPassContext &ctx);
@@ -110,7 +120,6 @@ private:
     bool m_heapBound = false;
 
     bool m_initialized = false;
-
 
     // ── PSO / 根签名（执行层自管，对齐渲染器模式） ──
     Microsoft::WRL::ComPtr<ID3D12RootSignature> m_computeRootSig;

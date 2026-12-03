@@ -66,7 +66,6 @@
     "animation_viewport.no_matrix": "No matrix (clip not sampled)",
     "animation_viewport.select_bone": "Select a bone",
     "animation_viewport.show_bones": "Show Bones",
-
     "menu_file": "File",
     "menu_file_new": "New Scene",
     "menu_file_open": "Open Scene",
@@ -85,48 +84,37 @@
     "menu_gizmo_translate": "Translate",
     "menu_gizmo_rotate": "Rotate",
     "menu_gizmo_scale": "Scale",
-
     "help": "Help",
     "help_imgui_demo": "ImGui Demo",
-
     "mode_folder": "Folder",
     "mode_type": "Type",
-
     "toolbar_refresh": "Refresh",
     "toolbar_search": "Search...",
-
     "console_clear": "Clear",
     "console_autoscroll": "Auto Scroll",
     "console_lines": "%zu lines",
-
     "viewport_no_rt": "Viewport - No Render Target",
     "viewport_grid_spacing": "Grid Spacing",
     "viewport_grid_tooltip": "World units",
     "viewport_empty_hint": "Open a scene file to start editing",
     "content_root_not_set": "Content root not set",
-
     "no_results": "No results found",
     "result_limit": "... and more (limit 20)",
     "empty": "(empty)",
-
     "search": "Search...",
     "refresh": "Refresh",
     "grid_spacing": "Grid Spacing",
-
     "toolbar_cursor": "Cursor",
     "toolbar_translate": "Translate (W)",
     "toolbar_rotate": "Rotate (E)",
     "toolbar_cursor_view": "View (Q)",
     "toolbar_cursor_select": "Select (Q)",
-
     "properties_no_selection": "No entity selected",
     "properties_add_component": "+ Add Component",
-
     "component_transform": "Transform",
     "component_transform_position": "Position",
     "component_transform_rotation": "Rotation",
     "component_transform_scale": "Scale",
-
     "component_light": "Light",
     "component_light_type": "Type",
     "component_light_color": "Color",
@@ -136,7 +124,6 @@
     "component_light_shadow_bias": "Shadow Bias",
     "component_light_falloff_start": "Falloff Start",
     "component_light_falloff_end": "Falloff End",
-
     "component_camera": "Camera",
     "component_camera_projection": "Projection",
     "component_camera_fov": "Field of View",
@@ -144,11 +131,9 @@
     "component_camera_near": "Near Plane",
     "component_camera_far": "Far Plane",
     "component_camera_is_main": "Main Camera",
-
     "component_name": "Name",
     "component_name_label": "Entity Name",
     "component_name_id": "Persistent ID",
-
     "component_mesh": "Mesh",
     "component_mesh_geometry": "Geometry",
     "component_mesh_submeshes": "SubMeshes",
@@ -158,10 +143,11 @@
     "component_mesh_receives_shadow": "Receive Shadow",
     "component_mesh_replace_geometry": "Replace Geometry",
     "component_mesh_geo_not_found": "Mesh not loaded (enter asset path)",
-
     "preview_light": "Light",
     "preview_light_strength": "Strength",
     "preview_light_x": "X",
     "preview_light_y": "Y"
-  }
+  },
+  "component_light_cast_shadow_hint": "Enters shadow culling and writes into the shadow map as an occluder (terrain/trees/procedural geometry never cast)",
+  "component_light_shadow_bias_hint": "Depth bias: larger reduces shadow acne but increases peter-panning (only effective when Cast Shadow is on)"
 }

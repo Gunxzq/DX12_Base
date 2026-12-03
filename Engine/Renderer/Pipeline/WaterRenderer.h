@@ -35,7 +35,8 @@ public:
                     D3D12_GPU_DESCRIPTOR_HANDLE depthSRV = D3D12_GPU_DESCRIPTOR_HANDLE{},
                     D3D12_GPU_DESCRIPTOR_HANDLE hzbSRV = D3D12_GPU_DESCRIPTOR_HANDLE{},
                     D3D12_GPU_DESCRIPTOR_HANDLE sceneColorSRV = D3D12_GPU_DESCRIPTOR_HANDLE{},
-                    D3D12_GPU_DESCRIPTOR_HANDLE ssrReflectionSRV = D3D12_GPU_DESCRIPTOR_HANDLE{});
+                    D3D12_GPU_DESCRIPTOR_HANDLE ssrReflectionSRV = D3D12_GPU_DESCRIPTOR_HANDLE{},
+                    D3D12_GPU_VIRTUAL_ADDRESS fogCBAddress = 0);
 
     void DrawWater(CommandList &cmdList, Resource::GeometryHandle geometryHandle, const DirectX::XMMATRIX &worldMatrix,
                    D3D12_GPU_VIRTUAL_ADDRESS objectCBAddress, D3D12_GPU_DESCRIPTOR_HANDLE envMapSRV);

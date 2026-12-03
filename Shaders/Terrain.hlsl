@@ -8,9 +8,10 @@
 
 #include "LightingUtil.hlsl"
 
+// 阴影比较采样器（本文件不 include Common_PBR，故自行声明；2026-12-02 恢复采样）
 SamplerComparisonState gShadowSampler : register(s11);
-
 #include "ShadowSampling.hlsl"
+
 
 // ============================================================================
 // 材质数据（与 Common_PBR.hlsl 一致，但需要手动声明）
@@ -380,43 +381,28 @@ float4 PS(DomainOutput pin) : SV_Target
 
     float3 V = normalize(gCameraPos - pin.WorldPos);
 
-    Material mat;
-    mat.BaseColor = float4(albedo, 1.0f);
-    mat.Metallic = metallic;
-    mat.Roughness = roughness;
-    mat.Ambient = ao;
-    mat.Emissive = float4(emissive, 1.0f);
-    mat.Alpha = 1.0f;
-    mat.AlphaCutoff = 0.0f;
-
     // 环境光
     float3 ambient = gAmbientLight.xyz * gAmbientLight.w * albedo * ao;
 
-    // 直接光照（带阴影，与 color.hlsl 一致）
+    // 直接光照（带阴影）——统一光源入口按 light.Type 分派，与延迟光照同源。
+    //
+    // 【遗留模块】地形（DS 几何细分）目前暂时保留，非主渲染路径。本次只做光源计算的
+    // 大一统迁移（原先 Type 分派后又调旧封装，函数内部再按 FalloffEnd 二次判别）。
+    // 既有的阴影判断问题不在此处修：`light.ShadowMapIndex` 是 float，而 C++ 无阴影时
+    // 写入 UINT32_MAX(0xFFFFFFFF)（LightManager.cpp），按 float 解释是 NaN 位模式，
+    // 因此 `ShadowMapIndex >= 0` 恒为 false —— 地形阴影实际从未生效；
+    // 与延迟光照的 `light.CastShadow > 0.5f && gHasShadow > 0.5f` 语义不一致，
+    // 待地形模块正式回归或退役时一并处理。
     float3 directLight = 0;
     uint totalLights = gNumDirLights + gNumPointLights + gNumSpotLights;
     for (uint i = 0; i < totalLights; ++i)
     {
         Light light = gLights[i];
-        float3 lightContrib = 0;
+        float3 lightContrib = ComputeLightContribution(light, albedo, metallic, roughness, N, V, pin.WorldPos);
 
-        [branch]
-        if (light.Type == 0) // Directional
+        if (light.Type == 0.0f && light.ShadowMapIndex >= 0.0f && gReceiveShadow)
         {
-            lightContrib = ComputeDirectionalLight(light, mat, N, V);
-
-            if (light.ShadowMapIndex >= 0 && gReceiveShadow)
-            {
-                lightContrib *= SampleShadow(light, pin.WorldPos, N);
-            }
-        }
-        else if (light.Type == 1) // Point
-        {
-            lightContrib = ComputePointLight(light, mat, pin.WorldPos, N, V);
-        }
-        else // Spot
-        {
-            lightContrib = ComputeSpotLight(light, mat, pin.WorldPos, N, V);
+            lightContrib *= SampleShadow(light, pin.WorldPos, N);
         }
 
         directLight += lightContrib;
@@ -439,6 +425,8 @@ struct GBufferOutput {
     float4 Normal   : SV_Target1;
     float4 Material : SV_Target2;
     float4 WorldPos : SV_Target3;
+    float2 Velocity : SV_Target5; // 屏幕空间速度（UV 空间；TAA P3，2026-12-02）
+                                  // 注意：槽 4 = Emissive（地形不写，仍需在 PSO 里声明格式以匹配全局 RTV 顺序）
 };
 
 GBufferOutput PS_GBuffer(DomainOutput pin) {
@@ -465,5 +453,16 @@ GBufferOutput PS_GBuffer(DomainOutput pin) {
     output.Normal = float4(N * 0.5f + 0.5f, 1.0f);
     output.Material = float4(metallic, roughness, ao, 0.0f);
     output.WorldPos = float4(pin.WorldPos, 1.0f);
+
+    // TAA 速度缓冲（P3）：屏幕空间速度 = 当前 UV − 上一帧 UV（地形为静态几何，速度纯相机运动）
+    {
+        const float4 curClip = mul(float4(pin.WorldPos, 1.0f), gViewProj);
+        const float4 prevClip = mul(float4(pin.WorldPos, 1.0f), gPrevViewProj);
+        const float2 curUV =
+            float2(curClip.x, curClip.y) / max(abs(curClip.w), 1e-6f) * float2(0.5f, -0.5f) + 0.5f;
+        const float2 prevUV =
+            float2(prevClip.x, prevClip.y) / max(abs(prevClip.w), 1e-6f) * float2(0.5f, -0.5f) + 0.5f;
+        output.Velocity = clamp(curUV - prevUV, -0.5f, 0.5f);
+    }
     return output;
 }

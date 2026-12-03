@@ -80,20 +80,29 @@ cbuffer CullParams : register(b0)
     // 2026-11-01：原为 `uint CullParamsPad0[2];` —— 数组在 DXBC 下按 16B 元素对齐，
     // 会被放到 offset 32（元素 32/48），总长被撑到 64B，而 C++ 侧 CullParams 是 32B。
     // 已用两个标量替代，保持与 C++ 逐字节一致的 32B。
-    uint _pad0; // 24-27
-    uint _pad1; // 28-31
+    uint gCullingViewIndex; // 24-27（2026-12-02 M1：0xFFFFFFFF = 全部视口；具体值 = 只服务该视口）
+    float gMaxViewDistance; // 28-31（2026-12-03：雾最大可见距离；本阶段不使用，保持 cbuffer 布局一致）
 };
 
 // 遍历可见列表 → 组内原子分配紧凑槽位 → 源实例数据直接拷贝。
 [numthreads(64, 1, 1)] void CSMain(uint3 dtid : SV_DispatchThreadID)
 {
-    const uint visCount = gVisibleCount[0];
+    // 2026-12-03 方案 A：可见列表/可见计数/组计数/组偏移都按 `gCullingViewIndex` 切片；
+    //   紧凑列表仍是**每视口独立资源**，因此 slotM2 / startInst 依旧是视口内相对下标。
+    const uint viewIdx = gCullingViewIndex;
+    if (viewIdx == 0xFFFFFFFFu)
+        return;
+    const uint gBase = viewIdx * gBatchCount;
+    const uint visBase = viewIdx * gInstanceCount;
+
+    const uint visCount = gVisibleCount[viewIdx];
     if (dtid.x >= visCount)
         return;
 
-    const uint2 vis = gVisibleList[dtid.x]; // (groupId, srcSlot)
-    const uint groupId = vis.x;
-    const uint srcSlot = vis.y;
+    const uint3 visEntry = gVisibleList[visBase + dtid.x];
+    const uint groupId = visEntry.x;
+    const uint srcSlot = visEntry.y;
+    const uint viewMask = visEntry.z; // 32 位视口掩码（阶段一累积）
 
     // 2026-11-01 边界防护：groupId/srcSlot 由阶段一写入（源头是 CullData），上游若错位就是垃圾大数。
     // 越界写 gGroupAtomic / gGroupOffsets / gDrawCommands，或越界读 gSourceInstanceData，
@@ -101,31 +110,35 @@ cbuffer CullParams : register(b0)
     //
     // srcSlot 的上界不能用 b0 的 gInstanceCount：它索引的是【合并实例数组】（容量 = 各批实例之和），
     // 而 gInstanceCount 是【CullData 条数】，两者实测不等（City：1991 vs 2012），用它会误丢尾部有效实例。
-    // 这里改用硬上限 1<<24（1600 万）：任何现实规模的合并实例数都远低于它，
-    // 而错位读到的浮点位模式（≈ 1e9）或负数转 uint（≈ 4.3e9）都会被挡住。
-    // 注：这是防护而非根因修复——srcSlot 为何会错位仍需从 CullData 填充侧继续查。
+    // 这里改用硬上限 1<<24（1600 万）；注意 gInstanceCount 在本阶段另有用途：**每视口紧凑区段步长**。
     if (groupId >= gBatchCount || srcSlot >= (1u << 24))
         return;
 
-    // 组内原子 → 紧凑列表连续位置（组内无空位：偏移 = 组前缀和 + 组内序号）
-    uint inGroup;
-    InterlockedAdd(gGroupAtomic[groupId], 1u, inGroup);
-    const uint compactSlot = gGroupOffsets[groupId] + inGroup;
-
-    // 直接填充实例数据（紧凑列表 = 最终绘制数据源，无间接寻址）
-    gCompactInstanceList[compactSlot] = gSourceInstanceData[srcSlot];
-
-    // 每批首实例回填命令绘制参数（幂等：同组多实例 dst 各异，仅 dst==0 写一次）——
-    // 2026-08-23 精简：instanceCount/startInst/StartInstanceLocation 全部在此统一回填
-    // （阶段一不再写命令）：
-    //   instanceCount = 本批可见实例数（gGroupCounts——阶段一计数结果，ExecuteIndirect 实例化数量驱动）
-    //   startInst/startInstance = groupOffsets[groupId]（紧凑列表组起始，VS gStartInstance 补批偏移）
-    if (inGroup == 0u)
+    // ── 2026-12-02 M2（每视口独立资源）：只服务 `gCullingViewIndex` 时 ──
+    //   只处理**含本视口位**的条目；缓冲按视口独立，索引退化为 [groupId] / [slot]，
+    //   startInst 是**本视口紧凑列表内的相对下标**（不再带 v*N 区段基址）。
+    if (gCullingViewIndex != 0xFFFFFFFFu)
     {
-        gDrawCommands[groupId].drawArgs.instanceCount = gGroupCounts[groupId];
-        // 2026-11-02 回退（第三次实测）：本机驱动下 SV_InstanceID 不包含 StartInstanceLocation，
-        // 若把组起始写进 drawArgs.startInstance，VS 拿不到偏移 → 所有命令都读紧凑列表 [0+i] → 整片重叠。
-        // 因此偏移只走 startInst（命令签名 CONSTANT → b4 gStartInstance），StartInstanceLocation 恒为 0。
-        gDrawCommands[groupId].startInst = gGroupOffsets[groupId];
+        if ((viewMask & (1u << gCullingViewIndex)) == 0u)
+            return;
+
+        uint inGroupM2;
+        InterlockedAdd(gGroupAtomic[gBase + groupId], 1u, inGroupM2);
+        const uint slotM2 = gGroupOffsets[gBase + groupId] + inGroupM2;
+        gCompactInstanceList[slotM2] = gSourceInstanceData[srcSlot];
+
+        if (inGroupM2 == 0u)
+        {
+            gDrawCommands[groupId].drawArgs.instanceCount = gGroupCounts[gBase + groupId];
+            gDrawCommands[groupId].startInst = gGroupOffsets[gBase + groupId];
+        }
+        return;
     }
+
+    // ── 旧路径（共享段多视口分段）──
+    //   掩码位号 = 视口索引（viewBit = 1u << 索引，由 CullingLayer 统一分配）。
+    //   每个可见视口各拷一份到自己的紧凑区段：slot = 视口*步长 + 组前缀和 + 组内原子序号。
+    //   步长取 gInstanceCount（= CullData 条数 = 单视口实例上限，CPU 侧按 V×N 扩容）。
+    // 2026-12-02 清理：共享段的"按掩码逐视口写区段（vIdx * viewStride + …）"已删除。
+    //   每视口一次 dispatch → 走上面的单段路径（[groupId]/[slot]，startInst 为相对下标）。
 }

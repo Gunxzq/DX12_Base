@@ -594,6 +594,126 @@ struct PrecomputedStaticData {
 };
 
 // ========================================================================
+// FogDesc — 雾配置（2026-12-03，`Docs/architecture/rendering/FogSystem.md`）
+//
+// 语义：距离/高度**解析雾**的场景级参数，加载时一次性灌入 `FogManager::Params`。
+//   · `maxViewDistance` 同时是**剔除截断距离**（CullParams.gMaxViewDistance，仅主视口）
+//     → 必须 ≥ endDistance，否则物体会在"雾还没吃饱"时被剔除（硬 popping）；
+//   · `color` 应与天空/远裁剪色对齐，"无限远"错觉才成立，才敢把可见距离压近。
+// 解析：全部字段用 `j.value(...)` **容错**（规则 31：新增字段不得成为必填键，缺键即用默认值）。
+// ========================================================================
+struct FogDesc {
+    bool enabled = true;
+    std::vector<float> color = {0.55f, 0.60f, 0.68f}; // 雾色（线性 RGB）
+    float density = 0.025f;                           // 基础密度 1/m
+    float startDistance = 10.0f;                      // 雾起始距离 m
+    float endDistance = 250.0f;                       // 雾终止距离 m（≈完全遮蔽）
+    float heightBase = 0.0f;                          // 高度基准 y
+    float heightFalloff = 0.05f;                      // 高度衰减 1/m
+    float heightDensityScale = 1.0f;                  // 高度项权重
+    float sunScatter = 0.6f;                          // 太阳前向散射强度
+    float anisotropy = 0.6f;                          // HG 各向异性 g
+    float maxViewDistance = 260.0f;                   // 最大可见距离（= 剔除截断距离）
+};
+
+inline void from_json(const nlohmann::json &j, FogDesc &f) {
+    f.enabled = j.value("enabled", f.enabled);
+    if (j.contains("color") && j["color"].is_array())
+        f.color = j["color"].get<std::vector<float>>();
+    f.density = j.value("density", f.density);
+    f.startDistance = j.value("startDistance", f.startDistance);
+    f.endDistance = j.value("endDistance", f.endDistance);
+    f.heightBase = j.value("heightBase", f.heightBase);
+    f.heightFalloff = j.value("heightFalloff", f.heightFalloff);
+    f.heightDensityScale = j.value("heightDensityScale", f.heightDensityScale);
+    f.sunScatter = j.value("sunScatter", f.sunScatter);
+    f.anisotropy = j.value("anisotropy", f.anisotropy);
+    f.maxViewDistance = j.value("maxViewDistance", f.maxViewDistance);
+}
+
+inline void to_json(nlohmann::json &j, const FogDesc &f) {
+    j = nlohmann::json::object();
+    j["enabled"] = f.enabled;
+    j["color"] = f.color;
+    j["density"] = f.density;
+    j["startDistance"] = f.startDistance;
+    j["endDistance"] = f.endDistance;
+    j["heightBase"] = f.heightBase;
+    j["heightFalloff"] = f.heightFalloff;
+    j["heightDensityScale"] = f.heightDensityScale;
+    j["sunScatter"] = f.sunScatter;
+    j["anisotropy"] = f.anisotropy;
+    j["maxViewDistance"] = f.maxViewDistance;
+}
+
+// ========================================================================
+// WeatherDesc / RainDesc — 天气配置（2026-12-03）
+//
+// 语义：场景级天气参数，加载时灌入 `WeatherManager`（Renderer 单例），
+//       由 `RainRenderer` 每帧拉取 → 雨丝（T1 实例化雨丝）的强度/形态全部走这里。
+// 解析：全部字段 `j.value(...)` **容错**（规则 31：缺键 = 默认值，不是必填）。
+// 约定：`rain.enabled` 默认 **true**（保持"当前已有雨"的行为），不想下雨的场景显式写 false。
+// ========================================================================
+struct RainDesc {
+    bool enabled = true;          // 是否下雨（天气开关）
+    float intensity = 0.6f;       // 0..1 实例比例（同时是性能开关）
+    float fallSpeed = 18.0f;      // 下落速度 m/s
+    float boxHeight = 24.0f;      // 竖直回绕范围 m
+    float boxHalfWidth = 22.0f;   // 水平半宽 m（覆盖相机周围）
+    float windAngle = 0.35f;      // 风倾角 rad（0 = 垂直下落）
+    float streakLength = 1.6f;    // 雨丝长度 m
+    float streakWidth = 0.035f;   // 雨丝宽度 m
+    float opacity = 0.35f;        // 不透明度
+    float fadeNDC = 0.02f;        // soft particle 深度淡出范围（NDC 深度差）
+};
+
+inline void from_json(const nlohmann::json &j, RainDesc &r) {
+    r.enabled = j.value("enabled", r.enabled);
+    r.intensity = j.value("intensity", r.intensity);
+    r.fallSpeed = j.value("fallSpeed", r.fallSpeed);
+    r.boxHeight = j.value("boxHeight", r.boxHeight);
+    r.boxHalfWidth = j.value("boxHalfWidth", r.boxHalfWidth);
+    r.windAngle = j.value("windAngle", r.windAngle);
+    r.streakLength = j.value("streakLength", r.streakLength);
+    r.streakWidth = j.value("streakWidth", r.streakWidth);
+    r.opacity = j.value("opacity", r.opacity);
+    r.fadeNDC = j.value("fadeNDC", r.fadeNDC);
+}
+
+inline void to_json(nlohmann::json &j, const RainDesc &r) {
+    j = nlohmann::json::object();
+    j["enabled"] = r.enabled;
+    j["intensity"] = r.intensity;
+    j["fallSpeed"] = r.fallSpeed;
+    j["boxHeight"] = r.boxHeight;
+    j["boxHalfWidth"] = r.boxHalfWidth;
+    j["windAngle"] = r.windAngle;
+    j["streakLength"] = r.streakLength;
+    j["streakWidth"] = r.streakWidth;
+    j["opacity"] = r.opacity;
+    j["fadeNDC"] = r.fadeNDC;
+}
+
+struct WeatherDesc {
+    RainDesc rain;            // 雨（后续可扩 snow / dust）
+    /// 地表湿润度 0..1（2026-12-03）：与 `rain.enabled` 独立——雨停了路面还会湿一会儿。
+    /// 语义：只对"朝上"的表面生效（光照 PS 里按世界法线 Y 判），降低 roughness、压暗 albedo。
+    float wetness = 0.6f;
+};
+
+inline void from_json(const nlohmann::json &j, WeatherDesc &w) {
+    if (j.contains("rain") && j["rain"].is_object())
+        w.rain = j["rain"].get<RainDesc>();
+    w.wetness = j.value("wetness", w.wetness);
+}
+
+inline void to_json(nlohmann::json &j, const WeatherDesc &w) {
+    j = nlohmann::json::object();
+    j["rain"] = w.rain;
+    j["wetness"] = w.wetness;
+}
+
+// ========================================================================
 // SceneEnvironment — 管理器全局场景数据
 //
 // 语义：所有不进入 ECS Registry 的场景级全局参数（管理器特有数据）。
@@ -605,6 +725,8 @@ struct PrecomputedStaticData {
 struct SceneEnvironment {
     EnvironmentDesc ambient;          // 环境光全局参数
     std::optional<SkyboxDesc> skybox; // 天空盒配置
+    FogDesc fog;                      // 雾配置（2026-12-03；缺省 = 用 FogDesc 默认值）
+    WeatherDesc weather;              // 天气配置（雨等，2026-12-03；缺省 = RainDesc 默认值）
 
     // 场景动静比例：未设置 StaticComponent 的实体按此默认分配（默认 "static"）
     std::string entityMotionPolicy = "static";
@@ -621,6 +743,12 @@ inline void from_json(const nlohmann::json &j, SceneEnvironment &e) {
         e.ambient = j["ambient"].get<EnvironmentDesc>();
     if (j.contains("skybox"))
         e.skybox = j["skybox"].get<SkyboxDesc>();
+    // 雾配置（2026-12-03）：整段可选，缺省保留 FogDesc 默认值（规则 31 容错）
+    if (j.contains("fog") && j["fog"].is_object())
+        e.fog = j["fog"].get<FogDesc>();
+    // 天气（2026-12-03）：整段可选，缺省保留 WeatherDesc/RainDesc 默认值
+    if (j.contains("weather") && j["weather"].is_object())
+        e.weather = j["weather"].get<WeatherDesc>();
     if (j.contains("entityMotionPolicy") && j["entityMotionPolicy"].is_string())
         e.entityMotionPolicy = j["entityMotionPolicy"].get<std::string>();
     if (j.contains("precomputed") && j["precomputed"].is_object()) {
@@ -647,6 +775,8 @@ inline void to_json(nlohmann::json &j, const SceneEnvironment &e) {
     j["ambient"] = e.ambient;
     if (e.skybox)
         j["skybox"] = *e.skybox;
+    j["fog"] = e.fog; // 雾配置（总是写出，便于场景文件里直接调参）
+    j["weather"] = e.weather; // 天气（雨等，总是写出）
     if (!e.entityMotionPolicy.empty())
         j["entityMotionPolicy"] = e.entityMotionPolicy;
     if (e.precomputed) {

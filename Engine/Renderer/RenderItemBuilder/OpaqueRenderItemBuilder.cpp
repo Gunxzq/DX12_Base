@@ -157,8 +157,13 @@ void OpaqueRenderItemBuilder::BuildOpaqueRenderItemIndirect() {
             }
 
             // 距离剔除（MPD @CullFar 球体剔除）：有效距离 = cullDistance × maxScale
+            // 2026-12-03：再与**雾的最大可见距离**取 min。雾截断只在 CPU 侧对"显式声明了可见距离"
+            //   的对象生效；没有 cullDistance 的连续几何（地形 / map 区块 / 程序化地面 / 水）
+            //   保持"一直画"，不会被雾剔出空洞（此前 CS 全局截断误剔了 City 381 个地块）。
             if (transform->cullDistance > 0.0f) {
-                const float effCull = transform->GetEffectiveCullDistance();
+                float effCull = transform->GetEffectiveCullDistance();
+                if (effCull > 0.0f && m_maxViewDistance > 0.0f && effCull > m_maxViewDistance)
+                    effCull = m_maxViewDistance;
                 if (effCull > 0.0f) {
                     const float dx = transform->position.x - m_cameraPos.x;
                     const float dy = transform->position.y - m_cameraPos.y;
@@ -196,7 +201,11 @@ void OpaqueRenderItemBuilder::BuildOpaqueRenderItemIndirect() {
             DirectX::XMStoreFloat4(&cd.worldPos, world.r[3]); // 世界坐标 = 矩阵平移列
             // 2026-08-18：cd.bucketIndex 已删除（无桶/无槽概念——流程定案，见 BindlessMerge_Snapshot §十三）
             cd.viewMask = 0;
-            cd.castsShadow = meshComp->castsShadow ? 1u : 0u;
+            cd.flags = meshComp->castsShadow ? kCullFlagCastsShadow : 0u;
+            // 雾距离截断 opt-in（2026-12-03）：只有显式声明了可见距离的对象才置位，
+            //   让 GPU 阶段一与 CPU 侧保持同一口径；地形/map 块/水等连续几何默认不参与。
+            if (m_maxViewDistance > 0.0f && transform->cullDistance > 0.0f)
+                cd.flags |= kCullFlagFogCullOptIn;
             // 包围球半径（世界空间，CPU/GPU 语义一致）
             float radius = 0.0f;
             std::visit(

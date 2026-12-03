@@ -1,4 +1,5 @@
 #include "TaskGraphBuilder.h"
+#include "DebugUI/Monitor/MonitorHub.h" // 系统耗时采样（只读，lock-free）
 #include <algorithm>
 #include <chrono>
 
@@ -172,9 +173,16 @@ TaskGraphBuilder::BuildTasks(TaskGraph &graph, const std::unordered_set<SystemId
 
             // 包装System函数，按值捕获 msgCtx
             task.execute = [info, msgCtx]() {
-                if (info->func) {
-                    info->func(msgCtx);
-                }
+                if (!info->func)
+                    return;
+                // 监控采样（2026-12-03）：只读计时 → MonitorHub 的每系统无锁累加槽。
+                //   开销约为两次 steady_clock::now()（几十 ns）× 系统数，仅在监控已初始化时有效。
+                const auto t0 = std::chrono::steady_clock::now();
+                info->func(msgCtx);
+                const auto t1 = std::chrono::steady_clock::now();
+                DX12Engine::DebugUI::MonitorHub::Get().RecordSystemNanos(
+                    info->id, info->name.c_str(),
+                    static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()));
             };
 
             TaskId tid = graph.AddTask(std::move(task));

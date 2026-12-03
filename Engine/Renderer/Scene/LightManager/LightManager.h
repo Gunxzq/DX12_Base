@@ -83,6 +83,25 @@ public:
         m_shadowCenter = center;
         m_shadowCenterSet = true;
     }
+    /// 方向光阴影正交盒**半宽**（世界单位）。2026-12-02：改为可设——诊断期需要把阴影
+    /// 投影面从"全场景 600×600"收紧到实体实际范围，否则 2048 贴图摊到 600 单位后
+    /// texel ≈0.29 世界单位，细长物体/小场景的阴影必然糊成一团。
+    /// 钳制 [1, 3000]；矩阵每帧重建（有方向光即重建），无需脏标记。
+    void SetShadowDistance(float halfRange) {
+        m_shadowDistance = halfRange < 1.0f ? 1.0f : (halfRange > 3000.0f ? 3000.0f : halfRange);
+    }
+    float GetShadowDistance() const { return m_shadowDistance; }
+    const DirectX::XMFLOAT3 &GetShadowCenter() const { return m_shadowCenter; }
+
+    /// 2026-12-03：方向光阴影正交盒**跟随主相机**（大型引擎紧凑单级联做法）。
+    ///   follow=true：盒中心 = 主相机位置（光空间 texel 对齐后），盒半宽 = GetShadowDistance()
+    ///                → 2048 贴图只覆盖相机附近一小块，texel 从 0.29 降到 ~0.06 世界单位；
+    ///   follow=false：回落到 m_shadowCenter 固定模式（静态对照 / 单步调试用）。
+    ///   注意：跟随模式下**不要再调 SetShadowCenter**（那会置 m_shadowCenterSet 并抢占分支）。
+    void SetShadowFollowCamera(bool follow) { m_shadowFollowCamera = follow; }
+    bool GetShadowFollowCamera() const { return m_shadowFollowCamera; }
+    /// 清除固定中心 → 回到"跟随相机"分支（编辑器切跟随模式时应先调它）
+    void ClearShadowCenter() { m_shadowCenterSet = false; }
 
     // ========================================================================
     // 阴影标志（写入 LightConstants.Pad[0]，供 lighting.hlsl gHasShadow 分支判断）
@@ -90,6 +109,17 @@ public:
     // 返回 BlankTextureProvider 默认纹理（white2D/blackCube），着色器直采，无需标志
     // ========================================================================
     void SetHasShadow(bool hasShadow);
+
+    /// 闪电闪光倍率（2026-12-03）：>1 时在重建灯光常量时放大**方向光**强度（蓝通道略多 → 偏冷）。
+    ///   由 `WeatherManager::TickLightning` 每帧给出；倍率变化才置脏，避免每帧无谓重建。
+    void SetLightningFlash(float factor) {
+        const float f = factor < 1.0f ? 1.0f : factor;
+        if (f > m_lightningFactor + 1e-3f || f < m_lightningFactor - 1e-3f) {
+            m_lightningFactor = f;
+            m_lightDirty = true;
+        }
+    }
+    float GetLightningFlash() const { return m_lightningFactor; }
 
     uint32_t AddPointLight(const Light &light);
     void SetPointLight(uint32_t index, const Light &light);
@@ -109,6 +139,13 @@ public:
 
     // 逐光源阴影资源访问
     const DirShadowResources &GetDirShadowResource() const { return m_dirShadow; }
+
+    /// 方向光阴影**当前生效**的 LightViewProj（行主序）；越界/未建立返回 nullptr。
+    /// 2026-12-02：诊断侧用它把"世界点"投影成阴影图 UV，与导出的阴影图逐点对照
+    /// （采样正确性验证：uv 落在轮廓内 = 该点被遮挡；nv 应落在 [0,1]）。
+    const DirectX::XMFLOAT4X4 *GetDirShadowViewProj(uint32_t index = 0) const {
+        return index < m_dirShadowCBConstants.size() ? &m_dirShadowCBConstants[index].LightViewProj : nullptr;
+    }
     const SpotShadowResources &GetSpotShadowResource(uint32_t index) const;
     const PointShadowResources &GetPointShadowResource(uint32_t index) const;
     // ========================================================================
@@ -168,6 +205,10 @@ private:
     // 方向光阴影正交盒中心（2026-08-13：固定场景中心，消除跟随相机频闪）
     DirectX::XMFLOAT3 m_shadowCenter = {0.0f, 0.0f, 0.0f};
     bool m_shadowCenterSet = false;
+    // 2026-12-03：默认收紧到 60（原来 300 → 600×600 摊在 2048² 上 texel≈0.29，阴影必糊）。
+    //   半宽 60 → 盒 120×120 → texel≈0.059 世界单位，对齐大型引擎"紧凑单级联跟随相机"。
+    float m_shadowDistance = 60.0f; // 阴影正交盒半宽（可被 SetShadowDistance 收紧/放大）
+    bool m_shadowFollowCamera = true; // 盒跟随主相机（false = 固定 m_shadowCenter）
     std::vector<SpotLightShadowConstants> m_spotShadowCBConstants;
     std::vector<PointLightShadowConstants> m_pointShadowConstants;
 
@@ -180,6 +221,7 @@ private:
 
     // 脏标记
     bool m_lightDirty = true;
+    float m_lightningFactor = 1.0f; // 闪电闪光倍率（2026-12-03；重建灯光常量时放大方向光）
     bool m_shadowDirty = true;
 
     // 阴影标志（写入 LightConstants.Pad[0]；由 Editor 光照 pass 前设置，

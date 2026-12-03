@@ -70,24 +70,7 @@ DXGI 枚举值对照（便于读日志）：`28=R8G8B8A8_UNORM`、`10=R16G16B16A
 | 地形 G-buffer PSO 只有 5 靶，且速度写 `SV_Target4` | 全局 RTV 顺序是 `[4]=Emissive [5]=Velocity`，槽 4/5 全错位 | `NumRenderTargets=6`，`RTVFormats[4]=R11G11B10_FLOAT`（地形不写但仍需声明）、`[5]=R16G16_FLOAT`；着色器改 `SV_Target5` |
 | `barrierBack`（RT→COMMON）与 `barrierToCommon`（PSR→COMMON）手写 0..4 | Velocity 停在 RT/PSR 不复位 → 下一帧入口/出口屏障的 before 态与声明不符（GPU Validation 报 barrier 不匹配） | 四处 G-buffer 屏障/绑定循环统一改为 `WindowFrameResources::kGBufferCount` |
 
-## 五、G-buffer 新增槽位检查清单（本次教训沉淀）
-
-新增/调整一个 G-buffer 槽位时，以下**六处必须同时改**，缺一处就会出现"局部正确、全局错位"：
-
-1. `WindowFrameResources.h`：`kGBufferCount` + `GBufferSlot` 枚举 + `Desc::gbufferFormats[]`
-2. `WindowFrameResources.cpp`：`kGBufNames[]`（资源调试名）
-3. 写 G-buffer 的着色器：`SV_TargetN` 输出（**槽序必须与全局 RTV 顺序一致**，不是各渲染器自己的第 N 个靶）
-4. 各渲染器 PSO：`NumRenderTargets` + `RTVFormats[0..N-1]`（不写的槽也要声明格式）
-5. 配置文件：`Content/Renderers/*.renderer.json` 的 `numRenderTargets` / `rtvFormats`
-   **且格式名必须存在于 `PSOFactory::ParseFormat` 的映射表**（本次踩坑点）
-6. G-buffer 的屏障/绑定循环：一律用 `kGBufferCount`，禁止手写 `0..4`
-
-配套硬性约束：
-
-- `OpaqueRenderer::Initialize` 已加**靶数不变量检查**（JSON 的 `numRenderTargets` vs `kGBufferCount`，不一致直接 Error）；
-- `PSOFactory` 已加**未知格式名告警**（防"写了引擎不认识的格式名"静默通过）。
-
-## 六、验证
+## 五、验证
 
 - 日志：`rtvFormats` 末位由 `0` → `34`；无 `slot 5` 报错；无"不被识别"告警；`gbuffer PSO 靶数校验通过 (6 靶)`；
 - 整轮运行 `0 error`，warning 均为既有噪声（天空异步未就绪、默认场景无 geometry、Tab 不匹配、空公告牌批次）。

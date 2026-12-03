@@ -3,7 +3,7 @@
 #include "ECS/Core/Registry.h"
 #include "Renderer/FrameResources/Struct/FrameResourceTypes.h"
 #include "IRenderItemBuilder.h"
-#include "Renderer/Core/CullingUtil.h"
+#include "Renderer/CullingLayer/CullingUtil.h"
 #include "Renderer/Core/LODSystem.h"
 #include "Renderer/Scene/Struct/Frustum.h"
 #include "TRenderQueue.h"
@@ -13,6 +13,11 @@ namespace DX12Engine::Resource {
 class MaterialManager;
 class TextureManager;
 } // namespace DX12Engine::Resource
+
+namespace DX12Engine::ECS {
+struct RenderSlot;
+struct RenderSlotComponent;
+} // namespace DX12Engine::ECS
 
 namespace DX12Engine::Renderer {
 
@@ -39,6 +44,11 @@ public:
     void BuildTyped(ECS::Registry &registry, TRenderQueue<TransparentRenderItem> &outQueue) override;
 
 private:
+    /// 查找透明渲染槽位（shaderType == Transparent；不 fallback 首槽，防 PBR 误入透明队列）
+    /// @param slotComp 渲染槽位组件（§4.1b/c/d）
+    /// @return 匹配槽位指针，未找到返回 nullptr
+    const ECS::RenderSlot *FindTransparentSlot(const ECS::RenderSlotComponent &slotComp) const;
+
     float CalculateDepth(const DirectX::XMFLOAT3 &pos, const DirectX::XMFLOAT3 &cameraPos) const;
 
     FrameResourceManager *m_frameResourceManager;

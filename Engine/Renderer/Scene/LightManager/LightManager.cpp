@@ -1,4 +1,5 @@
 #include "LightManager.h"
+#include "Renderer/RHI/DeviceRemovalDiag.h" // 设备移除第一因诊断（2026-12-02）
 #include "Common/ThrowHelper.h"
 #include "Logger/Logger.h" // 2026-08-19：Map 失败防御日志（统一 Map/Unmap 加固）
 #include "Renderer/Scene/CameraManager.h"
@@ -7,6 +8,7 @@
 #include "Resource/GpuResourceManager.h"
 #include "Resource/Struct/Descriptor.h"
 #include <cassert> // [CullDiag] 断言（堆损坏/越界写定位）
+#include <algorithm> // std::max（阴影盒 MAX_RANGE 自适应）
 #include <cmath>   // std::round（texel 对齐，2026-08-15）
 #include <cstring>
 
@@ -213,6 +215,9 @@ void LightManager::UpdateAndUpload(uint64_t currentFence, uint64_t completedFenc
                 if (FAILED(mapHr) || !mapped) {
                     Logger::Logger::GetInstance()->Error("[LightManager] shadowParams Map failed: hr=0x{:08X}",
                                                          (unsigned)mapHr);
+                    // 2026-12-02：设备移除只记第一因（此类条目在日志里曾出现 2116 次，无新增信息）
+                    if (mapHr == DXGI_ERROR_DEVICE_REMOVED)
+                        DX12Engine::Renderer::Detail::LogDeviceRemovedReasonOnce(m_device, "LightManager/shadowParams");
                 } else {
                     memcpy(mapped, m_shadowParams.data(), m_shadowParams.size() * sizeof(ShadowParams));
                     resource->Unmap(0, nullptr);
@@ -463,6 +468,13 @@ void LightManager::RebuildLightConstants() {
     for (size_t i = 0; i < m_dirLights.size() && offset < MAX_LIGHTS; ++i) {
         Light light = m_dirLights[i];
         light.Type = 0.0f; // Directional
+        // 闪电（2026-12-03）：只放大方向光（太阳），蓝通道多给一点 → 偏冷；
+        //   倍率由 WeatherManager 状态机给出，Editor 每帧 SetLightningFlash 传入（变化才置脏）。
+        if (m_lightningFactor > 1.0f) {
+            light.Strength.x *= m_lightningFactor;
+            light.Strength.y *= m_lightningFactor;
+            light.Strength.z *= m_lightningFactor * 1.1f;
+        }
         m_lightConstants.Lights[offset++] = light;
     }
 
@@ -566,14 +578,17 @@ void LightManager::RebuildShadowConstants(const Camera &camera) {
 void LightManager::ComputeDirShadowMatrix(const Light &light, ShadowParams &outParams, const Camera &mainCamera) {
     using namespace DirectX;
 
-    // 1. 限制阴影覆盖距离（根据场景调整）
+    // 1. 阴影覆盖范围（正交盒半宽）——2026-12-02：由成员变量驱动（可被 SetShadowDistance 收紧）
     // 2026-08-15 用户定案：范围大幅扩大（30→300），无需担心精度——方向光阴影覆盖全场景。
     // 此前半宽 30 仅覆盖相机近旁小区域 → 场景大部分无阴影 + 相机移动时正交盒内容逐帧
     // 剧烈变化（怪异）。扩大后盒子远大于场景局部，相机移动内容变化平滑（参考大型引擎
     // UE CSM：跟随相机 + 范围覆盖足够大）。
-    const float SHADOW_DISTANCE = 300.0f; // 相机前方覆盖距离（跟随相机的远平面/盒半宽）
-    const float MAX_RANGE = 600.0f;       // 最大覆盖范围 600x600（范围扩大，精度不敏感）
-    const float EXPAND = 2.0f;            // 包围盒扩大值
+    // 2026-12-02 诊断：改为按场景实体范围自动收紧（见 EditorShadowDirectDiagSystem 的 auto-fit），
+    //   600 单位盒把 2048 贴图摊薄到 texel≈0.29 世界单位，小场景阴影必然糊；
+    //   收紧到实体包围范围（如 30 单位）后 texel≈0.015，阴影边缘才有分辨力。
+    const float SHADOW_DISTANCE = m_shadowDistance;                    // 正交盒半宽（可设）
+    const float MAX_RANGE = (std::max)(600.0f, m_shadowDistance * 2.0f); // XY 覆盖上限（不小于盒宽）
+    const float EXPAND = 2.0f;                                           // 包围盒扩大值
 
     // 2. 构建视锥体并获取角点
     // 2026-08-13 修复（用户方向）：方向光正交盒【固定到场景中心】——替代"每帧跟随相机"
@@ -586,15 +601,18 @@ void LightManager::ComputeDirShadowMatrix(const Light &light, ShadowParams &outP
     // 2026-08-15（用户定案）：半宽 30→300 再扩大——覆盖全场景（相机远离中心时阴影不消失），
     // 无需担心精度（单级联方向光，texel 密度足够）；固定中心不跟随相机（对齐大型引擎方向光）。
     Frustum cameraFrustum;
-    if (m_shadowCenterSet) {
-        // 固定场景中心立方体（半宽 SHADOW_DISTANCE，覆盖场景中心区域含地面边缘余量）
-        const float halfRange = SHADOW_DISTANCE;
-        const XMFLOAT3 &c = m_shadowCenter;
-        FrustumUtils::BuildFromMatrix(cameraFrustum, Depth::OrthographicOffCenterLH(
-                                                          c.x - halfRange, c.x + halfRange, c.y - halfRange,
-                                                          c.y + halfRange, c.z - halfRange, c.z + halfRange));
-    } else {
-        // 2026-08-15 回退分支（用户定案）：正交投影平移到相机观察点（偏移语义，方向光无位置）——
+
+    // ── 2026-12-02 排查收敛：**默认强制固定阴影中心**，跟随主相机分支停用（留开关） ──
+    // 现状取证：`SetShadowCenter` 全仓无调用者 → `m_shadowCenterSet` 恒 false →
+    //           历史代码一直走下方"跟随相机"分支：盒中心 = mainCamera.Position 每帧平移，
+    //           阴影贴图内容随相机变化，无法与理论值做静态对照（单步/RenderDoc 比对困难）。
+    // 本轮改法：固定中心（`m_shadowCenter`，未显式设置时为世界原点），盒半宽仍 SHADOW_DISTANCE。
+    //           需要恢复"跟随相机"时把本开关置 true（且不调用 SetShadowCenter）。
+    // 2026-12-03 用户定案（参考大型引擎）：**恢复跟随主相机**，并把盒收紧到相机附近（默认半宽 60）——
+    //           单级联紧凑盒（UE CSM cascade0 / Unity 主光阴影同思路）才有可用 texel 密度；
+    //           开关改运行期成员 `m_shadowFollowCamera`（默认 true），并可用 ClearShadowCenter() 释放固定中心。
+    if (m_shadowFollowCamera && !m_shadowCenterSet) {
+        // 2026-08-15 回退分支（用户定案，现已停用）：正交投影平移到相机观察点（偏移语义，方向光无位置）——
         // 盒中心 = 相机观察点（每帧平移跟随），盒半宽固定 SHADOW_DISTANCE（不随视锥缩放），
         // 盒方向由光源方向决定（后续 lightView 计算，与相机朝向无关）。对齐 UE CSM（级联盒跟随
         // 相机位置 + texel 对齐）。替代原 BuildFromCamera 视锥角点 AABB——相机转动时视锥角点
@@ -606,6 +624,13 @@ void LightManager::ComputeDirShadowMatrix(const Light &light, ShadowParams &outP
                                       Depth::OrthographicOffCenterLH(camPos.x - halfRange, camPos.x + halfRange,
                                                                       camPos.y - halfRange, camPos.y + halfRange,
                                                                       camPos.z - halfRange, camPos.z + halfRange));
+    } else {
+        // 固定场景中心立方体（半宽 SHADOW_DISTANCE，覆盖场景中心区域含地面边缘余量）
+        const float halfRange = SHADOW_DISTANCE;
+        const XMFLOAT3 &c = m_shadowCenter;
+        FrustumUtils::BuildFromMatrix(cameraFrustum, Depth::OrthographicOffCenterLH(
+                                                          c.x - halfRange, c.x + halfRange, c.y - halfRange,
+                                                          c.y + halfRange, c.z - halfRange, c.z + halfRange));
     }
 
     const auto &worldCorners = cameraFrustum.corners;
@@ -706,14 +731,49 @@ void LightManager::ComputeDirShadowMatrix(const Light &light, ShadowParams &outP
 
     // 10. 参数设置
     outParams.ShadowMapSize = 2048.0f;
-    // 2026-08-15 偏置调优（用户定案）：方向光偏置 0.0001 → 0.005/0.02（对齐点/聚光默认量级）——
-    // 此前 0.0001 过小 → 自阴影 acne + 阴影与本体贴合过紧（深度临界竞争）。调大后阴影略微
-    // 向外偏移（Sampling: offsetWorldPos += lightDir*NormalBias，变换前应用），消除 acne 且
-    // 阴影/本体分离清晰（PSO 已有 DepthBias=100/SlopeScaledDepthBias=10 光栅化偏置配合）。
-    outParams.Bias = 0.005f;
-    outParams.NormalBias = 0.02f;
+    // 2026-12-03 修正（接收侧偏置 + 法线偏移定标）：
+    //   ① Bias 语义 = **接收侧深度容差**，必须与采样侧 `compareDepth = z + Bias`（Reversed-Z）配合。
+    //      正交投影下 NDC 的 1 单位 ≈ (f-n) 世界单位 → 取「2 texel 世界尺寸」换算成 NDC；
+    //      此前固定 0.005 是点光（透视）口径，在数百世界单位的正交深度跨度下等价于
+    //      1~3 世界单位的 peter-panning（也正是"屋顶/墙体阴影分离"的观感来源之一）。
+    //   ② NormalBias 按 texel 世界尺寸定标（法线偏移的常规量级 = 1 texel），
+    //      并在采样侧改为沿**接收面法线**应用（此前沿 lightDir，对竖直墙面语义无效）。
+    {
+        const float texelWorld = (r - l) / outParams.ShadowMapSize;
+        const float depthSpan = ((f - n) > 1.0f) ? (f - n) : 1.0f;
+        const float biasWorld = 2.0f * texelWorld; // 2 texel 世界尺寸的接收侧容差
+        outParams.Bias = biasWorld / depthSpan;    // → NDC（采样侧 +Bias）
+        // 法线偏移保守化：NOS 沿**法线**、在光空间变换前施加，过大在掠射面会造成阴影收缩/漏光
+        //   （尤其薄屋顶压在墙体上时）。取半个 texel 且上限 0.1 世界单位——只用来压 acne，
+        //   不承担"让阴影离开本体"的职责（那是上面 Bias 的事）。
+        outParams.NormalBias = (std::min)((std::max)(texelWorld * 0.5f, 0.02f), 0.1f);
+    }
     outParams.ShadowStrength = 1.0f;
     outParams.ShadowMapIndex = 0;
+
+    // ── 2026-12-02 阴影关键量诊断（每 120 帧一条）：与理论值 / RenderDoc 单步对照 ──
+    // 判读要点：
+    //   · center 应恒为 (0,0,0)（固定中心模式）；若随相机动说明仍走了"跟随相机"分支；
+    //   · m[0]/m[1] 行 = 正交缩放 1/(r-l)、1/(t-b)；m[2] 行是 **Reversed-Z** 的 z 映射（近→1 远→0），
+    //     若 f-n 过小会被压平 → 阴影全黑或全白；
+    //   · bias/normalBias 与本轮场景亮度（环境光 0.20 / 直射 4.0）配合，过大则阴影脱离本体（peter-panning）。
+    {
+        static uint32_t s_shadowDiagFrame = 0;
+        if ((++s_shadowDiagFrame % 120) == 1) {
+            const XMFLOAT4X4 &vp = outParams.LightViewProj;
+            Logger::Logger::GetInstance()->Info(
+                "[ShadowDiag] dir=({:.3f},{:.3f},{:.3f}) center=({:.1f},{:.1f},{:.1f}) halfRange={:.1f} "
+                "l/r/b/t=({:.2f},{:.2f},{:.2f},{:.2f}) n/f=({:.2f},{:.2f}) size={:.0f} bias={:.4f}/normal={:.3f}",
+                XMVectorGetX(lightDir), XMVectorGetY(lightDir), XMVectorGetZ(lightDir), m_shadowCenter.x,
+                m_shadowCenter.y, m_shadowCenter.z, SHADOW_DISTANCE, l, r, b, t, n, f, outParams.ShadowMapSize,
+                outParams.Bias, outParams.NormalBias);
+            Logger::Logger::GetInstance()->Info(
+                "[ShadowDiag] LightViewProj: [{:.3f} {:.3f} {:.3f} {:.3f}] [{:.3f} {:.3f} {:.3f} {:.3f}] "
+                "[{:.3f} {:.3f} {:.3f} {:.3f}] [{:.3f} {:.3f} {:.3f} {:.3f}]",
+                vp.m[0][0], vp.m[0][1], vp.m[0][2], vp.m[0][3], vp.m[1][0], vp.m[1][1], vp.m[1][2], vp.m[1][3],
+                vp.m[2][0], vp.m[2][1], vp.m[2][2], vp.m[2][3], vp.m[3][0], vp.m[3][1], vp.m[3][2], vp.m[3][3]);
+        }
+    }
 }
 
 void LightManager::ComputePointShadowMatrices(const Light &light, PointLightShadowConstants &outConstants) {
@@ -860,6 +920,13 @@ void LightManager::CreateShadowMapForDirectionalLight(uint32_t lightIndex, uint3
             depthTexture, &srvDesc,
             m_descriptorHeaps->GetCpuHandle(PartitionType::Shadow, m_shadowMapSrvDirSlot, m_heapTag));
     }
+
+    // 2026-12-02 阴影资源日志：影图**创建**（含 DSV/SRV 槽位与资源指针）——
+    //   若这条在长跑中重复出现，说明影图在被反复重建（渐进劣化/帧率下降的重大嫌疑）。
+    Logger::Logger::GetInstance()->Info(
+        "[LightManager] 方向光阴影图创建: light={} res={}x{} dsvSlot={} srvSlot={} depth=0x{:X} fence={}",
+        lightIndex, resolution, resolution, m_dirShadow.dsvSlot, m_dirShadow.srvSlot,
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(depthTexture)), completeFence);
 
     m_dirShadow.isValid = true;
     m_shadowDirty = true;
@@ -1064,6 +1131,12 @@ void LightManager::CreateShadowMapForPointLight(uint32_t lightIndex, uint32_t re
 void LightManager::ReleaseShadowMap(DirShadowResources &shadow, uint64_t completedFence) {
     if (!shadow.isValid)
         return;
+
+    // 2026-12-02 阴影资源日志：影图**释放**。与"方向光阴影图创建"成对出现；
+    // 长跑中若反复成对出现，说明影图在被反复重建（渐进劣化/帧率下降的重大嫌疑）。
+    Logger::Logger::GetInstance()->Info("[LightManager] 方向光阴影图释放: res={}x{} dsvSlot={} srvSlot={} fence={}",
+                                        shadow.resolution, shadow.resolution, shadow.dsvSlot, shadow.srvSlot,
+                                        completedFence);
 
     auto &dsPool = DepthStencilPool::GetInstance();
 

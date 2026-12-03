@@ -96,7 +96,14 @@ public:
 
     /// 视口 RT 的 GPU SRV 句柄（供 ImGui::Image 使用）
     D3D12_GPU_DESCRIPTOR_HANDLE GetViewportSRV() const { return m_viewportSRV; }
-    void SetViewportSRV(D3D12_GPU_DESCRIPTOR_HANDLE srv) { m_viewportSRV = srv; }
+    void SetViewportSRV(D3D12_GPU_DESCRIPTOR_HANDLE srv) {
+        // 2026-12-02 首帧显示错位修复（配套 AllocateOutputSRV 的顺序修正）：
+        //   输出 SRV 分配失败时 GetOutputSRV() 返回空句柄；若照旧覆盖，ImGui 会以描述符 0 绘制 →
+        //   采到 stale/未定义内容（"首帧把阴影图画到主视口"的另一条路径）。空句柄一律忽略，保留上一有效值。
+        if (srv.ptr == 0)
+            return;
+        m_viewportSRV = srv;
+    }
 
     // ── 预览（Properties 面板内嵌，暂未独立为 Panel） ──
     void SetPreviewManager(PreviewManager *mgr) { m_previewManager = mgr; }

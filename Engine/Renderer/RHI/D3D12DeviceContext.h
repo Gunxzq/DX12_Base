@@ -152,6 +152,8 @@ public:
     D3D12_GPU_DESCRIPTOR_HANDLE GetDepthSRV() const { return m_depthSRV; }
     void RebuildDepthSRV(); // Resize 时重建（释放旧槽位 + 创建新 SRV）
     void SetDescriptorHeapCollection(Resource::DescriptorHeapCollection *heaps) { m_descriptorHeaps = heaps; }
+    /// 2026-12-02：只读访问（渲染器需要为自己的回退描述符分配槽位，如 null cubemap array SRV）
+    Resource::DescriptorHeapCollection *GetDescriptorHeapCollection() const { return m_descriptorHeaps; }
 
     UINT GetRtvDescriptorSize() const { return m_swapChainManager.GetRtvDescriptorSize(); }
     UINT GetDsvDescriptorSize() const { return m_swapChainManager.GetDsvDescriptorSize(); }

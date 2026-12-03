@@ -166,7 +166,7 @@ PrePass（CS 剔除，消费【上一帧】HZB = 早期 HZB）
 > Slice 索引 + `hzbMipCount` 每视口层级数，`hzbIndex=0xFFFFFFFF` = 无 HZB 视口）——主视口语义不变
 > （hzbIndex=主 HZB Slice、viewBit=1u<<0），为阴影视口 HZB 预留。前提：数组 SRV 必须引用单一 2D 数组
 > 纹理（同格式/尺寸/Mip 数，不可跨独立资源），HZB 需预分配为数组纹理（当前 1 Slice = 主视口）。
-> mip 选择与 4 采样比较逻辑不变。详见 `S7_ShadowCulling.md`「改造定案（2026-08-27）」定案点二（待实施）。
+> mip 选择与 4 采样比较逻辑不变。详见 `S7_ShadowCulling.md`「改造定案（2026-08-27）」定案点二（待实施）。〔**2026-12-03 已落地**（HZB 已为 Texture2DArray，Slice=视口索引）〕
 
 ### 4.1 单缓冲结论（2026-08-12 评估）
 

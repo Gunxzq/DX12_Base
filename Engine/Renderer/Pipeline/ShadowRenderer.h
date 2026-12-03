@@ -43,6 +43,12 @@ public:
     // 结束离屏阴影 Pass
     void EndOffscreen(CommandList &cmdList) override;
 
+    // 2026-12-02 间接绘制（路径 A）：BeginOffscreen 默认绑 m_pso（DirShadowVS 直索引）；
+    // 置 true 后改绑 m_indirectPSO（DirShadowVS_Indirect，读紧凑实例列表
+    // gInstanceData[gStartInstance + instanceID]，命令签名 CONSTANT b5 提供 gStartInstance）。
+    void SetUseIndirectPipeline(bool useIndirect) { m_useIndirectPSO = useIndirect; }
+    bool IsUsingIndirectPipeline() const { return m_useIndirectPSO; }
+
     // 预设阴影 Pass 参数
     void SetShadowPassParams(D3D12_GPU_VIRTUAL_ADDRESS lightCBAddress, D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle,
                              uint32_t width, uint32_t height);
@@ -82,6 +88,9 @@ public:
                                      D3D12_GPU_VIRTUAL_ADDRESS instanceBufferAddress, uint32_t instanceCount,
                                      uint32_t startIndex, int32_t startVertex, uint32_t indexCount);
 
+    void DrawInstancedGBufferIndirect(CommandList &cmdList, ID3D12Resource *indirectArgsResource,
+                                      uint64_t indirectArgsByteOffset, uint32_t cmdCount);
+
     // 获取 PSO（供外部调试）
     ID3D12PipelineState *GetPSO() const { return m_pso.Get(); }
     ID3D12RootSignature *GetRootSignature() const { return m_rootSignature.Get(); }
@@ -118,6 +127,9 @@ private:
     void CreatePointGSPSO();
     void LoadSpotShaders();
     void CreateSpotPSO();
+    void CreateIndirectPSO(); // 2026-08-13：DirShadowVS_Indirect（gShadowAppend 间接索引）PSO——ExecuteIndirect 专用
+    void
+    CreateIndirectCommandSignature(); // 2026-08-13：D3D12_DRAW_INDEXED_ARGUMENTS 间接绘制命令签名（ExecuteIndirect 用）
 
     // ========================================================================
     // 成员变量
@@ -144,6 +156,15 @@ private:
     // 聚光灯阴影（实例化）
     Microsoft::WRL::ComPtr<ID3D12PipelineState> m_spotPSO;
     Microsoft::WRL::ComPtr<ID3DBlob> m_spotVSBlob;
+
+    // 间接绘制命令签名（2026-08-13：D3D12_DRAW_INDEXED_ARGUMENTS 布局，ExecuteIndirect 消费 shadowIndirectArgs 桶段）
+    Microsoft::WRL::ComPtr<ID3D12CommandSignature> m_indirectCmdSignature;
+    // 间接路径 VS blob + PSO（2026-08-13：DirShadowVS_Indirect——gShadowAppend 间接索引 gInstanceData，
+    // ExecuteIndirect 逐桶消费复用实体桶数据；Game 端 DrawInstanced 仍用 m_pso/DirShadowVS 直接索引）
+    Microsoft::WRL::ComPtr<ID3DBlob> m_indirectVSBlob;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> m_indirectPSO;
+    // 2026-12-02 路径 A：BeginOffscreen 是否绑间接 PSO（默认 false = DirShadowVS 直索引路径）
+    bool m_useIndirectPSO = false;
 
     // 当前 Pass 状态
     bool m_inPass = false;

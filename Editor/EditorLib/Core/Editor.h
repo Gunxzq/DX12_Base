@@ -20,11 +20,12 @@
 #include "Renderer/Pipeline/OpaqueRenderer.h"
 #include "Renderer/Pipeline/ShadowRenderer.h" // 阴影渲染器（2026-08-13 GPU 驱动间接绘制——EditorShadowRenderSystem 复用实体桶数据）
 #include "Renderer/Pipeline/WaterRenderer.h"
+#include "Renderer/Pipeline/RainRenderer.h" // 雨丝（T1：实例化 + 程序化轮廓，RenderPhase::Transparent）
 #include "Renderer/PipelineLayer/RenderSlotCache.h"
 #include "Renderer/RenderItemBuilder/OpaqueRenderItemBuilder.h"
 // 2026-08-18 阴影渲染暂时不做（用户指示）：ShadowRenderItemBuilder.h 已不存在（无桶迁移），
 // 相关 include/成员/调用全部注释——EditorShadowRenderSystem 停用，阴影图不生成（gHasShadow=0）。
-// #include "Renderer/RenderItemBuilder/ShadowRenderItemBuilder.h" // 阴影独立渲染项构建器（2026-08-15 方向三）
+#include "Renderer/RenderItemBuilder/ShadowRenderItemBuilder.h" // 阴影独立渲染项构建器（2026-12-03 恢复：整几何命令 + 独立段）
 #include "Renderer/Pipeline/BillboardRenderer.h"                   // 公告牌渲染器（VS 展开）
 #include "Renderer/Pipeline/TonemapRenderer.h"                     // HDR → LDR 色调映射（RenderPhase::LdrProcess）
 #include "Renderer/RenderItemBuilder/BillboardRenderItemBuilder.h" // 公告牌（桶模式，shaderType=Billboard）
@@ -124,13 +125,19 @@ private:
     std::unique_ptr<DX12Engine::Renderer::LightingRenderer> m_lightingRenderer;
     std::unique_ptr<DX12Engine::Renderer::OpaqueRenderItemBuilder> m_opaqueBuilder;
     std::unique_ptr<DX12Engine::Renderer::WaterRenderer> m_waterRenderer;
+    // 雨丝渲染器（2026-12-03，T1）：实例化 + 程序化轮廓（无纹理资产）、GPU 回绕、soft particle、
+    //   参与解析雾；相位 = RenderPhase::Transparent（**水之后**，避免雨被水面覆盖）
+    std::unique_ptr<DX12Engine::Renderer::RainRenderer> m_rainRenderer;
     std::unique_ptr<DX12Engine::Renderer::WaterRenderItemBuilder> m_waterBuilder;
     // 公告牌（环境装饰：VS 展开实例四边形，直接绘制；RenderPhase::Billboard）
     std::unique_ptr<DX12Engine::Renderer::BillboardRenderer> m_billboardRenderer;
     std::unique_ptr<DX12Engine::Renderer::BillboardRenderItemBuilder> m_billboardBuilder;
     std::unique_ptr<DX12Engine::Renderer::TonemapRenderer> m_tonemapRenderer;
     std::unique_ptr<DX12Engine::Renderer::ShadowRenderer>
-        m_shadowRenderer; // 阴影渲染（2026-08-13 GPU 驱动间接绘制，复用实体桶数据）
+        m_shadowRenderer; // 阴影渲染（2026-08-13 GPU 驱动间接绘制）
+    // 阴影独立渲染项构建器（2026-12-03 恢复）：每几何一条整索引区间命令 + 每实体一条实例，
+    // 作为独立段追加进 CullData/命令缓冲（不再复吃不透明构建器的材质子网格切段）
+    std::unique_ptr<DX12Engine::Renderer::ShadowRenderItemBuilder> m_shadowBuilder;
 
     DX12Engine::Renderer::TRenderQueue<DX12Engine::Renderer::OpaqueRenderItem> m_opaqueQueue;
     DX12Engine::Renderer::TRenderQueue<DX12Engine::Renderer::WaterRenderItem> m_waterQueue;
@@ -144,6 +151,9 @@ private:
     std::vector<uint32_t> m_frameCullSegTable;
     std::vector<uint32_t> m_frameBatchSegTable;
     uint32_t m_segmentCount = 0; // 段数（>1 时 CS 经段表定位；<=1 单段退化）
+    // 阴影构建器段在段表中的序号（0xFFFFFFFF = 本帧无阴影段）——阴影 pass 据此取
+    // [m_frameBatchSegTable[idx-1], m_frameBatchSegTable[idx]) 的命令区间做 ExecuteIndirect
+    uint32_t m_shadowSegmentIndex = 0xFFFFFFFFu;
 
     DX12Engine::Renderer::CulledSet m_octreeCandidates; // 精确剔除后的可见集（Raycaster/拾取用）
     DX12Engine::Renderer::CulledSet m_octreeCoarse;     // 八叉树粗筛候选集（§4.1d：分发到桶，Builder 再精筛）

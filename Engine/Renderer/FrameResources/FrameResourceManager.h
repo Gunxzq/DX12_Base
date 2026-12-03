@@ -80,6 +80,17 @@ public:
     bool IsInitialized() const { return m_initialized; }
     uint64_t GetCurrentFence() const { return m_currentFence; }
 
+    /// 监控（只读，2026-12-03）：各 ring buffer 的容量/已用字节，供 DebugUI 的 Memory 曲线使用。
+    ///   按用户定案：**只报各分配器自身占用，不做总和**。
+    struct RingBufferStat {
+        std::string name;
+        uint32_t capacity = 0;
+        uint32_t allocated = 0;
+    };
+    void CollectRingBufferStats(std::vector<RingBufferStat> &out) const;
+    /// 监控（只读）：按名取该 ring buffer 的已用字节（0 = 不存在）
+    uint64_t GetRingBufferUsageBytes(const std::string &name) const;
+
 private:
     /// 单条目（按 name 命名）多段缓冲池——对齐 Frame.md 策略 1（Unreal 风格）：
     /// 扩容时新建更大段，旧段保留并延迟回收（fence 完成后移除），杜绝扩容销毁 GPU 在用资源（悬垂/TDR）

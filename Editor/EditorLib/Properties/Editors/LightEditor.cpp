@@ -91,12 +91,24 @@ void RegisterLightEditor() {
             if (ImGui::Checkbox("##CastShadow", &castShadow)) {
                 lc->castShadow = castShadow ? 1.0f : 0.0f;
             }
-            if (castShadow) {
-                ImGui::Text(EditorStrings::Get("component_light_shadow_bias", "Shadow Bias"));
-                ImGui::SameLine(120);
-                ImGui::PushItemWidth(160);
-                ImGui::SliderFloat("##ShadowBias", &lc->shadowBias, 0.0f, 0.1f, "%.4f");
-                ImGui::PopItemWidth();
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("%s", EditorStrings::Get(
+                                             "component_light_cast_shadow_hint",
+                                             "进入阴影剔除并作为遮挡体写入阴影图（地形/树/程序化几何不会投射）"));
+            }
+            // 2026-12-03：ShadowBias **常显**——此前随 Cast Shadow 关闭而隐藏，
+            //   表现为"找不到阴影参数"。现在关闭时置灰（BeginDisabled），语义更直观。
+            ImGui::Text(EditorStrings::Get("component_light_shadow_bias", "Shadow Bias"));
+            ImGui::SameLine(120);
+            ImGui::PushItemWidth(160);
+            ImGui::BeginDisabled(!castShadow);
+            ImGui::SliderFloat("##ShadowBias", &lc->shadowBias, 0.0f, 0.1f, "%.4f");
+            ImGui::EndDisabled();
+            ImGui::PopItemWidth();
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("%s", EditorStrings::Get(
+                                             "component_light_shadow_bias_hint",
+                                             "深度偏置：越大越不容易产生自阴影痤疮，但会加重 peter-panning（仅 Cast Shadow 开启时生效）"));
             }
 
             ImGui::Unindent(16.0f);

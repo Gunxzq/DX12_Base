@@ -6,6 +6,8 @@
 #include "Renderer/Effects/AO/AmbientOcclusionManager.h"       // GetAmbientMapSRV（Lighting 绑定）
 #include "Renderer/Effects/AutoExposure/AutoExposureManager.h" // 自动曝光（RenderPhase::AutoExposure）
 #include "Renderer/Effects/Bloom/BloomManager.h"               // Bloom（Tonemap 前，同相位依赖排序）
+#include "Renderer/Effects/Fog/FogManager.h"                   // 解析雾参数（b3 cbFog）+ 剔除截断距离
+#include "Renderer/Effects/Weather/WeatherManager.h"            // 天气/雨参数（sceneEnvironment.weather 唯一来源）
 #include "Renderer/Effects/Hzb/HzbManager.h"                   // GetHzbResource/GetHzbSRV（水 pass 绑定）
 #include "Renderer/Effects/SSR/SsrManager.h"                   // GetReflectionSRV（水 pass 反射图）
 #include "Renderer/Effects/Taa/TaaManager.h"                   // TAA（Tonemap 前，同相位依赖排序）
@@ -16,9 +18,10 @@
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/RenderItemBuilder/TRenderQueue.h" // WaterRenderItem（m_waterQueue）
 #include "Renderer/Scene/LightManager/LightManager.h"
-#include "Renderer/Scene/SkyboxManager.h" // GetCubeSRV（Lighting 环境贴图）
-#include "Renderer/Scene/WaterManager.h"  // GetWaterCBAddress/GetEnvironmentMap（水 pass）
-#include "Resource/GpuResourceManager.h"  // GetResource（间接绘制命令缓冲）
+#include "Renderer/Scene/SkyboxManager.h"    // GetCubeSRV（Lighting 环境贴图）
+#include "Renderer/Scene/WaterManager.h"     // GetWaterCBAddress/GetEnvironmentMap（水 pass）
+#include "Renderer/ViewLayer/ViewRegistry.h" // 二分实验：WasFrameWritten(viewIndex)
+#include "Resource/GpuResourceManager.h"     // GetResource（间接绘制命令缓冲）
 #include "Scheduler/FrameDriver.h"
 #include <DirectXMath.h>
 
@@ -101,18 +104,7 @@ void Editor::RegisterEditorPipelineSystems() {
 
                  // 一次性诊断（2026-12-02）：按"渲染器是否启用"上报 G-buffer 参与者与靶数。
                  // 排查 "render target format in slot N does not match PSO" 时先看这条：
-                 // 只有这里列出的渲染器会写入 G-buffer，其 PSO 靶数必须等于 kGBufferCount。
-                 {
-                     static bool s_gbufferDiagLogged = false;
-                     if (!s_gbufferDiagLogged && m_context->Logging) {
-                         s_gbufferDiagLogged = true;
-                         m_context->Logging->Info(
-                             "[OpaqueRender][Diag] G-buffer 绑定 {} 靶；参与渲染器: opaque={}（skinned/terrain 未在 "
-                             "Editor 创建 → 不参与）；PSO 靶数必须同为 {}",
-                             DX12Engine::Renderer::WindowFrameResources::kGBufferCount, m_opaqueRenderer != nullptr,
-                             DX12Engine::Renderer::WindowFrameResources::kGBufferCount);
-                     }
-                 }
+                 // 2026-12-02 清理：G-buffer 靶数一次性诊断已移除（kGBufferCount 契约见 FormatConsistency.md）
 
                  const float clearColor[4] = {0, 0, 0, 0};
                  cmd.Get()->ClearRenderTargetView(rtvs[0], clearColor, 0, nullptr);
@@ -129,19 +121,20 @@ void Editor::RegisterEditorPipelineSystems() {
                  D3D12_GPU_DESCRIPTOR_HANDLE texHeapStart = m_context->DescriptorHeaps->GetPartitionGpuHandle(
                      PartitionType::Texture, 0, HeapTag::EditorViewport);
 
-                 // [Diag] 材质缓冲 SRV 绑定有效性（节流：每 120 帧打印一次）
-                 {
-                     static uint32_t s_diagFrame = 0;
-                     if ((++s_diagFrame % 120) == 1) {
-                         m_context->Logging->Info("[OpaqueRender][Diag] matSRV.ptr={:#x} queueItems={}", matSRV.ptr,
-                                                  m_opaqueQueue.Size());
-                     }
-                 }
+                 // 2026-12-02 清理：matSRV 逐段诊断已移除
 
                  m_opaqueRenderer->BeginFrameGBuffer(cmd, passCBAddr, matSRV, texHeapStart);
 
                  auto &culling = CullingLayer::CullingLayer::GetInstance();
                  const auto &drawCmds = m_opaqueBuilder->GetIndirectDrawCommands();
+
+                 // 2026-12-03 清理（二分实验结项）：主视口固定消费 **view0**（相机视口）的剔除结果。
+                 //   实验结论：把 view1 数据喂给主视口后出现的错乱，主因不在数据侧，而在
+                 //   `Shadow.hlsl` 的 `gStartInstance` 未真正绑定到 b5（见 BugFix §二十一）。
+                 constexpr uint32_t consumerView = 0u;
+                 const auto &consumerViewCtx = culling.GetContext(consumerView);
+                 const bool consumerWritten =
+                     DX12Engine::ViewLayer::ViewRegistry::GetInstance().WasFrameWritten(consumerView);
 
                  // 2026-11-01 修复（#741 + #744）：
                  // ① 参数缓冲必须是 DrawCommandsUAV（default 堆 + ALLOW_UNORDERED_ACCESS）。
@@ -151,13 +144,13 @@ void Editor::RegisterEditorPipelineSystems() {
                  // ② 偏移必须在【同一资源】内算：原式 drawCommandsUAVAddr - drawCommandsUploadAddr
                  //    是两个独立 ring buffer 的 GPU 地址相减，差值无意义（可能为负→转 uint64 天文数字）
                  //    → 传给 ExecuteIndirect 就是 #744 Argument buffer overflow。
-                 ID3D12Resource *drawCommandsUAVRes = culling.CurrentCtx().drawCommandsUAVRes;
+                 ID3D12Resource *drawCommandsUAVRes = consumerViewCtx.drawCommandsUAVRes;
 
                  // 2026-11-01 修复：t12（gCompactInstanceList）必须绑【紧凑列表】段地址。
                  // VS 用的索引是 gStartInstance + instanceID = 紧凑列表槽位（阶段三写入的顺序），
                  // 而此前这里绑的是源实例段（instanceSegmentAddr）→ 用紧凑索引读源数组 →
                  // 只要剔除/合并后顺序与源顺序不同，取到的就是别的实例的矩阵 → 位置错乱。
-                 const D3D12_GPU_VIRTUAL_ADDRESS compactListAddr = culling.CurrentCtx().compactInstanceDataAddr;
+                 const D3D12_GPU_VIRTUAL_ADDRESS compactListAddr = consumerViewCtx.compactInstanceDataAddr;
 
                  // 守卫：t12 是 Root SRV（裸 GPU 地址，无描述符边界），绑 0 等于让 GPU 从地址 0 读实例
                  // → 页错误 → 设备移除。空批次帧（FrameSync 未分配 CompactInstanceData）就会出现 0，
@@ -171,9 +164,9 @@ void Editor::RegisterEditorPipelineSystems() {
                      }
                  }
 
-                 if (!drawCmds.empty() && drawCommandsUAVRes && compactListAddr != 0) {
+                 if (!drawCmds.empty() && consumerWritten && drawCommandsUAVRes && compactListAddr != 0) {
                      const uint64_t segmentOffset =
-                         culling.CurrentCtx().drawCommandsUAVAddr - drawCommandsUAVRes->GetGPUVirtualAddress();
+                         consumerViewCtx.drawCommandsUAVAddr - drawCommandsUAVRes->GetGPUVirtualAddress();
                      const uint64_t cmdByteOffset =
                          segmentOffset + static_cast<uint64_t>(m_opaqueBuilder->GetGlobalCommandOffset()) *
                                              sizeof(OpaqueIndirectCommand);
@@ -194,10 +187,10 @@ void Editor::RegisterEditorPipelineSystems() {
                          drawCommandsUAVRes, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
                          D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                      cmd.Get()->ResourceBarrier(1, &bIndirectBack);
-
-                 } else {
-                     m_context->Logging->Info("OpaqueIndirectCommand buffer is empty");
                  }
+                 // 2026-12-02 清理：此处原为 `Logging->Info("OpaqueIndirectCommand buffer is empty")`，
+                 // 每帧刷一条（实测单次运行 497 条）。命令流为空是**正常状态**（无可见批次/首帧），
+                 // 属稳定模块的高频噪声，直接静默（帧健康/主循环诊断日志已于 2026-12-03 整体移除）。
 
                  m_opaqueRenderer->EndFrameGBuffer();
 
@@ -300,12 +293,45 @@ void Editor::RegisterEditorPipelineSystems() {
                      // 阴影标志（保留——比较采样需 gShadowParams/gShadowMaps 根参数绑定保护）
                      auto *lightMgr = m_context->SceneMgr->GetRenderScene()->GetLightManager();
                      if (lightMgr) {
-                         // 阴影：Editor 未创建阴影贴图（无阴影渲染系统）→ gHasShadow=0，
-                         // shader 跳过 SampleShadow，避免访问未绑定的根参数 [10]/[11]（GBV #935）
-                         lightMgr->SetHasShadow(lightMgr->HasShadow(LightType::Directional) ||
-                                                lightMgr->HasShadow(LightType::Point) ||
-                                                lightMgr->HasShadow(LightType::Spot));
+                         // 2026-12-02 恢复采样的**唯一判定点**：只有阴影参数与阴影图 SRV 都有效时才允许着色器采样，
+                         //   `lighting.hlsl` 的采样门控是 `light.CastShadow > 0.5 && gHasShadow > 0.5`。
+                         //   任一句柄为空 → gHasShadow=0 → 不访问根参数 [10]/[11]（避免 GBV #935 / 读到遗留描述符）。
+                         const bool shadowReady =
+                             lightMgr->GetShadowDataSRV().ptr != 0 && lightMgr->GetShadowMapSRV().ptr != 0;
+                         lightMgr->SetHasShadow(shadowReady);
                      }
+                     // ── 解析雾（2026-12-03）：每帧刷新参数并上传 b3 cbFog ──
+                     //   相机位置 = 主相机；太阳 = 第一盏方向光（Direction 是**光传播方向**，取反得"指向光源"）。
+                     //   同一份参数也决定 3) 里的剔除截断距离（GetMaxViewDistance），两边共用不会漂移。
+                     auto &fogMgr = DX12Engine::Renderer::FogManager::GetInstance();
+                     fogMgr.SetCameraPos(m_context->CameraMgr->GetMainCamera().Position);
+                     if (lightMgr) {
+                         const uint32_t dirCount =
+                             lightMgr->GetLightCount(DX12Engine::Renderer::LightType::Directional);
+                         if (dirCount > 0) {
+                             if (const auto *sun = lightMgr->GetLight(DX12Engine::Renderer::LightType::Directional, 0)) {
+                                 fogMgr.SetSun({-sun->Direction.x, -sun->Direction.y, -sun->Direction.z},
+                                               {sun->Strength.x, sun->Strength.y, sun->Strength.z});
+                             }
+                         }
+                     }
+                     // 地表湿润度 → 雾常量的空闲通道 CameraPos.w（lighting.hlsl 用它做"湿地面"）
+                     fogMgr.SetSurfaceWetness(DX12Engine::Renderer::WeatherManager::GetInstance().GetWetness());
+                     // 贴地水雾的噪声滚动时间（秒）
+                     fogMgr.AddTime(m_context->MainTimer ? m_context->MainTimer->GetDeltaTime() : 0.0f);
+                     // 闪电（2026-12-03）：WeatherManager 状态机 → ①方向光强度倍率 ②雾色/散射提亮。
+                     //   倍率只在变化时置脏（LightManager::SetLightningFlash），不闪的帧零开销。
+                     {
+                         auto &weatherMgr = DX12Engine::Renderer::WeatherManager::GetInstance();
+                         const float flash = weatherMgr.TickLightning(
+                             m_context->MainTimer ? m_context->MainTimer->GetDeltaTime() : 0.0f);
+                         if (lightMgr)
+                             lightMgr->SetLightningFlash(flash);
+                         // 雾常量 SunDirection.w（空闲通道）→ 闪电瞬间照亮整片雨幕
+                         fogMgr.SetLightningFlash(flash);
+                     }
+                     fogMgr.Update(fence, m_context->GetCompletedFence());
+
                      m_lightingRenderer->BeginFrame(
                          cmd, m_context->FrameResourceManager->GetPassCBAddress(),
                          m_context->SceneMgr->GetRenderScene()->GetLightManager()->GetLightCBAddress(),
@@ -314,7 +340,8 @@ void Editor::RegisterEditorPipelineSystems() {
                          {} /* cubemapArraySrv */,
                          lightMgr ? lightMgr->GetShadowDataSRV() : D3D12_GPU_DESCRIPTOR_HANDLE{},
                          lightMgr ? lightMgr->GetShadowMapSRV() : D3D12_GPU_DESCRIPTOR_HANDLE{},
-                         m_viewport->GetDepthSRV()); // 主相机深度（2026-08-13：worldPos 深度重建）
+                         m_viewport->GetDepthSRV(), // 主相机深度（2026-08-13：worldPos 深度重建）
+                         fogMgr.GetCBAddress());    // slot13 b3 cbFog（解析雾参数）
                      m_lightingRenderer->Draw(cmd);
                      m_lightingRenderer->EndFrame();
                  }
@@ -427,26 +454,39 @@ void Editor::RegisterEditorPipelineSystems() {
                      D3D12_GPU_VIRTUAL_ADDRESS waterCBAddr =
                          DX12Engine::Renderer::WaterManager::GetInstance().GetWaterCBAddress();
 
-                     m_waterRenderer->BeginFrame(
-                         cmd, passCBAddr, lightCBAddr, matSRV, waterCBAddr,
-                         m_context->DescriptorHeaps->GetPartitionGpuHandle(DX12Engine::Resource::PartitionType::Texture,
-                                                                           0, HeapTag::EditorViewport),
-                         m_viewport ? m_viewport->GetDepthSRV() : D3D12_GPU_DESCRIPTOR_HANDLE{},
-                         DX12Engine::Renderer::HzbManager::GetInstance().GetHzbSRV(),
-                         m_viewport ? m_viewport->GetPreWaterSceneColorSRV() : D3D12_GPU_DESCRIPTOR_HANDLE{},
-                         DX12Engine::Renderer::SsrManager::GetInstance().GetReflectionSRV());
+                     // 2026-12-02 防护：水面常量缓冲地址为 0（分配失败）时**跳过水面绘制**，
+                     // 绝不以 CBV 地址 0 绑定——地址 0 会让 GPU 从无效地址读常量 → 页错误 → 设备丢失
+                     // （长跑 0x887A0005 的直接触发点）。相关归因见 WaterManager::UpdateAndUpload 的 Reclaim 修复。
+                     if (waterCBAddr == 0) {
+                         static bool s_waterSkipWarned = false;
+                         if (!s_waterSkipWarned && m_context->Logging) {
+                             s_waterSkipWarned = true;
+                             m_context->Logging->Warn(
+                                 "[WaterPass] waterCBAddr == 0（水面常量缓冲未分配）→ 本帧跳过水面绘制");
+                         }
+                     } else {
+                         m_waterRenderer->BeginFrame(
+                             cmd, passCBAddr, lightCBAddr, matSRV, waterCBAddr,
+                             m_context->DescriptorHeaps->GetPartitionGpuHandle(
+                                 DX12Engine::Resource::PartitionType::Texture, 0, HeapTag::EditorViewport),
+                             m_viewport ? m_viewport->GetDepthSRV() : D3D12_GPU_DESCRIPTOR_HANDLE{},
+                             DX12Engine::Renderer::HzbManager::GetInstance().GetHzbSRV(),
+                             m_viewport ? m_viewport->GetPreWaterSceneColorSRV() : D3D12_GPU_DESCRIPTOR_HANDLE{},
+                             DX12Engine::Renderer::SsrManager::GetInstance().GetReflectionSRV(),
+                             DX12Engine::Renderer::FogManager::GetInstance().GetCBAddress());
 
-                     auto &waterMgr = DX12Engine::Renderer::WaterManager::GetInstance();
-                     D3D12_GPU_DESCRIPTOR_HANDLE envMapSRV = waterMgr.GetEnvironmentMap();
+                         auto &waterMgr = DX12Engine::Renderer::WaterManager::GetInstance();
+                         D3D12_GPU_DESCRIPTOR_HANDLE envMapSRV = waterMgr.GetEnvironmentMap();
 
-                     auto &items = m_waterQueue.GetItems();
-                     for (const auto &item : items) {
-                         if (!item.IsValid())
-                             continue;
-                         m_waterRenderer->DrawWater(cmd, item.geometryHandle, item.worldMatrix, item.objectCBAddress,
-                                                    envMapSRV);
+                         auto &items = m_waterQueue.GetItems();
+                         for (const auto &item : items) {
+                             if (!item.IsValid())
+                                 continue;
+                             m_waterRenderer->DrawWater(cmd, item.geometryHandle, item.worldMatrix,
+                                                        item.objectCBAddress, envMapSRV);
+                         }
+                         m_waterRenderer->EndFrame();
                      }
-                     m_waterRenderer->EndFrame();
 
                      // 屏障：sceneColor RENDER_TARGET → COMMON
                      auto sceneBack = CD3DX12_RESOURCE_BARRIER::Transition(
@@ -477,6 +517,104 @@ void Editor::RegisterEditorPipelineSystems() {
              .threadType = ThreadType::Render,
              .priority = TaskPriority::Normal,
              .renderPhase = RenderPhase::Transparent,
+             .alwaysRun = true});
+    }
+
+    // ── EditorRainRenderSystem：雨丝（RenderPhase::Transparent，**水之后**）──
+    //   形态：实例化 + 程序化轮廓（无纹理资产）、GPU 回绕（零 CPU 模拟）、soft particle 深度渐隐、
+    //         参与解析雾（b3）。深度：测试开 / 写关（半透明不污染深度），反向 Z → PSO 用 GREATER_EQUAL。
+    //   资源状态：`sceneColor` COMMON→RENDER_TARGET、深度 `COMMON→DEPTH_READ|PIXEL_SHADER_RESOURCE`
+    //   （DSV 与深度 SRV 同时需要 → 组合状态，与水面 pass 同款），出口**对称恢复**（规则 10）。
+    if (m_rainRenderer) {
+        std::vector<DX12Engine::Scheduler::SystemId> rainDeps;
+        if (auto *waterSys = SystemRegistry::GetSystemByName("EditorWaterRenderSystem"))
+            rainDeps.push_back(waterSys->id); // 雨必须在水之后画
+
+        SystemRegistry::Register(
+            {.name = "EditorRainRenderSystem",
+             .func =
+                 [this](const MessageContext &) {
+                     auto &rain = *m_rainRenderer;
+                     if (!m_viewport || !m_context->DeviceContext)
+                         return;
+                     if (!rain.IsReady() || !rain.GetParams().enabled)
+                         return;
+
+                     // 资源可用性检查**全部在 Acquire 之前**（规则 26：Acquire 之后 early-return 会泄漏池条目）
+                     ID3D12Resource *sceneColorRes = m_viewport->GetSceneColorResource();
+                     if (!sceneColorRes)
+                         return;
+                     D3D12_CPU_DESCRIPTOR_HANDLE sceneRTV = m_viewport->GetRTVHandle();
+                     if (sceneRTV.ptr == 0)
+                         return;
+                     ID3D12Resource *depthRes = m_viewport->GetDepthResource();
+
+                     uint64_t fence = m_context->GetFenceValue(D3D12_COMMAND_LIST_TYPE_DIRECT);
+                     auto allocH = m_context->GetAllocatorHandle<D3D12_COMMAND_LIST_TYPE_DIRECT>(fence);
+                     auto alloc = m_context->GetAllocator<D3D12_COMMAND_LIST_TYPE_DIRECT>(allocH);
+                     auto cmdH = m_context->AcquireCommandListHandle<D3D12_COMMAND_LIST_TYPE_DIRECT>(alloc);
+                     auto cmd = m_context->GetCommandList<D3D12_COMMAND_LIST_TYPE_DIRECT>(cmdH);
+
+                     // 入口屏障
+                     auto toRT = CD3DX12_RESOURCE_BARRIER::Transition(
+                         sceneColorRes, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                     cmd.Get()->ResourceBarrier(1, &toRT);
+                     if (depthRes) {
+                         auto toDepth = CD3DX12_RESOURCE_BARRIER::Transition(
+                             depthRes, D3D12_RESOURCE_STATE_COMMON,
+                             D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                         cmd.Get()->ResourceBarrier(1, &toDepth);
+                     }
+
+                     D3D12_VIEWPORT vp = {0, 0, (float)m_viewport->GetWidth(), (float)m_viewport->GetHeight(), 0, 1};
+                     D3D12_RECT sr = {0, 0, (LONG)m_viewport->GetWidth(), (LONG)m_viewport->GetHeight()};
+                     cmd.Get()->RSSetViewports(1, &vp);
+                     cmd.Get()->RSSetScissorRects(1, &sr);
+
+                     ID3D12DescriptorHeap *heaps[] = {m_context->DescriptorHeaps->GetHeap(
+                         D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, HeapTag::EditorViewport)};
+                     cmd.Get()->SetDescriptorHeaps(1, heaps);
+
+                     // 场景色 + 深度（PSO 要求 DSV 非空）
+                     D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle = m_viewport->GetDSVHandle();
+                     cmd.Get()->OMSetRenderTargets(1, &sceneRTV, FALSE, dsvHandle.ptr != 0 ? &dsvHandle : nullptr);
+
+                     // 参数：相机位置 / 时间累加 / 主相机 viewProj
+                     const auto &cam = m_context->CameraMgr->GetMainCamera();
+                     // 雨参数每帧从 WeatherManager 拉取（= sceneEnvironment.weather.rain 的唯一来源），
+                     // 场景里改 intensity/风/长宽即生效，不用碰 C++ 默认值。
+                     rain.SetParams(DX12Engine::Renderer::WeatherManager::GetInstance().GetRainParams());
+                     rain.SetCameraPos(cam.Position);
+                     rain.Update(m_context->MainTimer ? m_context->MainTimer->GetDeltaTime() : 0.0f);
+
+                     rain.BeginFrame(cmd, cam.ViewProjMatrix, m_viewport->GetDepthSRV(),
+                                     DX12Engine::Renderer::FogManager::GetInstance().GetCBAddress());
+                     rain.Draw(cmd);
+                     rain.DrawLensDrops(cmd);      // 镜头水滴：屏幕空间贴片（同 pass、只切 PSO）
+                     rain.DrawWetLensOverlay(cmd); // 湿镜头暗角：全屏 quad（同 pass，再切一次 PSO）
+                     rain.EndFrame();
+
+                     // 出口屏障（对称恢复，规则 10）
+                     auto backRT = CD3DX12_RESOURCE_BARRIER::Transition(
+                         sceneColorRes, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+                     cmd.Get()->ResourceBarrier(1, &backRT);
+                     if (depthRes) {
+                         auto backDepth = CD3DX12_RESOURCE_BARRIER::Transition(
+                             depthRes, D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                             D3D12_RESOURCE_STATE_COMMON);
+                         cmd.Get()->ResourceBarrier(1, &backDepth);
+                     }
+
+                     cmd.Close();
+                     m_context->FrameDriver->SubmitRenderCommand(RenderPhase::Transparent, cmdH);
+                     uint64_t seq = m_context->GetNextSequence();
+                     m_context->ReleaseAllocator<D3D12_COMMAND_LIST_TYPE_DIRECT>(allocH, seq);
+                 },
+             .phase = TaskPhase::Render,
+             .threadType = ThreadType::Render,
+             .priority = TaskPriority::Normal,
+             .renderPhase = RenderPhase::Transparent,
+             .dependencies = rainDeps,
              .alwaysRun = true});
     }
 

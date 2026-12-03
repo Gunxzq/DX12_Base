@@ -106,6 +106,28 @@ public:
     /// 调用方（编辑器剔除系统）在 Upload 之前注入。
     void SetCompletedFence(uint64_t completedFence) { m_completedFence = completedFence; }
 
+    /// 2026-12-02 M1（多视口层）：本次 dispatch 服务的视口索引。
+    ///   0xFFFFFFFF（默认）= 全部视口——**保持旧行为**（逐实例在内部循环所有视口）；
+    ///   具体值 = 只服务该视口（A1 每视口一次 dispatch，M2 起启用）。
+    /// 写入 `CullParams.viewIndex`（复用 pad，保持 32B），供 CS 侧过滤。
+    void SetCullingViewIndex(uint32_t viewIndex) {
+        m_pendingViewIndex = viewIndex;
+        // 2026-12-02 M2：同步切换描述符槽（每视口输出各占一个槽，避免后写覆盖前写）
+        m_resources.SetViewSlotIndex(viewIndex);
+    }
+
+    /// 2026-12-02 M2：逐视口 dispatch 后**把上下文输出指回主视口**。
+    ///   背景：`Upload()` 每次都覆盖 `m_currentCtx`，逐视口循环结束后它指向**最后一个视口**（view1），
+    ///   而 opaque/billboard/water 等消费者读 `CurrentCtx()` 取命令流与紧凑列表地址 →
+    ///   会拿阴影视口的命令/实例去画主视口（症状：材质/实例错配，网格看着还行）。
+    /// 本接口只改上下文里的资源/地址引用，**不重录任何命令**。
+    void OverrideContextOutput(ID3D12Resource *drawCommandsUAVRes, D3D12_GPU_VIRTUAL_ADDRESS drawCommandsUAVAddr,
+                               D3D12_GPU_VIRTUAL_ADDRESS compactInstanceDataAddr) {
+        m_currentCtx.drawCommandsUAVRes = drawCommandsUAVRes;
+        m_currentCtx.drawCommandsUAVAddr = drawCommandsUAVAddr;
+        m_currentCtx.compactInstanceDataAddr = compactInstanceDataAddr;
+    }
+
     void Upload(const CullParams &params, uint32_t CullDataCount, uint32_t segmentCount, uint32_t drawCommandsCount);
 
     void DispatchCulling(Renderer::CommandList &cmd, D3D12_GPU_DESCRIPTOR_HANDLE hzbSRV = {},
@@ -125,6 +147,27 @@ private:
 
     CullingPassContext m_currentCtx;
 
+    // 2026-12-02 M2（对齐大引擎：per-view 上下文）：每次 Upload 后按视口索引留一份快照。
+    //   目的：逐视口 dispatch 的循环会反复覆盖 m_currentCtx（结束时停在最后一个视口），
+    //   而消费端（opaque/billboard/water/阴影）需要的是各自视口的那一份。
+    //   共享段模式只写 0 号快照，行为与改造前一致。
+    std::array<CullingPassContext, CullingResourceManager::kMaxCullingViews> m_viewCtx{};
+
+public:
+    /// 取某视口的上下文快照（越界归 0）。
+    const CullingPassContext &GetContext(uint32_t viewIndex = 0) const {
+        const uint32_t v = (viewIndex < CullingResourceManager::kMaxCullingViews) ? viewIndex : 0u;
+        return m_viewCtx[v];
+    }
+
+    /// 把 `m_currentCtx` 指回某视口的快照（逐视口循环结束后复位给主视口消费者用）。
+    void SetCurrentContextToView(uint32_t viewIndex = 0) {
+        const uint32_t v = (viewIndex < CullingResourceManager::kMaxCullingViews) ? viewIndex : 0u;
+        m_currentCtx = m_viewCtx[v];
+    }
+
+private:
+
     bool m_initialized = false;
 
     // 本帧注入的段地址（一帧有效：Upload 消费后清零；0 = 未注入 → 回退资源基址）
@@ -135,9 +178,9 @@ private:
     D3D12_GPU_VIRTUAL_ADDRESS m_pendingBatchSegAddr = 0;
     D3D12_GPU_VIRTUAL_ADDRESS m_pendingCompactAddr = 0;
     D3D12_GPU_VIRTUAL_ADDRESS m_pendingInstanceAddr = 0;
+    // 2026-12-02 M1：本次 dispatch 的视口索引（0xFFFFFFFF = 全部视口，保持旧行为）
+    uint32_t m_pendingViewIndex = 0xFFFFFFFFu;
 
-    // 诊断回读：提交拷贝时记录的围栏 + 调用方注入的已完成围栏（completed ≥ submit 才读）
-    uint64_t m_diagReadbackFence = 0;
     uint64_t m_completedFence = 0;
 };
 

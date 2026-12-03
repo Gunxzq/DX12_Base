@@ -22,6 +22,11 @@ template <D3D12_COMMAND_LIST_TYPE Type> class CommandListPool;
 class CommandList;
 } // namespace DX12Engine::Renderer
 
+// 前向声明 DebugUI 命名空间中的类型（引擎 CORE 监控，2026-12-03）
+namespace DX12Engine::DebugUI {
+class MonitorHub; // 引擎监控（Bootstrap 初始化，声明式 section 聚合；见 Docs/architecture/core/EngineMonitor.md）
+}
+
 namespace DX12Engine {
 namespace Renderer {
 class FrameResourceManager;
@@ -106,6 +111,11 @@ public:
     Scheduler::FrameDriver *FrameDriver = nullptr;
     Async::BackgroundExecutor *BackgroundExecutor = nullptr;
     Scene::SceneManager *SceneMgr = nullptr;
+
+    // ── 引擎监控（只读；Bootstrap 初始化后注入，Editor/Game 共用同一个单例）──
+    //   与 CullingLayer 同款「引擎级单例 + 上下文指针」做法：采样在 FrameDriver/TaskGraphBuilder 内部，
+    //   面板由 DebugUI 承载；Game 端不需要任何额外代码。
+    DebugUI::MonitorHub *MonitorHub = nullptr;
 
     // ── 渲染子系统指针 ──
     Renderer::D3D12DeviceContext *DeviceContext = nullptr;

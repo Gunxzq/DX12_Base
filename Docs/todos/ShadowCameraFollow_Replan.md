@@ -1,5 +1,18 @@
 # 方向光阴影正交投影跟随方案调整（Shadow Camera Follow Replan）
 
+> **状态（2026-12-03）：✅ 已实施（按"紧凑单级联跟随相机"落地）**——用户定案：方向光投射面积过大
+> （此前 auto-fit 到场景范围上限 300 → 盒 600×600 摊在 2048² 上 texel≈0.29 世界单位，几乎覆盖整张地图），
+> 参考大型引擎改为**盒跟随主相机 + 小半宽**：
+> · `LightManager.h`：`m_shadowDistance` 默认 **300 → 60**（texel≈0.059）；新增运行期开关
+>   `SetShadowFollowCamera/GetShadowFollowCamera`（默认 true）与 `ClearShadowCenter()`；
+> · `LightManager.cpp`：跟随条件由 `static constexpr` 改为成员开关（`m_shadowFollowCamera && !m_shadowCenterSet`）；
+> · `EditorRenderCullingSystem.cpp`：删除"按场景世界范围 auto-fit"块，改为 `ClearShadowCenter()` +
+>   `SetShadowFollowCamera(true)` + `SetShadowDistance(60)`，日志 `[ShadowFit] 阴影盒跟随相机 … texel=…`；
+> · `ShadowRenderItemBuilder`：新增 `SetShadowCullRadius(halfRange)`，构建期按「盒半对角线(halfRange·√3)
+>   + 实体包围半径」×1.2 剔除盒外投射体（盒外投射体对画面无贡献，不必画进影子图）。
+> 代价（标准单级联限制）：**盒外不再有投影**；盒边缘由 `ShadowSampling.hlsl` 的 2 texel 边界淡出收口。
+> 下文清单保留为设计意图记录（相机平移跟随 / 盒方向不变 / texel 对齐 / 边界淡出四项均已满足）。
+
 > 日期：2026-08-15
 > 背景：阴影子网格割裂修复后（BugFix_ShadowMap_SubMeshSplit_StaticArgs），阴影基本修正。
 > 剩余问题：**相机角度变化导致某些子网格阴影不绘制**（正交盒边缘 UV 越界硬切，已加边界淡出缓解，

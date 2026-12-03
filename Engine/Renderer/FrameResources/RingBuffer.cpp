@@ -1,6 +1,7 @@
 #include "RingBuffer.h"
 
 #include "Common/Common.h"
+#include "Logger/Logger.h"
 
 using namespace DX12Engine::Renderer;
 
@@ -109,6 +110,12 @@ void RingBuffer::Reclaim(uint64_t completedFence) {
 
 D3D12_GPU_VIRTUAL_ADDRESS RingBuffer::Allocate(uint32_t size, uint64_t fence, uint32_t alignment) {
     if (!m_initialized || size == 0 || size > m_size) {
+        // 2026-12-02 资源日志（方向 B 多视口）：分配失败**必报**，并带上尺寸/对齐/环容量/基址，
+        // 便于直接判断是"单次请求超过整段容量"（需要扩容）还是"环未初始化"（时序问题）。
+        const std::string name(m_name.begin(), m_name.end());
+        Logger::Logger::GetInstance()->Error(
+            "[RingBuffer] Allocate 失败: name={} size={} alignment={} fence={} ringSize={} initialized={} base=0x{:X}",
+            name, size, alignment, fence, m_size, m_initialized ? 1 : 0, static_cast<unsigned long long>(m_gpuAddress));
         return 0;
     }
 
@@ -125,6 +132,14 @@ D3D12_GPU_VIRTUAL_ADDRESS RingBuffer::Allocate(uint32_t size, uint64_t fence, ui
             swprintf_s(msg, L"[RingBuffer] Allocate failed: name=%s, size = %d, fence = %d, alignment = %d\n",
                        m_name.c_str(), size, fence, alignment);
             OutputDebugStringW(msg);
+            // 2026-12-02 资源日志：回绕空间不足（环被未回收帧占满）→ 必报，附完整环状态，
+            // 用于判断"是分配过大还是回收滞后（完成 fence 没推进）"。
+            const std::string name(m_name.begin(), m_name.end());
+            Logger::Logger::GetInstance()->Error(
+                "[RingBuffer] Allocate 回绕空间不足: name={} size={} alignedSize={} alignment={} fence={} "
+                "ringSize={} head={} tail={} allocated={} base=0x{:X}",
+                name, size, alignedSize, alignment, fence, m_size, m_head, m_tail, m_allocatedSize,
+                static_cast<unsigned long long>(m_gpuAddress));
             return 0;
         }
 

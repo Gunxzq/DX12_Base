@@ -96,7 +96,7 @@
 | 项 | 位置 | 说明 |
 |---|---|---|
 | **阴影 compareDepth 编码** | `Shaders/ShadowSampling.hlsl`（方向光 `compareDepth`、点光 `Q * (1 - nearZ / viewZ)`） | 阴影图现在按 Reversed-Z 渲染与清除（0=远），而 `SampleCmpLevelZero` 的比较方向已改为 `GREATER_EQUAL`；`compareDepth` 的计算与 bias 符号必须同步重推，否则**阴影会全亮或全暗**。阴影回归时第一件事。 |
-| **光栅化 DepthBias 符号** | `ShadowRenderer.cpp` 的 `DepthBias = 100 / SlopeScaledDepthBias = 10(5)` | Reversed-Z 下正 bias 会把深度推向近处（与原意相反），需改符号或重新标定；建议届时改为可配置参数而不是硬编码。 |
+| **光栅化 DepthBias 符号** | `ShadowRenderer.cpp` 的 `DepthBias = 100 / SlopeScaledDepthBias = 10(5)` | Reversed-Z 下正 bias 会把深度推向近处（与原意相反），需改符号或重新标定；建议届时改为可配置参数而不是硬编码。**✅ 2026-12-03 已处理**：5 组阴影 PSO 的 `DepthBias` / `SlopeScaledDepthBias` **归零**（D32_FLOAT 下 `r = 2^-23`，caster 侧 bias 本就近乎噪声），消 acne 主导权改到**接收侧**——`ShadowSampling.hlsl` 的方向光采样改为「法线偏移（NOS）+ 斜率缩放容差 `Bias×(1+tanθ)`」。详见 `Docs/bugs/BugFix_ShadowBuilderSegment_20261203.md` §3.3。 |
 | **HZB 双链决策** | **已定案：`Docs/architecture/rendering/HzbChainModel.md`**（2026-11-30） | Reversed-Z **不减少** HZB 需要的归约数：射线步进（SSR/SSGI/接触阴影）需要 **max（最近面）**，遮挡剔除需要 **min（最远面）**。定案为：管理器语义无关 + 始终数组 + 频率/格式解耦 + 分辨率差异走 mip；当前只有 min 链给剔除，射线链待实施。 |
 
 ---

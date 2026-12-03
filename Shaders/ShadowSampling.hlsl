@@ -50,8 +50,13 @@ float SampleDirShadow(uint shadowIdx, float3 worldPos, float3 normal, float3 lig
 {
     ShadowParams shadow = gShadowParams[shadowIdx];
 
-    // 法线偏移（在变换前应用）
-    float3 offsetWorldPos = worldPos + lightDir * shadow.NormalBias;
+    // 法线偏移（Normal Offset Shadows，变换前应用）
+    // 2026-12-03 修正：此前沿 **lightDir** 偏移——对竖直墙面（法线水平）语义无效，只是把
+    //   采样点沿光射线推移；结果屋顶（面向光）与墙体（掠射）被"两种不同方式"处理，
+    //   贴面处（屋顶压在墙体上）最脆弱，正是"上下关系错乱"的观感来源之一。
+    //   正确做法：沿接收面**法线**推向光源（墙面水平前移、屋顶竖直前移）。
+    float3 nrmSafe = dot(normal, normal) > 1e-8f ? normalize(normal) : float3(0.0f, 1.0f, 0.0f);
+    float3 offsetWorldPos = worldPos + nrmSafe * shadow.NormalBias;
     float4 shadowPos = mul(float4(offsetWorldPos, 1.0f), shadow.LightViewProj);
 
     // 透视除法
@@ -65,18 +70,41 @@ float SampleDirShadow(uint shadowIdx, float3 worldPos, float3 normal, float3 lig
 
     // UV 坐标：从 [-1,1] 映射到 [0,1]，且翻转 Y（因为 DX 纹理坐标原点在左上角）
     float2 uv = ComputeShadowUV(shadowPos);
+    const float texelSize = 1.0f / shadow.ShadowMapSize;
 
-    // 边界检查
-    if (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f)
+    // 边界淡出（2026-08-15 P0，用户定案）：UV 距 [0,1] 边界 < fadeRange（2 texel）时
+    // 平滑过渡到无阴影（1.0）——消除"相机角度导致某些子网格阴影硬切消失"（正交盒边缘）。
+    // 真正越界（edgeDist < 0）仍 return 1.0，但 fadeRange 内已衰减到接近 1.0，跳变不可见。
+    const float fadeRange = texelSize * 2.0f;
+    float edgeDist = min(min(uv.x, 1.0f - uv.x), min(uv.y, 1.0f - uv.y));
+    if (edgeDist < 0.0f)
     {
         return 1.0f;
     }
+    float fadeFactor = saturate(edgeDist / fadeRange); // 0=贴边界（无阴影）→ 1=远离边界（正常）
 
-    float compareDepth = projCoords.z;
+    // 2026-12-03 修正：方向光采样此前**完全没用 Bias**（`LightManager` 配了 0.005，但只有
+    //   点光分支读到它）→ 屋顶/墙体这类贴面几何缺接收侧容差。
+    //   Reversed-Z 下"越近数值越大"，比较用 GREATER（lit = 接收值 ≥ 遮挡值），
+    //   因此偏置要**加**在接收值上（把接收点推向光源），等价于标准 Z 下的 z - bias。
+    //   `shadow.Bias` 由 CPU 端按「2 texel 世界尺寸 ÷ 正交深度跨度」换算成 NDC（见 LightManager）。
+    //
+    // ── 2026-12-03 补充：**接收侧斜率缩放容差**（对齐大型引擎，UE VSM receiver-plane bias 思路）──
+    //   只给常数容差不够：阴影一个 texel 内可能横跨很大一段深度（掠射面），接收像素与 texel 存的
+    //   深度差值随之放大 → 掠射面出现自阴影（"正对光源的面/墙脚出现一层多余阴影"）。
+    //   大型引擎把消 acne 的主导权放在接收侧：按该像素所在平面在光空间的深度变化率给容差——
+    //   正对光源（NL≈1，slope≈0）只需常数项；掠射（NL→0，slope=tanθ 大）容差成比例放大。
+    //   这里用**解析式**而非 ddx/ddy：本函数在 `[branch]` 分歧流内被调用，硬件导数结果未定义。
+    //   tanθ = sqrt(1-NL²)/NL，NL 下限 0.15 防止放大失控（≈6.6 倍封顶）。
+    const float kSlopeBiasScale = 1.0f; // 每单位 tanθ 追加一个基础容差
+    float3 LtoLight = normalize(-lightDir); // light.Direction = 光传播方向 → 取反为指向光源
+    float ndl = saturate(dot(nrmSafe, LtoLight));
+    float tangent = sqrt(max(0.0f, 1.0f - ndl * ndl)) / max(ndl, 0.15f);
+    float receiverBias = shadow.Bias * (1.0f + kSlopeBiasScale * tangent);
+    float compareDepth = projCoords.z + receiverBias;
 
     // PCF 采样
     float shadowFactor = 0.0f;
-    const float texelSize = 1.0f / shadow.ShadowMapSize;
 
     for (int x = -1; x <= 1; ++x)
     {
@@ -89,6 +117,8 @@ float SampleDirShadow(uint shadowIdx, float3 worldPos, float3 normal, float3 lig
     }
 
     shadowFactor /= 9.0f;
+    // 边缘淡出混合：贴边界时衰减到无阴影（1.0）
+    shadowFactor = lerp(1.0f, shadowFactor, fadeFactor);
     return lerp(1.0f, shadowFactor, shadow.ShadowStrength);
 }
 
@@ -160,10 +190,15 @@ float SamplePointShadow(uint index, float3 worldPos)
     uv = uv * 0.5f + 0.5f;
     uv.y = 1.0f - uv.y;
 
-    // 计算与阴影贴图存储深度一致的比较值（LH 透视投影公式）
+    // 计算与阴影贴图存储深度一致的比较值——**Reversed-Z**（引擎全链约定，见 Depth/DepthConvention.h）
+    //   标准 Z：z_std = Q * (1 - n/z)，Q = f/(f-n)（近 0 远 1）
+    //   反向 Z：z_rev = 1 - z_std = Q * (n/z) - (Q - 1)（近 1 远 0）
+    //   自检：z = n → 1；z = f → 0，与 2048 阴影图的写入端（Depth::PerspectiveFovLH）一致。
+    //   bias 符号：反向 Z 下"越近数值越大"，比较用 GREATER_EQUAL，因此要**加** bias 把比较值推向近处，
+    //   才等价于标准 Z 下 "z - bias" 的消除 acne 效果（此前沿用了标准 Z 的减号，方向相反）。
     float farZ = shadow.Range;
     float Q = farZ / (farZ - kPointShadowNearZ);
-    float compareDepth = Q * (1.0f - kPointShadowNearZ / viewZ) - shadow.Bias;
+    float compareDepth = Q * (kPointShadowNearZ / viewZ) - (Q - 1.0f) + shadow.Bias;
 
     uint shadowIdx = shadow.ShadowMapIndex;
     float sampled = gShadowMaps[NonUniformResourceIndex(shadowIdx)].SampleCmpLevelZero(

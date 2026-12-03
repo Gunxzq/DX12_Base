@@ -81,6 +81,9 @@ SceneDescription SceneLoader::LoadFromFileBinary(const std::filesystem::path &pa
         desc.waterBlocks.push_back(std::move(wd));
     }
     // 环境段（版本 2——ambient RGBA + entityMotionPolicy + skybox 纹理名——不丢 JSON 架构内容）
+    // 注：`sceneEnvironment.fog`（2026-12-03）**只存在于 JSON 路径**（由 SceneEnvironment::from_json 容错解析）；
+    //    二进制 .scene 格式已按定案退役（2026-08-27：不考虑兼容性），故此处不重建雾参数，
+    //    加载二进制场景时雾取其默认值（FogDesc 默认）。
     if (header.flags & DxSceneFlag_HasEnvironment) {
         float ambient[4] = {1.0f, 1.0f, 1.0f, 1.0f};
         ifs.read(reinterpret_cast<char *>(ambient), 4 * sizeof(float));

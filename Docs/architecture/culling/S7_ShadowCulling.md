@@ -1,6 +1,16 @@
 # GPU 驱动阴影剔除方案（GPU-Driven Shadow Culling）
 
-> **状态（2026-08-27）**：⏸ **尚未回归**——2026-08-18 无桶流程重构后，阴影 dispatch 循环与阴影渲染
+> **状态（2026-12-03）：✅ 已回归**——阴影恢复**独立渲染项 + 独立构建器 + 独立段**：
+> `ShadowRenderItemBuilder`（每几何一条**整索引区间**命令 + 每实体一条实例 + 每实例一条 CullData，
+> `castsShadow` 过滤，不做 CPU 侧视锥剔除）作为**段表第三段**追加进 `CullData`/命令缓冲，
+> 阴影 pass 按 `[m_frameBatchSegTable[idx-1], m_frameBatchSegTable[idx])` 只消费**本段命令**，
+> 数据源 = 光源视口（view1）自己的命令流与紧凑实例（`ViewRegistry` 的 `DrawCommandsUAV_V1` /
+> `CompactInstanceData_V1`）。同日修正方向光采样侧两处：`SampleDirShadow` 此前**未使用** `Bias`、
+> `NormalBias` 沿 `lightDir` 而非接收面法线。详见
+> `Docs/bugs/BugFix_ShadowBuilderSegment_20261203.md`。
+> 下文 §二十四（2026-12-02"阴影退回直绘"）与"⏸ 尚未回归"等状态均**已被本条取代**，保留作历史。
+
+> **状态（2026-08-27）**：⏸ **尚未回归**〔**2026-12-03 更新：已回归，本条与下列"⏸ 待实施/尚未回归"标记均为历史状态**〕——2026-08-18 无桶流程重构后，阴影 dispatch 循环与阴影渲染
 > 在 `EditorRenderCullingSystem.cpp` 整块注释停用；CS 阴影分支（`gCullTask==1`）代码保留，恢复时需按
 > 无桶流程（段表 + 一次 ExecuteIndirect）重新接线。文中"材质桶段"等桶相关内容属旧架构。
 > **改造定案（2026-08-27）**：阴影剔除回归采用 **gViewMask 统一 32 位掩码 + ViewFrustumData 每视口数组
@@ -18,6 +28,11 @@
 >   理由是掩码无法产出每视口连续区间（详见下文"定案修订（2026-11-02）"）。数据模型（每视口数组 +
 >   掩码字段 + CullData 共用）不变。
 > - ⏭ 待实施：Step 2（每视口输出：计数/前缀和/回填）、Step 3（阴影图 + 阴影 pass 渲染）。
+>   〔**2026-12-03：两者均已落地**——每视口独立资源 + A1 dispatch；阴影 pass 消费光源视口(view1)
+>   本段命令流。见上方「回归实施（2026-12-03）」节〕
+> - 具体落地方案见 **`PerViewResources.md`**（2026-12-02 设计稿）：**每视口独立资源**（各自的命令缓冲/计数/紧凑列表）
+>   \+ **每视口一次 dispatch（A1）**，替代"共用同一命令资源的不同段"——后者三个已实测坑见
+>   `ShadowRender_Rollback_Snapshot_20261102.md:58-60`，在新结构下结构性消失。
 > 创建：2026-08-13。阴影在 GPU 剔除模式下的应用方案——三阶段剔除架构
 > （主视口 / 阴影 / 光源）+ 大一统候选集 + 每光源独立绘制输出。
 > 关联：`CullingBlueprint.md`（GPU Driven 剔除分层蓝图）、`S5_HZBOcclusion.md`（HZB 遮挡剔除）、
@@ -28,26 +43,107 @@
 
 ## 现行状态速览（2026-08-27 整理）
 
+> **2026-12-03 状态更新**：下列第 2、4 条（"阴影 dispatch/渲染停用""按段表重新接线"）**已过时**——
+> 阴影已回归，见下方「回归实施（2026-12-03）」。第 3 条（§3.5 多视锥粗筛）仍现行有效。
+
 - **CS 阴影分支**（`gCullTask==1`）代码保留在剔除 CS 中；
-- **阴影 dispatch 循环 + 阴影渲染**：2026-08-18 无桶流程重构后在 `EditorRenderCullingSystem.cpp` 整块注释停用——⏸ 尚未回归；
+- **阴影 dispatch 循环 + 阴影渲染**：2026-08-18 无桶流程重构后在 `EditorRenderCullingSystem.cpp` 整块注释停用——⏸ 尚未回归〔**2026-12-03：已回归**〕；
 - **§3.5 多视锥 CPU 粗筛**（`SetFrustum`/`QueryAllFrustums` 视锥缓存 + 并集候选 + GTA stamp）：已实现、现行有效；
-- **恢复路径**：按无桶流程重新接线（段表 + 一次 `ExecuteIndirect`）+ **2026-08-27 改造定案**（gViewMask 统一掩码 + ViewFrustumData 每视口数组 + CullParams 瘦身，见下节）；旧 shadowAppend/shadowIndirectArgs 桶段数据结构废弃。
+- **恢复路径**：按无桶流程重新接线（段表 + 一次 `ExecuteIndirect`）+ **2026-08-27 改造定案**（gViewMask 统一掩码 + ViewFrustumData 每视口数组 + CullParams 瘦身，见下节）；旧 shadowAppend/shadowIndirectArgs 桶段数据结构废弃。〔**2026-12-03：已按此路径落地，实现见「回归实施（2026-12-03）」**〕
 
 ## 阶段索引（2026-08-27 整理）
 
+> **2026-12-03 更新**：下表"⏸ 设计（尚未回归）"标记为**历史状态**——阴影剔除已回归（见下方
+> 「回归实施（2026-12-03）」）。节号与行内容保持不变（外部按节号引用，禁止重排）。
+
 | 节 | 主题 | 状态 |
 |:--|:--|:--|
-| 一 | 背景与目标 | ⏸ 设计（2026-08-13，尚未回归） |
-| 二 | 三阶段剔除架构（定案） | ⏸ 设计（2026-08-13，尚未回归） |
-| 三 | 大一统候选集 + GTA 合并 | ⏸ 设计（2026-08-13，尚未回归） |
+| 一 | 背景与目标 | ⏸ 设计（2026-08-13，尚未回归）→ **2026-12-03 已回归** |
+| 二 | 三阶段剔除架构（定案） | ⏸ 设计（2026-08-13，尚未回归）→ **2026-12-03 已回归** |
+| 三 | 大一统候选集 + GTA 合并 | ⏸ 设计（2026-08-13，尚未回归）→ **2026-12-03 已回归** |
 | 三.5 | 多视锥 CPU 粗筛（视锥缓存 + 遍历剔除） | ⏸ 设计（2026-08-13，尚未回归）（已实现，现行） |
-| 四 | 数据流与资源布局 | ⏸ 设计（2026-08-13，尚未回归） |
-| 五 | 与现有架构的衔接 | ⏸ 设计（2026-08-13，尚未回归） |
-| 六 | 实施步骤 | ⏸ 设计（2026-08-13，尚未回归） |
+| 四 | 数据流与资源布局 | ⏸ 设计（2026-08-13，尚未回归）→ **2026-12-03 已回归** |
+| 五 | 与现有架构的衔接 | ⏸ 设计（2026-08-13，尚未回归）→ **2026-12-03 已回归** |
+| 六 | 实施步骤 | ⏸ 设计（2026-08-13，尚未回归）→ **2026-12-03 已回归（见新节）** |
 | 七 | 待决策项（远期） | ⏸ 设计（2026-08-13，尚未回归） |
-| 八 | 阴影 = 实体派生属性 + 子网格颗粒化 | 🗄 历史归档（桶时代方向，已移至文末） |
+| 八 | 阴影 = 实体派生属性 + 子网格颗粒化 | 🗄 历史归档（桶时代方向，已移至文末；**思路仍有效**，2026-12-03 阴影段粒度即可演进为材质段） |
 | 参考 | 参考 | — |
-| 改造定案 | gViewMask 统一掩码 + ViewFrustumData 每视口数组 + CullParams 瘦身 | ✅ 定案（2026-08-27，待实施） |
+| 改造定案 | gViewMask 统一掩码 + ViewFrustumData 每视口数组 + CullParams 瘦身 | ✅ 定案（2026-08-27，**2026-12-03 已落地**） |
+
+## 回归实施（2026-12-03）：独立阴影构建器 + 段表第三段
+
+> 本节为**实施记录**（不改动上面各节的历史状态）。详细修复记录见
+> `Docs/bugs/BugFix_ShadowBuilderSegment_20261203.md`。
+
+### R1. 为什么要独立构建器
+
+阴影是**深度-only、无材质语义**的 pass，而 `OpaqueRenderItemBuilder` 的命令粒度是
+「每材质子网格区间一条」（`BatchKey{geo, materialIdx, startIndex, indexCount}`）。让阴影复用该命令流，
+等于让深度 pass 继承材质切段——历史上已两次出问题（2026-08-15 屋顶/本体阴影割裂；
+2026-12-03 天花板/主体上下关系错乱）。故恢复独立构建器，**每几何一条整索引区间命令**。
+
+### R2. 数据流（现行）
+
+```
+ShadowRenderItemBuilder（PreRender/Worker，消费 "opaque" 桶 + castsShadow 过滤）
+  ├─ 每几何一条命令：StartIndex=0 / IndexCount=mesh 总索引（不做子网格切段）
+  ├─ 每实体一条实例：(entity|geometry) 去重，MaterialIndex=0（深度-only）
+  └─ 每实例一条 CullData：castsShadow=1 / groupId=段内命令索引 / srcSlot=段内实例序号
+        ↓ EditorFrameAccumFlatten 追加为段表**第三段**（opaque | billboard | shadow）
+        │   srcSlot += 不透明实例数 + 公告牌实例数；记录 m_shadowSegmentIndex
+        ↓ FrameSync：合并上传 CullData / DrawCommands / Instance（三段同时在册）
+        ↓ 每视口一次三阶段 dispatch（view0 主视口 / view1 光源视口）
+        │   全局命令索引 = 批次段表[seg] + groupId；输出落 ViewRegistry 每视口缓冲
+        ↓ 阴影 pass：只取本段区间 [段表[idx-1], 段表[idx]) 做 ExecuteIndirect
+           参数 = DrawCommandsUAV_V1 段偏移 + cmdStart×56B；t12 = CompactInstanceData_V1
+```
+
+### R3. 语义要点
+
+- **不做 CPU 侧视锥/距离剔除**：光源可见、主相机不可见的投射者必须入影（§2.1 关键正确性），
+  可见性完全交给光源视口（view1）的 GPU 剔除；
+- **实例非连续也可**：段的源实例顺序即 `srcSlot`，组内连续性由阶段三写入紧凑列表保证
+  （`startInst` 由 CS 回填），故几何交错出现不会破坏绘制；
+- **段粒度可演进**：将来做颜色/半透明阴影（§8.2）时，把本段从「每几何一条」改为「每材质段一条」即可，
+  段机制不变。
+
+### R4. 已同步修正的采样侧问题（同日）
+
+| 问题 | 修正 |
+|:--|:--|
+| `SampleDirShadow` **未使用** `ShadowParams.Bias`（配置值只在点光分支生效） | `compareDepth = projCoords.z + Bias`（Reversed-Z + GREATER） |
+| `NormalBias` 沿 `lightDir` 而非接收面法线（对竖直墙面语义无效） | 改为沿 `normal` 的 NOS |
+| `Bias` 为透视口径固定 0.005 NDC，正交盒下等价 1~3 世界单位 peter-panning | CPU 端按 texel 换算：`Bias = 2·texelWorld/(f-n)`；`NormalBias = clamp(texelWorld·0.5, 0.02, 0.1)` |
+
+### R4.2 自阴影（shadow acne）根因与修复（2026-12-03 追加）
+
+**合并子网格后症状仍在** → 排除间接绘制参数，定位为纯自阴影。回归点：反向 Z 迁移只把
+`DepthFunc` 从 `LESS` 翻成 `GREATER`，**没翻 `DepthBias`/`SlopeScaledDepthBias`**（仍 +100/+10），
+于是"抵消 acne"的正向 bias 在反向 Z 下变成"加重 acne"。方向光采样侧历史上也从未消费 `Bias`，
+失去兜底。项目文档 `../rendering/ReversedZMigration.md:99` 早已预警此坑。
+
+| 位置 | 修复（对齐大型引擎，主导权放接收侧） |
+|:--|:--|
+| `ShadowRenderer.cpp` | 5 组阴影 PSO 的 `DepthBias` / `SlopeScaledDepthBias` **归零**；`CULL_MODE_NONE` 保留 |
+| `ShadowSampling.hlsl` | 接收侧「法线偏移 + 斜率缩放容差」：`receiverBias = Bias × (1 + tanθ)`，`tanθ = sqrt(1-NL²)/max(NL,0.15)`（解析式，避开 `[branch]` 内导数未定义） |
+| 正面剔除 | 不默认启用（单面墙体漏光），按材质 two-sided 作为后续可选开关 |
+
+D32_FLOAT 下 `r = 2^-23`，caster 侧 bias 数值近乎噪声——这也是把它整体交给接收侧的原因。
+
+### R5. 已知边界（未做，后续可选）
+
+1. 阶段一对**所有段 × 所有视口**评估（阴影段也被 view0 测、不透明段也被 view1 测）——正确但白做算力，
+   可加 `CullData.segmentViewMask` 或按段分发 dispatch；
+2. 候选集来源仍是八叉树粗筛（主视口 ∪ 光源视锥并集，§3.5）：未注册光源视锥时相机背后的投射者不会入影；
+3. 点光/聚光阴影仍走各自旧路径，尚未接入本段机制；
+4. 场景侧投射标记与**距离剔除口径**：阴影构建器已镜像不透明构建器的 `cullDistance` 剔除
+   （超距实体不再入影，"看得到阴影看不到实体"已修）；投射标记规则（只排除树/map 区块/高架块/
+   山/水面/公告牌代理，`bill*` 招牌为真实网格须投射）与工具 `scripts/fix_city_shadow_casters.js`
+   见 `Docs/bugs/BugFix_ShadowBuilderSegment_20261203.md` §3.4。
+5. **阴影盒改为"跟随相机 + 紧凑半宽"（2026-12-03）**：`m_shadowDistance` 默认 300 → **60**
+   （texel≈0.059），`SetShadowFollowCamera/ClearShadowCenter` 控制分支；编辑器不再按场景范围 auto-fit；
+   构建器按「盒半对角线 + 实体包围半径」×1.2 剔除盒外投射体。**盒外不再有投影**属单级联固有代价，
+   后续如需大面积覆盖应上 CSM 级联（见 `../../../todos/ShadowCameraFollow_Replan.md`）。
 
 ## 改造定案（2026-08-27）：gViewMask 统一掩码 + ViewFrustumData 每视口数组
 

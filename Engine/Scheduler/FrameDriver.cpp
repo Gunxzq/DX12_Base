@@ -1,5 +1,6 @@
 #include "Scheduler/FrameDriver.h"
 #include "Boot/GameContext.h"
+#include "DebugUI/Monitor/MonitorHub.h" // 帧时采样（只读，面板不可见时零开销）
 #include "Event/MessageDispatcher.h"
 #include "Platform/Input/InputManager.h"
 #include "Platform/Windows/Window.h"
@@ -21,6 +22,45 @@ using namespace DX12Engine::Boot;
 using namespace DX12Engine::Input;
 
 namespace DX12Engine::Scheduler {
+
+namespace {
+// 阶段名（供监控面板显示；未知值给 "?"，不影响采样）
+const char *RenderPhaseName(RenderPhase phase) {
+    switch (phase) {
+    case RenderPhase::Dispatch: return "Dispatch";
+    case RenderPhase::DerivedCollect: return "DerivedCollect";
+    case RenderPhase::PrePass: return "PrePass";
+    case RenderPhase::Opaque: return "Opaque";
+    case RenderPhase::HZB_Build: return "HZB_Build";
+    case RenderPhase::DynamicAOcclusion: return "DynamicAOcclusion";
+    case RenderPhase::Lighting: return "Lighting";
+    case RenderPhase::SSR: return "SSR";
+    case RenderPhase::Billboard: return "Billboard";
+    case RenderPhase::Transparent: return "Transparent";
+    case RenderPhase::PostProcess: return "PostProcess";
+    case RenderPhase::TAA: return "TAA";
+    case RenderPhase::LdrProcess: return "LdrProcess";
+    case RenderPhase::FSR3_Upscale: return "FSR3_Upscale";
+    case RenderPhase::UI: return "UI";
+    default: return "RenderPhase?";
+    }
+}
+
+const char *TaskPhaseName(TaskPhase phase) {
+    switch (phase) {
+    case TaskPhase::EarlyUpdate: return "EarlyUpdate";
+    case TaskPhase::Update: return "Update";
+    case TaskPhase::LateUpdate: return "LateUpdate";
+    case TaskPhase::PreCulling: return "PreCulling";
+    case TaskPhase::PostCulling: return "PostCulling";
+    case TaskPhase::PreRender: return "PreRender";
+    case TaskPhase::FrameSync: return "FrameSync";
+    case TaskPhase::Render: return "Render";
+    case TaskPhase::PostRender: return "PostRender";
+    default: return "TaskPhase?";
+    }
+}
+} // namespace
 
 // ========================================================================
 // FrameDriver Implementation
@@ -62,6 +102,20 @@ void FrameDriver::SubmitRenderCommand(RenderPhase phase, const CmdListHandle &ha
 }
 
 void FrameDriver::ExecuteRenderPhase(RenderPhase phase, uint64_t waitSequence) {
+    // 渲染阶段耗时采样（只读）：包围整个提交批次，供 MonitorHub 的 Phases 页算占比
+    const auto phaseStart = std::chrono::steady_clock::now();
+    struct PhaseScope {
+        RenderPhase phase;
+        std::chrono::steady_clock::time_point start;
+        ~PhaseScope() {
+            const auto end = std::chrono::steady_clock::now();
+            DX12Engine::DebugUI::MonitorHub::Get().RecordPhaseNanos(
+                DX12Engine::DebugUI::MonitorHub::PhaseKind::Render, static_cast<uint32_t>(phase),
+                RenderPhaseName(phase),
+                static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count()));
+        }
+    } phaseScope{phase, phaseStart};
+
     auto &handles = m_renderBuckets[static_cast<size_t>(phase)];
     if (!handles.empty()) {
 
@@ -89,6 +143,17 @@ bool FrameDriver::Tick() {
     // ========================================================================
     // 0. 帧开始：清空上一帧的增量数据
     // =======================================================================
+    // ── 阶段计时（Tick 内部分段 = 用户定案的主口径；只读采样）──
+    //   每段结束时把「距上一段的时间」累加到 MonitorHub 的对应槽位，Phases 页按帧 EMA 算占比。
+    auto stageClock = std::chrono::steady_clock::now();
+    auto markStage = [&](uint32_t index, const char *name) {
+        const auto nowClk = std::chrono::steady_clock::now();
+        DX12Engine::DebugUI::MonitorHub::Get().RecordPhaseNanos(
+            DX12Engine::DebugUI::MonitorHub::PhaseKind::Tick, index, name,
+            static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(nowClk - stageClock).count()));
+        stageClock = nowClk;
+    };
+
     m_gameContext->InputMgr->BeginFrame(); // ← 先清空，为接收本帧的新消息做准备
 
     // ========================================================================
@@ -102,6 +167,7 @@ bool FrameDriver::Tick() {
     float deltaTime = m_gameContext->MainTimer->GetDeltaTime();
     float currentTime = static_cast<float>(m_gameContext->MainTimer->GetGameTime());
     m_gameContext->InputMgr->Update(deltaTime, currentTime);
+    markStage(0, "输入与消息");
 
     // ========================================================================
     // 阶段 0: Message -> DAG 编译器（消息驱动动态构建）
@@ -133,6 +199,7 @@ bool FrameDriver::Tick() {
     if (dispatcher) {
         dispatcher->EndFrame();
     }
+    markStage(1, "DAG 构建");
 
     // ========================================================================
     // 帧开始：调用 DeviceContext 处理三帧同步
@@ -151,6 +218,7 @@ bool FrameDriver::Tick() {
         // 这里只清空 pending 缓存
         TerrainManager::GetInstance().BeginFrame(completedFence);
     }
+    markStage(2, "帧资源 BeginFrame");
 
     // ========================================================================
     // 即时执行路径 (Immediate Path)
@@ -162,6 +230,7 @@ bool FrameDriver::Tick() {
     // 上传渲染阶段需要使用的数据
     // ========================================================================
     FrameSync();
+    markStage(3, "Immediate+FrameSync");
 
     // ========================================================================
     // 渲染阶段 (Render Phase)
@@ -172,6 +241,7 @@ bool FrameDriver::Tick() {
     // 这些 System 会读取 ECS 中的 Transform 等组件的"只读视图"或"前端缓冲区"
     ExecutePhase(TaskPhase::Render);
     ExecutePhase(TaskPhase::PostRender);
+    markStage(4, "渲染 System 录制");
 
     // B. 提交命令列表到 GPU
     // 注意：此时 GPU 开始执行第 N-1 帧的渲染任务
@@ -203,6 +273,7 @@ bool FrameDriver::Tick() {
     ExecuteRenderPhase(RenderPhase::LdrProcess, 0);
     ExecuteRenderPhase(RenderPhase::FSR3_Upscale, 0);
     ExecuteRenderPhase(RenderPhase::UI, 0);
+    markStage(5, "渲染提交（各阶段）");
 
     // ========================================================================
     // 逻辑更新阶段 (Update Phase)
@@ -212,21 +283,26 @@ bool FrameDriver::Tick() {
     ExecutePhase(TaskPhase::EarlyUpdate);
     ExecutePhase(TaskPhase::Update);
     ExecutePhase(TaskPhase::LateUpdate);
+    markStage(6, "逻辑更新（Early/Update/Late）");
 
     // PreCulling / PostCulling：保留阶段钩子供后续八叉树、遮挡查询等使用
     ExecutePhase(TaskPhase::PreCulling);
     ExecutePhase(TaskPhase::PostCulling);
+    markStage(7, "剔除（Pre/PostCulling）");
 
     // SceneDataUpload：所有 Manager 上传 GPU 数据（探针/光源/地形）
     ExecuteSceneDataUpload();
+    markStage(8, "场景数据上传");
 
     // PreRender：构建器生成渲染队列
     ExecutePhase(TaskPhase::PreRender);
+    markStage(9, "构建（PreRender）");
 
     // 2026-08-15 FrameSync 显式阶段（用户定案）：FrameSync 计算 system（accum 聚合 + 扁平化）
     // 在此执行（PreRender 后、FrameSync() 回调前）——消除"计算在 PreRender、回调在主线程隐式点"
     // 的阶段割裂；计算完成后 FrameSync() 回调（主线程上传）消费 m_frame* 成员
     ExecutePhase(TaskPhase::FrameSync);
+    markStage(10, "帧同步任务（FrameSync）");
 
     // ========================================================================
     // 帧结束：调用 DeviceContext 进行 Present 和帧推进
@@ -242,8 +318,16 @@ bool FrameDriver::Tick() {
     // 等待目标帧率（注意：sleep 时间会被计入 cpuIdleTime）
     // ========================================================================
     WaitForTargetFPS();
+    markStage(11, "收尾（EndFrame+统计+限帧）");
 
-    m_lastFrameTime = std::chrono::steady_clock::now(); // 更新
+    // 监控：把本帧真实耗时交给 MonitorHub（只读；未初始化时内部直接返回）
+    //   必须在更新 m_lastFrameTime **之前**算差值，否则拿到的是 0。
+    {
+        const auto frameEnd = std::chrono::steady_clock::now();
+        DX12Engine::DebugUI::MonitorHub::Get().OnFrameEnd(
+            std::chrono::duration<float>(frameEnd - m_lastFrameTime).count());
+        m_lastFrameTime = frameEnd; // 更新
+    }
 
     return m_running;
 }
@@ -261,6 +345,19 @@ void FrameDriver::UnregisterFrameSyncCallback(uint32_t callbackId) {
 }
 
 void FrameDriver::ExecutePhase(TaskPhase phase) {
+    // TaskPhase 耗时采样（只读；RAII 保证异常路径也计入）
+    const auto phaseStart = std::chrono::steady_clock::now();
+    struct PhaseScope {
+        TaskPhase phase;
+        std::chrono::steady_clock::time_point start;
+        ~PhaseScope() {
+            const auto end = std::chrono::steady_clock::now();
+            DX12Engine::DebugUI::MonitorHub::Get().RecordPhaseNanos(
+                DX12Engine::DebugUI::MonitorHub::PhaseKind::Task, static_cast<uint32_t>(phase), TaskPhaseName(phase),
+                static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count()));
+        }
+    } phaseScope{phase, phaseStart};
+
     // 执行本阶段任务
     m_executor.ExecutePhase(m_taskGraph, phase);
 

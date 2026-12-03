@@ -1,6 +1,14 @@
 // water.hlsl - 水面着色器（材质槽模式）
 #include "Common_PBR.hlsl"
 
+// 解析雾（2026-12-03）：水面是唯一透明几何 → 必须单独加雾，否则远处的"雾中水面"会露出清晰边缘。
+//   本 pass 的 b3 被 cbWater 占用，故雾常量放 b4（根签名 slot 11）。
+#include "Fog.hlsl"
+cbuffer cbFog : register(b4)
+{
+    FogParams gFog;
+};
+
 // 水纹理通过材质系统的纹理堆访问，不再使用硬编码 t0
 
 // 场景深度（岸线渐隐用，根签名 slot 7 绑定，D32→R32_FLOAT SRV）
@@ -348,6 +356,9 @@ float4 PS(VertexOut pin) : SV_Target
 
     // 岸线渐隐应用到最终透明度（浅水区透明露出地面）
     float alpha = mat.BaseColor.a * shoreFade;
+
+    // 解析雾：水面颜色按视线距离/高度混入雾色（与 lighting/sky 同一套参数，观感一致）
+    litColor = ApplyAnalyticFog(gFog, litColor, pin.WorldPos);
 
     return float4(litColor, alpha);
 }

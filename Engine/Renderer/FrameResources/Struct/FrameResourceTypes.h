@@ -98,17 +98,25 @@ static_assert(
 // ============================================================================
 // 7. Fog / Atmosphere Constants
 // ============================================================================
-
+//   rgb=雾色、w=基础密度；距离段、高度参数、太阳散射色与启用标志。
+// 语义（解析雾 = 降级档，Froxel 体积雾共用同一套参数）：
+//   · 密度 = ColorDensity.w × exp(-(y - Distances.z) × Distances.w) × 距离淡出
+//   · 太阳前向散射用 HG(cosθ, HeightParams.z)，颜色 SunColor.rgb × HeightParams.y
+//   · HeightParams.w = **最大可见距离**（>0 时同时作为剔除截断距离，见 CullParams.gMaxViewDistance）
 struct FogConstants {
-    DirectX::XMFLOAT3 Color; // 雾颜色
-    float Density;           // 雾密度
-    float StartDistance;     // 雾开始距离
-    float EndDistance;       // 雾结束距离
-    float HeightFogStart;    // 高度雾开始距离
-    float HeightFogEnd;      // 高度雾结束距离
-    float HeightFogDensity;  // 高度雾密度
-    float Pad;
+    DirectX::XMFLOAT4 ColorDensity; // rgb = 雾色（线性）；w = 基础密度 1/m
+    DirectX::XMFLOAT4 Distances;    // x = 雾起始距离；y = 雾终止距离；z = 高度基准 y；w = 高度衰减 1/m
+    DirectX::XMFLOAT4 HeightParams; // x = 高度雾密度倍率；y = 太阳散射强度；z = 各向异性 g；w = 最大可见距离(0=禁用)
+    DirectX::XMFLOAT4 SunColor;     // rgb = 太阳散射色（线性）；w = 启用标志（>0.5 生效）
+    DirectX::XMFLOAT4 CameraPos;    // xyz = 世界相机位置；w = **地表湿润度 0..1**（光照 PS 的湿地面效果）
+    DirectX::XMFLOAT4 SunDirection; // xyz = **指向光源**的单位方向（light.Direction 取反）；w = 预留
+    /// 贴地水雾（ground mist，2026-12-03）：x = 高度带厚度 m；y = 密度 1/m；z = 噪声世界尺度；w = 时间 s
+    DirectX::XMFLOAT4 MistParams;
+    /// **第二层高度雾**（2026-12-03）：x = 层密度 1/m；y = 层衰减 1/m（越大越"贴地"）；
+    ///   z = 层色偏移权重（0 = 与主雾同色，1 = 偏冷灰蓝）；w = 启用（>0.5）
+    DirectX::XMFLOAT4 MistLayerParams;
 };
+static_assert(sizeof(FogConstants) % 16 == 0, "FogConstants must be 16-byte aligned for HLSL cbuffer packing");
 
 // ============================================================================
 // 8. Water Constants

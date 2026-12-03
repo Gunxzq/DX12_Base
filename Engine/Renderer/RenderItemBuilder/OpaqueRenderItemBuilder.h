@@ -92,6 +92,10 @@ public:
         }
     }
     void SetCameraPos(const DirectX::XMFLOAT3 &pos) { m_cameraPos = pos; }
+    /// 雾的最大可见距离（m，0 = 禁用）。2026-12-03：只在 CPU 侧对**显式声明可见距离**
+    /// （`transform.cullDistance > 0`）的对象做 `min(cullDistance, 本值)` 收紧；
+    /// 没有 cullDistance 的连续几何（地形/map 块/程序化地面/水）**不参与**，避免被雾剔出空洞。
+    void SetMaxViewDistance(float distance) { m_maxViewDistance = distance; }
     void SetLODSystem(const LODSystem *system) { m_lodSystem = system; }
     void SetGeometryManager(Resource::GeometryResourceManager *geoMgr) { m_geometryManager = geoMgr; }
     void SetRenderSlotCache(RenderSlotCache *cache) { m_cache = cache; }
@@ -129,6 +133,7 @@ private:
     const Frustum *m_frustum = nullptr; // 指向 m_frustumStorage（或 nullptr）
     const LODSystem *m_lodSystem = nullptr;
     DirectX::XMFLOAT3 m_cameraPos = {};
+    float m_maxViewDistance = 0.0f; // 0 = 不做雾距离收紧（来自 FogManager::GetMaxViewDistance）
 
     std::vector<PendingBatch> m_pendingBatches;
     RenderSlotCache *m_cache = nullptr;                    // §4.1d 分桶缓存（桶 = 渲染器，visible 由 Dispatch 标记）

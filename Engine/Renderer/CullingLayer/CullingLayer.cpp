@@ -80,48 +80,6 @@ void CullingLayer::Upload(const CullParams &params, uint32_t CullDataCount, uint
     if (!m_initialized || !m_frameRes)
         return;
 
-    // ── 诊断回读（2026-11-01，节流 120 帧）────────────────────────────────────
-    // 读取【上一帧】EndFrame 拷进 READBACK staging 的剔除结果，用于回答"剔除对不对"：
-    //   visible       = gVisibleCount[0]（本帧通过剔除的实例总数）
-    //   sumCounts     = Σ gGroupCounts（应与 visible 相等）
-    //   counts/offsets= 前 8 个组的计数与前缀和（offsets 必须严格递增）
-    // 必须等该帧的拷贝真正完成（completed ≥ 提交时的围栏）才 Map，否则会读到半成品。
-    if (m_diagReadbackFence != 0 && m_completedFence >= m_diagReadbackFence && m_currentCtx.diagReadbackRes &&
-        m_currentCtx.drawCommandsCount > 0) {
-        static uint32_t s_readbackDiag = 0;
-        if ((++s_readbackDiag % 120) == 1) {
-            void *mapped = nullptr;
-            if (SUCCEEDED(m_currentCtx.diagReadbackRes->Map(0, nullptr, &mapped)) && mapped) {
-                const uint32_t *u = static_cast<const uint32_t *>(mapped);
-                const uint32_t visible = u[0];
-                const uint32_t n = m_currentCtx.drawCommandsCount < CullingResourceManager::kDiagMaxCmd
-                                       ? m_currentCtx.drawCommandsCount
-                                       : CullingResourceManager::kDiagMaxCmd;
-
-                uint32_t sumCounts = 0;
-                for (uint32_t i = 0; i < n; ++i)
-                    sumCounts += u[1 + i];
-
-                const uint32_t show = n < 8 ? n : 8;
-                std::string detail;
-                for (uint32_t i = 0; i < show; ++i) {
-                    if (i)
-                        detail += ", ";
-                    detail += std::to_string(u[1 + i]) + "/" + std::to_string(u[1 + n + i]);
-                }
-                m_currentCtx.diagReadbackRes->Unmap(0, nullptr);
-
-                Logger::Logger::GetInstance()->Info(
-                    "[CullingLayer][Diag] readback: visible={} sumCounts={} cmds={} | 组 c/o: {}", visible,
-                    sumCounts, n, detail);
-                Logger::Logger::GetInstance()->Flush();
-            }
-        }
-    }
-
-    // 本帧回读目标（EndFrame 会把结果拷进来）
-    m_currentCtx.diagReadbackRes = m_resources.GetDiagReadbackRes();
-
     // 上传视锥体数组
     std::vector<Renderer::ViewFrustumData> viewFrustums;
 
@@ -129,39 +87,27 @@ void CullingLayer::Upload(const CullParams &params, uint32_t CullDataCount, uint
     if (viewCount > 0)
         m_currentCtx.viewFrustumsSRV = m_resources.UploadViewFrustums(viewFrustums, viewCount);
 
-    // 2026-11-02 Step 1（阴影回归）：视口数改由「实际注册的视锥数」决定，覆写调用方传入值。
-    // 此前编辑器硬编码 params.gViewCount = 1，而光源视锥（key=1）早已注册并上传，
-    // 于是阶段一 CS 只循环视口 0 → 光源视口从未参与判定（可见掩码永远只有 bit0）。
-    // 单一真相源放在这里：注册了几个视锥就判定几个视口，调用方不必同步。
-    // 上限由 SpatialHashGrid 的 kMaxCachedFrustums 保证（1 主 + 8 光源），无需再夹取。
-    // 注意：本步只让「判定」覆盖全部视口；gGroupCounts/gDrawCommands 仍是单视口语义，
-    //      光源独有的可见实例会一并计入主视口计数（绘制时被视锥裁剪，画面不变但略有浪费），
-    //      这属于 Step 2（每视口计数与前缀和）要解决的问题。
     CullParams effectiveParams = params;
-    effectiveParams.gViewCount = viewCount;
 
-    // 诊断（2026-11-01，节流 120 帧，带 flush 保证崩溃前落地）：
-    // 阶段一的可见性判定完全取决于这份输入——viewBit 必须为 1（主视口 1u<<0），
-    // planes 必须是归一化的 6 个不同平面（法线朝内，w 为负的偏移量）。
-    // 若 GPU 侧 gVisibleCount 远小于实例数，先对照这条日志排除输入数据问题。
-    if (viewCount > 0) {
-        static uint32_t s_vfDiag = 0;
-        if ((++s_vfDiag % 120) == 1) {
-            const auto &f0 = viewFrustums[0];
-            Logger::Logger::GetInstance()->Info(
-                "[CullingLayer][Diag] viewFrustums={} gViewCount={} inst={} | f0 viewBit={} hzb={}/{} | "
-                "p0=({:.4f},{:.4f},{:.4f},{:.4f}) p1=({:.4f},{:.4f},{:.4f},{:.4f}) "
-                "p2=({:.4f},{:.4f},{:.4f},{:.4f}) p3=({:.4f},{:.4f},{:.4f},{:.4f}) "
-                "p4=({:.4f},{:.4f},{:.4f},{:.4f}) p5=({:.4f},{:.4f},{:.4f},{:.4f})",
-                viewCount, effectiveParams.gViewCount, CullDataCount, f0.viewBit, f0.hzbIndex, f0.hzbMipCount,
-                f0.planes[0].x, f0.planes[0].y,
-                f0.planes[0].z, f0.planes[0].w, f0.planes[1].x, f0.planes[1].y, f0.planes[1].z, f0.planes[1].w,
-                f0.planes[2].x, f0.planes[2].y, f0.planes[2].z, f0.planes[2].w, f0.planes[3].x, f0.planes[3].y,
-                f0.planes[3].z, f0.planes[3].w, f0.planes[4].x, f0.planes[4].y, f0.planes[4].z, f0.planes[4].w,
-                f0.planes[5].x, f0.planes[5].y, f0.planes[5].z, f0.planes[5].w);
-            Logger::Logger::GetInstance()->Flush();
+    // 2026-12-02 M1（多视口层）：把"本次 dispatch 服务的视口索引"写进 CullParams.viewIndex。
+    //   默认 0xFFFFFFFF = 全部视口 → 与旧行为逐字节一致；M2 起由 ViewRegistry 每视口设具体值。
+    effectiveParams.viewIndex = m_pendingViewIndex;
+
+    // 2026-12-02 Step 2（多视口分段）：输出侧按视口划分命令/计数/紧凑区段，容量上限
+    // kMaxCullingViews（资源已按该值扩容）。超上限的视口不参与输出——宁可少一段，
+    // 也不能越界写穿相邻段（上一轮 TDR 的直接成因）。
+    uint32_t outViewCount = viewCount;
+    if (outViewCount > DX12Engine::CullingLayer::CullingResourceManager::kMaxCullingViews) {
+        static bool s_viewClampWarned = false;
+        if (!s_viewClampWarned) {
+            s_viewClampWarned = true;
+            Logger::Logger::GetInstance()->Error(
+                "[CullingLayer] viewCount={} 超过 kMaxCullingViews={} → 输出侧钳制（分段缓冲容量不足）", viewCount,
+                DX12Engine::CullingLayer::CullingResourceManager::kMaxCullingViews);
         }
+        outViewCount = DX12Engine::CullingLayer::CullingResourceManager::kMaxCullingViews;
     }
+    effectiveParams.gViewCount = outViewCount;
 
     // 上传cullParams —— 返回值必须接住并写进 ctx。
     // 2026-11-01 修复（GBV #961 + TDR 根因）：此前返回值被丢弃，ctx.cullParamsAddr 恒为 0，
@@ -221,13 +167,39 @@ void CullingLayer::Upload(const CullParams &params, uint32_t CullDataCount, uint
     const D3D12_GPU_VIRTUAL_ADDRESS drawCmdsAddr =
         m_pendingDrawCmdsAddr != 0 ? m_pendingDrawCmdsAddr : drawCmdsRes->GetGPUVirtualAddress();
 
+    // 2026-12-03 守卫：逐视口模式下本帧**必须有** builder 注入的模板段地址；
+    //   缺失时会回退到 ring 资源基址（不是本帧段）→ 拷到旧段内容 → 幽灵绘制（错实例/错材质）。
+    //   这里必须显式报错一次，避免又变成"静默错乱"。
+    if (m_pendingViewIndex != 0xFFFFFFFFu && m_pendingDrawCmdsAddr == 0) {
+        static bool s_tmplAddrWarned = false;
+        if (!s_tmplAddrWarned) {
+            s_tmplAddrWarned = true;
+            Logger::Logger::GetInstance()->Error(
+                "[CullingLayer] DrawCommands 模板段地址未注入（view={}）→ 回退到资源基址，"
+                "本帧命令模板可能来自旧段（幽灵绘制）。检查 builder 是否调用 SetDrawCommandsAddr",
+                m_pendingViewIndex);
+        }
+    }
+
     // DrawCommandsUAV（COPY 目标 + 阶段三 UAV + ExecuteIndirect 参数缓冲）
-    ID3D12Resource *drawCmdsUAVRes = m_frameRes->GetBufferResource("DrawCommandsUAV");
+    // 2026-12-02 M2 修复（断言崩溃根因）：每视口模式下 `m_pendingDrawCmdsUAVAddr` 来自
+    //   `DrawCommandsUAV_V{n}`，**必须取同源的资源**；若仍取共享的 `DrawCommandsUAV`，
+    //   `buildBufferDescriptor` 的 `(addr - baseAddr) % stride == 0` 断言会直接触发
+    //   （CullingResourceManager.cpp:427）。
+    // 2026-12-02 清理：共享段已废弃 → 资源必须**与该地址同源**（该视口自己的 `_V{v}`），
+    //   不再回退到共享的 `DrawCommandsUAV`/`CompactInstanceData`（那会触发
+    //   `(addr-base)%stride` 断言）。
+    const bool perViewResMode = (m_pendingViewIndex != 0xFFFFFFFFu);
+    const uint32_t resViewIndex = perViewResMode ? m_pendingViewIndex : 0u;
+    const std::string cmdResName = "DrawCommandsUAV_V" + std::to_string(resViewIndex);
+    const std::string cmpResName = "CompactInstanceData_V" + std::to_string(resViewIndex);
+
+    ID3D12Resource *drawCmdsUAVRes = m_frameRes->GetBufferResource(cmdResName);
     const D3D12_GPU_VIRTUAL_ADDRESS drawCmdsUAVAddr =
         m_pendingDrawCmdsUAVAddr != 0 ? m_pendingDrawCmdsUAVAddr : drawCmdsUAVRes->GetGPUVirtualAddress();
 
     // CompactInstanceData（阶段三写入目标 + opaque pass t12 读取源）
-    ID3D12Resource *compactRes = m_frameRes->GetBufferResource("CompactInstanceData");
+    ID3D12Resource *compactRes = m_frameRes->GetBufferResource(cmpResName);
     const D3D12_GPU_VIRTUAL_ADDRESS compactAddr =
         m_pendingCompactAddr != 0 ? m_pendingCompactAddr : compactRes->GetGPUVirtualAddress();
 
@@ -243,17 +215,42 @@ void CullingLayer::Upload(const CullParams &params, uint32_t CullDataCount, uint
 
     // 一帧有效：消费即清零。这样某个帧没注入时（如空场景）会回退基址，
     // 而不是误用上一帧的过期段地址。
-    m_pendingCullDataAddr = 0;
-    m_pendingDrawCmdsAddr = 0;
-    m_pendingDrawCmdsUAVAddr = 0;
-    m_pendingCompactAddr = 0;
-    m_pendingCullSegAddr = 0;
-    m_pendingBatchSegAddr = 0;
-    m_pendingInstanceAddr = 0;
+    //
+    // 2026-12-02 M2 修复（首帧正常、后续空白/读错的根因之二）：
+    //   逐视口模式下一帧内 `Upload` 会被调用 **V 次**；而 CullData / 段表 / Instance 这些
+    //   **共享注入**只在循环外注入一次。若这里无条件清零，第二个视口的 Upload 就会拿到 0 →
+    //   回退到资源基址（偏移 0）→ 读到错误的 CullData/段表/实例数组 → 输出空白或垃圾
+    //   （RenderDoc 抓帧也会因为读到非法内容而崩）。
+    //   因此：逐视口模式**只清"每视口"的两项**，共享四项保留给同帧后续视口复用
+    //   （builder 每帧都会重新注入，跨帧不会带旧值）。
+    if (perViewResMode) {
+        // 2026-12-03 修复（"刚开始正常、一移动就变形/材质错乱"根因）：
+        //   `m_pendingDrawCmdsAddr` 是 **CPU 命令模板（DrawCommands）的 ring 段地址**，
+        //   builder **每帧只注入一次**（共享给所有视口），不属于"每视口"。
+        //   此前这里把它和每视口的两项一起清零 → 第二个视口(view1)的 Upload 拿到 0 →
+        //   回退到 ring **资源基址**（不是本帧段）→ 从错误位置拷贝命令模板：
+        //   空批次保留**旧模板里的非零 instanceCount** → 幽灵绘制（错实例/错材质/矩阵畸形），
+        //   且只在 ring 推进后（相机移动）才明显——与"静止初期正常、一动就乱"完全吻合。
+        //   现只清"每视口"的两项；模板地址保留给同帧后续视口复用（builder 每帧重新注入）。
+        m_pendingDrawCmdsUAVAddr = 0;
+        m_pendingCompactAddr = 0;
+    } else {
+        m_pendingCullDataAddr = 0;
+        m_pendingDrawCmdsAddr = 0;
+        m_pendingDrawCmdsUAVAddr = 0;
+        m_pendingCompactAddr = 0;
+        m_pendingCullSegAddr = 0;
+        m_pendingBatchSegAddr = 0;
+        m_pendingInstanceAddr = 0;
+    }
 
     // 2026-11-01 修复：第三对实参必须是 DrawCommandsUAV（default 堆 + ALLOW_UNORDERED_ACCESS）。
     // DrawCommands 是 upload 堆的 CPU 命令模板（flags=none），对它建 UAV 会触发 D3D12 #340。
     // 元素数用命令数（批数）：UAV 里每个元素是一条 OpaqueIndirectCommand。
+    // 2026-12-02 M2：UAV 元素数乘子 —— 每视口独立缓冲只装一个视口 → 1；
+    //   共享段模式一份缓冲装 V 段 → kMaxCullingViews。取错会 #345（NumElements 越出缓冲）。
+    m_resources.SetViewElementMultiplier(perViewResMode ? 1u : CullingResourceManager::kMaxCullingViews);
+
     m_resources.UploadSRVs(cullAddr, cullRes, drawCmdsUAVAddr, drawCmdsUAVRes, compactAddr, compactRes, cullSegAddr,
                            cullSegRes, batchSegAddr, batchSegRes, CullDataCount, segmentCount, drawCommandsCount);
 
@@ -294,13 +291,35 @@ void CullingLayer::Upload(const CullParams &params, uint32_t CullDataCount, uint
     m_currentCtx.cullDataCount = CullDataCount;
     m_currentCtx.segmentCount = segmentCount;
     m_currentCtx.drawCommandsCount = drawCommandsCount;
+    // 2026-12-02 Step 2：暴露视口维度，消费端据此算自己那一段的偏移
+    //   命令段：view * batchCount * sizeof(OpaqueIndirectCommand)
+    //   紧凑段：view * cullDataCount * sizeof(InstanceData)
+    m_currentCtx.viewCount = outViewCount;
+    m_currentCtx.batchCount = drawCommandsCount;
+    // 2026-12-02 M2：记录本次 dispatch 服务的视口身份（0xFFFFFFFF = 全部视口，旧行为）
+    m_currentCtx.viewIndex = m_pendingViewIndex;
+    m_currentCtx.viewBit =
+        (m_pendingViewIndex != 0xFFFFFFFFu && m_pendingViewIndex < 32u) ? (1u << m_pendingViewIndex) : 0u;
+
+    // 2026-12-02 M2：留一份**每视口上下文快照**（消费端按视口取，不再依赖"最后一次 Upload"）
+    {
+        const uint32_t ctxSlot =
+            (m_pendingViewIndex != 0xFFFFFFFFu && m_pendingViewIndex < CullingResourceManager::kMaxCullingViews)
+                ? m_pendingViewIndex
+                : 0u;
+        m_viewCtx[ctxSlot] = m_currentCtx;
+    }
 }
 
 void CullingLayer::DispatchCulling(Renderer::CommandList &cmd, D3D12_GPU_DESCRIPTOR_HANDLE hzbSRV,
                                    ID3D12Resource *hzbRes) {
 
     // 更新上下文
-    m_currentCtx.hzbSRV = hzbSRV;
+    // 2026-12-02：HZB 的 SRV 由**本层按视口写进自己的槽**（有资源建 SRV、无资源写 null），
+    //   因此不再需要调用方句柄（参数保留仅为兼容签名）。这样每次 dispatch 绑的都是本视口独占槽，
+    //   既不会被别的视口/系统覆写，也不会"沿用上次内容"。
+    (void)hzbSRV;
+    m_currentCtx.hzbSRV = m_resources.UploadHzbSRV(hzbRes);
     // HZB 资源：BeginFrame 的入口屏障（COMMON→NPSR）与 EndFrame 的出口屏障（NPSR→COMMON）都依赖它。
     // 此前只赋了 hzbSRV，hzbRes 始终为 nullptr → 两个屏障因 `if (ctx.hzbRes)` 恒假而全程空转。
     m_currentCtx.hzbRes = hzbRes;
@@ -357,10 +376,6 @@ void CullingLayer::DispatchCulling(Renderer::CommandList &cmd, D3D12_GPU_DESCRIP
     m_renderer.DispatchInstanceCullCompact(cmd, m_currentCtx);
 
     m_renderer.EndFrame(cmd, m_currentCtx);
-
-    // 记录本帧回读拷贝提交时的围栏：下一帧只有 completedFence ≥ 该值才 Map（避免读到未完成的拷贝）
-    if (m_frameRes)
-        m_diagReadbackFence = m_frameRes->GetCurrentFence();
 };
 
 } // namespace CullingLayer

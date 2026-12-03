@@ -3,6 +3,7 @@
 #include "DebugUI/DebugUIManager.h"
 #include "Framework/SystemRegistry.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
+#include "Renderer/Effects/Fog/FogManager.h" // 解析雾常量地址（天空 slot 4 / b3）
 #include "Renderer/Pipeline/SkyRenderer.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Scene/GridManager.h"
@@ -207,22 +208,31 @@ void EditorViewport::ReleaseLdrOutput() {
 void EditorViewport::AllocateOutputSRV() {
     FreeOutputSRV();
 
-    auto &debugUI = DX12Engine::DebugUI::DebugUIManager::Get();
-    debugUI.AllocateSrvDescriptor(&m_srvCpu, &m_srvGpu);
-    if (m_srvCpu.ptr == 0 || m_srvGpu.ptr == 0) {
-        m_context->Logging->Error("[EditorViewport] AllocateOutputSRV: AllocateSrvDescriptor failed");
-        return;
-    }
-
+    // 2026-12-02 首帧显示错位修复：
+    //   原顺序是"先 AllocateSrvDescriptor 分配槽位 → 再取 sceneColor"，若首帧 sceneColor 尚未创建，
+    //   函数只打一条 Error 就 return —— 槽位已分配、SRV 未写入、m_outputSRV 保持旧值，
+    //   ImGui 视口显示会采到这个 **stale 描述符**（同一堆里可能是阴影图/其它纹理），
+    //   表现就是"首帧把阴影图给画出来了"。
+    //   现改为：先确认要采样的资源存在，再分配槽位并写 SRV；任一环节失败都不留下"已分配未写入"的槽位。
     ID3D12Resource *sceneColorRes = m_windowResources ? m_windowResources->GetSceneColorResource() : nullptr;
     if (!sceneColorRes) {
-        m_context->Logging->Error("[EditorViewport] AllocateOutputSRV: no sceneColor resource");
+        m_context->Logging->Error("[EditorViewport] AllocateOutputSRV: no sceneColor resource（本次不分配输出 SRV）");
         return;
     }
 
     ID3D12Resource *displayRes = m_ldrColor ? m_ldrColor.Get() : sceneColorRes;
     if (!m_ldrColor)
         m_context->Logging->Warn("[EditorViewport] LDR 输出靶未创建，暂时回退采样 sceneColor");
+
+    auto &debugUI = DX12Engine::DebugUI::DebugUIManager::Get();
+    debugUI.AllocateSrvDescriptor(&m_srvCpu, &m_srvGpu);
+    if (m_srvCpu.ptr == 0 || m_srvGpu.ptr == 0) {
+        m_context->Logging->Error("[EditorViewport] AllocateOutputSRV: AllocateSrvDescriptor failed");
+        m_srvCpu = {};
+        m_srvGpu = {};
+        m_outputSRV = {};
+        return;
+    }
 
     auto *device = m_context->DeviceContext->GetDevice();
     D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
@@ -405,7 +415,9 @@ void EditorViewport::RegisterRenderSystems() {
                  D3D12_GPU_VIRTUAL_ADDRESS passCBAddr = m_context->FrameResourceManager->GetPassCBAddress();
                  // 天空亮度乘子：来自场景 skybox.intensity（LDR 天空 ≤1 乘上后进入 HDR，tonemap 才有高光）
                  m_skyRenderer->SetIntensity(skyMgr.GetIntensity());
-                 m_skyRenderer->BeginFrame(cmdList, passCBAddr, skyMgr.GetCubeSRV());
+                 // 解析雾（slot 4, b3）：天空只在地平线带融雾，与 lighting/water 共用同一套参数
+                 m_skyRenderer->BeginFrame(cmdList, passCBAddr, skyMgr.GetCubeSRV(),
+                                           DX12Engine::Renderer::FogManager::GetInstance().GetCBAddress());
                  m_skyRenderer->DrawSky(cmdList, skyMgr.GetGeometry(), skyMgr.GetObjectCBAddress());
                  m_skyRenderer->EndFrame();
 

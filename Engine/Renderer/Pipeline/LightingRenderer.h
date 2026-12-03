@@ -39,7 +39,8 @@ public:
                     D3D12_GPU_DESCRIPTOR_HANDLE worldPosSrv, D3D12_GPU_DESCRIPTOR_HANDLE emissiveSrv,
                     D3D12_GPU_DESCRIPTOR_HANDLE ssaoSrv, D3D12_GPU_DESCRIPTOR_HANDLE envMapSrv = {},
                     D3D12_GPU_DESCRIPTOR_HANDLE cubemapArraySrv = {}, D3D12_GPU_DESCRIPTOR_HANDLE shadowDataSRV = {},
-                    D3D12_GPU_DESCRIPTOR_HANDLE shadowMapSRV = {}, D3D12_GPU_DESCRIPTOR_HANDLE depthSrv = {});
+                    D3D12_GPU_DESCRIPTOR_HANDLE shadowMapSRV = {}, D3D12_GPU_DESCRIPTOR_HANDLE depthSrv = {},
+                    D3D12_GPU_VIRTUAL_ADDRESS fogCBAddress = 0);
 
     /// 绘制全屏 Quad（4 顶点 TRIANGLESTRIP）
     void Draw(CommandList &cmdList);
@@ -52,6 +53,12 @@ private:
     void LoadShaders();
 
     D3D12DeviceContext *m_context = nullptr;
+
+    // 2026-12-02 修复（GBV #935 ROOT_ARGUMENT_UNINITIALIZED @ param[9] / lighting.hlsl(67)，实测 19 次）：
+    //   `probeIndex > 0` 时着色器会采样 t15 反射 Cubemap Array，但阵列不可用时本渲染器**不绑任何东西**
+    //   → 根参数未初始化。这里准备一个 null TextureCubeArray SRV 作为回退（采样得 0 = 无反射）。
+    uint32_t m_nullCubeArraySrvSlot = UINT32_MAX;
+    D3D12_GPU_DESCRIPTOR_HANDLE m_nullCubeArraySrv{};
 
     Microsoft::WRL::ComPtr<ID3D12RootSignature> m_rootSignature;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> m_pso;

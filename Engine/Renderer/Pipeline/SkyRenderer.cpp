@@ -48,7 +48,7 @@ void SkyRenderer::Update(float deltaTime) {
 // ========================================================================
 
 void SkyRenderer::BeginFrame(CommandList &cmdList, D3D12_GPU_VIRTUAL_ADDRESS passConstantsAddress,
-                             D3D12_GPU_DESCRIPTOR_HANDLE envMapSRV) {
+                             D3D12_GPU_DESCRIPTOR_HANDLE envMapSRV, D3D12_GPU_VIRTUAL_ADDRESS fogCBAddress) {
     if (!m_pso || !m_rootSignature)
         return;
 
@@ -57,6 +57,8 @@ void SkyRenderer::BeginFrame(CommandList &cmdList, D3D12_GPU_VIRTUAL_ADDRESS pas
     cmdList.Get()->SetGraphicsRootConstantBufferView(1, passConstantsAddress);
     // 天空亮度乘子（slot 3, b2）：0.35~5 典型区间，>1 即让天空进入 HDR
     cmdList.Get()->SetGraphicsRoot32BitConstants(3, 1, &m_intensity, 0);
+    // 解析雾（slot 4, b3）：地址为 0 时雾关闭（gFog.SunColor.w=0）
+    cmdList.Get()->SetGraphicsRootConstantBufferView(4, fogCBAddress);
 
     // 绑定环境贴图 SRV (slot 2, t10)
     if (envMapSRV.ptr != 0) {
@@ -156,7 +158,7 @@ void SkyRenderer::CreateRootSignature() {
     //   slot 2: t10                 环境贴图 SRV (描述符表)
     //   slot 3: b2 天空亮度乘子      (root constants, 1 dword)
     // ========================================================================
-    CD3DX12_ROOT_PARAMETER slotRootParameter[4];
+    CD3DX12_ROOT_PARAMETER slotRootParameter[5];
 
     CD3DX12_DESCRIPTOR_RANGE envMapTable;
     envMapTable.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 10, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND);
@@ -165,6 +167,8 @@ void SkyRenderer::CreateRootSignature() {
     slotRootParameter[1].InitAsConstantBufferView(1, 0, D3D12_SHADER_VISIBILITY_ALL);           // b1: cbPass
     slotRootParameter[2].InitAsDescriptorTable(1, &envMapTable, D3D12_SHADER_VISIBILITY_PIXEL); // t10
     slotRootParameter[3].InitAsConstants(1, 2, 0, D3D12_SHADER_VISIBILITY_PIXEL);               // b2: gSkyIntensity
+    // slot 4: b3 cbFog（解析雾参数，2026-12-03）：地平线带融雾，让远端地形→雾→天空无缝
+    slotRootParameter[4].InitAsConstantBufferView(3, 0, D3D12_SHADER_VISIBILITY_PIXEL);
 
     // ========================================================================
     // 静态采样器: s2 (线性环绕) 和 s4 (各向异性环绕)
@@ -178,7 +182,7 @@ void SkyRenderer::CreateRootSignature() {
                            D3D12_FILTER_ANISOTROPIC, D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_WRAP,
                            D3D12_TEXTURE_ADDRESS_MODE_WRAP);
 
-    CD3DX12_ROOT_SIGNATURE_DESC rootSigDesc(4, slotRootParameter, 2, staticSamplers,
+    CD3DX12_ROOT_SIGNATURE_DESC rootSigDesc(5, slotRootParameter, 2, staticSamplers,
                                             D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
 
     Microsoft::WRL::ComPtr<ID3DBlob> serializedRootSig = nullptr;

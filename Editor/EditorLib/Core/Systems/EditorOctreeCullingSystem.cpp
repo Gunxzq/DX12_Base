@@ -10,6 +10,7 @@
 #include "Renderer/Scene/CameraManager.h"
 #include "Renderer/Scene/LightManager/LightManager.h" // 方向光视锥注入（key=1，S7_ShadowCulling.md §3.5）
 #include "Renderer/Scene/Struct/Frustum.h"
+#include "Renderer/ViewLayer/ViewRegistry.h" // 多视口层（M2 接线：视口登记；见 PerViewResources.md §〇）
 #include "Scheduler/FrameDriver.h"
 #include <algorithm> // std::min/std::max（缩放因子/包围盒范围统计）
 #include <cmath>     // std::isfinite/std::abs（EntBounds 诊断 2026-08-10）
@@ -233,6 +234,8 @@ void Editor::RegisterEditorOctreeCullingSystem() {
                      static DirectX::XMMATRIX s_lastViewProj = DirectX::XMMatrixIdentity();
                      static DirectX::XMFLOAT4X4 s_lastLightViewProj{}; // 光源视锥矩阵（XMFLOAT4X4，与 lightVp 同型）
                      static bool s_hasLast = false;
+                     // 2026-12-03：是否曾成功注册过光源视锥（用于抑制阴影闪烁，与主相机的 s_hasLast 相互独立）
+                     static bool s_hasLastLight = false;
                      bool cameraMoved = true;
                      auto &cullingLayer = CullingLayer::CullingLayer::GetInstance();
                      DirectX::XMFLOAT4X4 lightVp{};
@@ -246,9 +249,37 @@ void Editor::RegisterEditorOctreeCullingSystem() {
                              DX12Engine::Renderer::FrustumUtils::BuildFromMatrix(lightFrustum,
                                                                                  DirectX::XMLoadFloat4x4(&dirVp));
                              cullingLayer.SpatialIndex().SetFrustum(1, lightFrustum);
+                             // 2026-12-02 M2 接线（多视口层，**仅登记不改数据流**）：
+                             //   key=1 即 viewIndex=1（viewBit = 1<<1），与 SpatialHashGrid 的分配同源。
+                             {
+                                 DX12Engine::ViewLayer::ViewDesc shadowView{};
+                                 shadowView.role = DX12Engine::ViewLayer::ViewRole::Shadow;
+                                 shadowView.key = 1;
+                                 shadowView.hzbChainId = 0xFFFFFFFFu; // 阴影无视口 HZB（cullTask=1 走精简路径）
+                                 shadowView.hzbSlice = 0xFFFFFFFFu;
+                                 shadowView.lightIndex = 0;
+                                 DX12Engine::ViewLayer::ViewRegistry::GetInstance().RegisterView(shadowView);
+                                 // 阶段 A：kShadowViewEnabled=false → 阴影视口不活跃 → 调度循环只跑 view0，
+                                 // 阴影 pass 因 WasFrameWritten(1)=false 自动不绘制（不读未写入缓冲）。
+                                 DX12Engine::ViewLayer::ViewRegistry::GetInstance().SetActive(
+                                     1, DX12Engine::ViewLayer::kShadowViewEnabled);
+                             }
                              lightVp = dirVp;
+                             s_hasLastLight = true;
+                         } else if (s_hasLastLight) {
+                             // 2026-12-03 修复（City 阴影闪烁）：瞬时不有效（阴影矩阵/资源重建中）时
+                             //   **保留上一帧已注册的光源视锥**，不 Clear/Unregister ——
+                             //   否则本帧 WasFrameWritten(1) 为假 → 阴影 pass 不画 → 明暗逐帧跳变（闪烁）。
+                             static bool s_transientWarned = false;
+                             if (!s_transientWarned && m_context->Logging) {
+                                 s_transientWarned = true;
+                                 m_context->Logging->Warn(
+                                     "[OctreeCulling] 光源视锥矩阵暂不有效 → 沿用上一帧视锥（避免阴影闪烁）");
+                             }
                          } else {
                              cullingLayer.ClearFrustum(1);
+                             // 与登记配对：**从未**有过有效光源视锥时才注销阴影视口
+                             DX12Engine::ViewLayer::ViewRegistry::GetInstance().UnregisterView(1);
                          }
                      }
                      if (m_context->CameraMgr) {
@@ -267,6 +298,19 @@ void Editor::RegisterEditorOctreeCullingSystem() {
                          cullingLayer.SetFrustum(
                              0, m_context->CameraMgr->GetPredictedCamera(m_context->MainTimer->GetDeltaTime()),
                              hzbReady ? 0u : 0xFFFFFFFFu, hzbReady ? hzbMgr.GetMipCount() : 0u);
+
+                         // 2026-12-02 M2 接线（多视口层，**仅登记不改数据流**）：
+                         //   key=0 → viewIndex=0、viewBit=1；HZB 元数据与上方 SetFrustum 同源，
+                         //   供 HzbManager 侧"上层填表"（sliceCount/depthSourceId）与消费端查询使用。
+                         {
+                             DX12Engine::ViewLayer::ViewDesc mainView{};
+                             mainView.role = DX12Engine::ViewLayer::ViewRole::Main;
+                             mainView.key = 0;
+                             mainView.hzbChainId = 0xFFFFFFFFu; // 链由 HzbManager 内部管理；此处仅登记可用性
+                             mainView.hzbSlice = hzbReady ? 0u : 0xFFFFFFFFu;
+                             mainView.depthSourceId = 0; // 主深度源
+                             DX12Engine::ViewLayer::ViewRegistry::GetInstance().RegisterView(mainView);
+                         }
 
                          if (s_hasLast) {
                              DirectX::XMFLOAT4X4 a{}, b{};

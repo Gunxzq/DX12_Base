@@ -71,24 +71,47 @@
             "maxSize": 268435456
         },
         {
-            "name": "DrawCommandsUAV",
-            "initialSize": 33554432,
+            "name": "DrawCommandsUAV_V0",
+            "initialSize": 16777216,
             "alignment": 56,
             "heapType": "default",
             "flags": "allow_unordered_access",
             "initialState": "unordered_access",
-            "allowExpand": true,
+            "allowExpand": false,
             "maxSize": 268435456
         },
         {
-            "name": "CompactInstanceData",
+            "name": "DrawCommandsUAV_V1",
             "initialSize": 16777216,
+            "alignment": 56,
+            "heapType": "default",
+            "flags": "allow_unordered_access",
+            "initialState": "unordered_access",
+            "allowExpand": false,
+            "maxSize": 268435456
+            
+        },
+        {
+            "name": "CompactInstanceData_V0",
+            "initialSize": 8388608,
             "alignment": 160,
             "heapType": "default",
             "flags": "allow_unordered_access",
             "initialState": "non_pixel_shader_resource",
-            "allowExpand": true,
+            "allowExpand": false,
             "maxSize": 268435456
+            
+        },
+        {
+            "name": "CompactInstanceData_V1",
+            "initialSize": 8388608,
+            "alignment": 160,
+            "heapType": "default",
+            "flags": "allow_unordered_access",
+            "initialState": "non_pixel_shader_resource",
+            "allowExpand": false,
+            "maxSize": 268435456
+            
         }
     ]
 }

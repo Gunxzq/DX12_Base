@@ -28,6 +28,8 @@
 #include "Renderer/Scene/CameraManager.h"
 #include "Renderer/Scene/LightManager/LightManager.h"
 #include "Renderer/Scene/SkyboxManager.h"
+#include "Renderer/Effects/Fog/FogManager.h" // 导出场景时回写雾参数（sceneEnvironment.fog）
+#include "Renderer/Effects/Weather/WeatherManager.h" // 导出场景时回写天气/雨参数（sceneEnvironment.weather）
 #include "Renderer/Scene/WaterManager.h"
 #include "Resource/Manager/GeometryResourceManager.h"
 #include "Resource/Texture/TextureManager.h"
@@ -406,6 +408,43 @@ Resource::SceneDescription EditorSceneManager::ExportToDescription() const {
     desc.sceneEnvironment.skybox = m_sceneMgr->GetSkybox();
     if (desc.sceneEnvironment.skybox.has_value() && desc.sceneEnvironment.skybox->texture.empty())
         desc.sceneEnvironment.skybox.reset();
+
+    // 雾（2026-12-03）：从 FogManager（雾参数的唯一来源）回写场景文件，
+    //   保证"场景里调参 → 保存 → 再加载"闭环；保存后可直接在 JSON 里改 density/maxViewDistance 等。
+    {
+        const auto &fp = DX12Engine::Renderer::FogManager::GetInstance().GetParams();
+        auto &fd = desc.sceneEnvironment.fog;
+        fd.enabled = fp.enabled;
+        fd.color = {fp.color.x, fp.color.y, fp.color.z};
+        fd.density = fp.density;
+        fd.startDistance = fp.startDistance;
+        fd.endDistance = fp.endDistance;
+        fd.heightBase = fp.heightBase;
+        fd.heightFalloff = fp.heightFalloff;
+        fd.heightDensityScale = fp.heightDensityScale;
+        fd.sunScatter = fp.sunScatter;
+        fd.anisotropy = fp.anisotropy;
+        fd.maxViewDistance = fp.maxViewDistance;
+    }
+
+    // 天气（2026-12-03）：从 WeatherManager（雨参数的唯一来源）回写 sceneEnvironment.weather.rain，
+    //   保证"场景里调雨 → 保存 → 再加载"闭环。
+    {
+        const auto &rp = DX12Engine::Renderer::WeatherManager::GetInstance().GetRainParams();
+        auto &rd = desc.sceneEnvironment.weather.rain;
+        rd.enabled = rp.enabled;
+        rd.intensity = rp.intensity;
+        rd.fallSpeed = rp.fallSpeed;
+        rd.boxHeight = rp.boxHeight;
+        rd.boxHalfWidth = rp.boxHalfWidth;
+        rd.windAngle = rp.windAngle;
+        rd.streakLength = rp.streakLength;
+        rd.streakWidth = rp.streakWidth;
+        rd.opacity = rp.opacity;
+        rd.fadeNDC = rp.fadeNDC;
+        // 地表湿润度（与雨独立）
+        desc.sceneEnvironment.weather.wetness = DX12Engine::Renderer::WeatherManager::GetInstance().GetWetness();
+    }
 
     // 2. 还原原始依赖和材质定义（从活跃 Tab 快照中读取，保留 key → 相对路径映射）
     if (snap) {

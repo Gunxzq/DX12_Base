@@ -89,7 +89,7 @@ void BillboardRenderItemBuilder::BuildTyped(ECS::Registry &registry, TRenderQueu
             CullingLayer::CullData cd{};
             cd.worldPos = {transform->position.x, transform->position.y + h * 0.5f, transform->position.z, 1.0f};
             cd.viewMask = 0xFFFFFFFFu;
-            cd.castsShadow = 0u;
+            cd.flags = 0u; // 公告牌不投射阴影，也不参与雾距离截断（opt-in 位保持 0）
             cd.groupId = 0u;        // 单条命令 → 段内命令索引恒 0
             cd.srcSlot = localSlot; // 源实例段内序号（FrameSync 合并时会加全局前缀）
             // XCross 统一球包围盒：两平面各跨 W、Y 跨 H → r = sqrt(2W² + H²)/2

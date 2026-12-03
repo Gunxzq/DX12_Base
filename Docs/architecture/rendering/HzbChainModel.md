@@ -37,6 +37,9 @@ Reversed-Z 下 `近 = 1、远 = 0`，因此"数值越大越近"：
 
 **采用**：管理器只描述"一条 HZB 链的形状"，不知道谁在消费。用途留在上层的薄封装里。
 
+> 该"上层"的实体化即 **`ViewRegistry`（多视口层 / 多视口管理器）**：负责视口登记（含 `sliceCount`/`depthSourceId`/HZB 链选择）、
+> 每视口资源租约与调度。设计与职责边界见 `../culling/PerViewResources.md` §〇。
+
 | 元数据字段 | 含义 | 谁决定 |
 |---|---|---|
 | `reduction`（Min / Max） | 选择构建 shader 变体 | 上层 |

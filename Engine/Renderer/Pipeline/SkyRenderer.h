@@ -34,7 +34,7 @@ public:
     // ========================================================================
 
     void BeginFrame(CommandList &cmdList, D3D12_GPU_VIRTUAL_ADDRESS passConstantsAddress,
-                    D3D12_GPU_DESCRIPTOR_HANDLE envMapSRV);
+                    D3D12_GPU_DESCRIPTOR_HANDLE envMapSRV, D3D12_GPU_VIRTUAL_ADDRESS fogCBAddress = 0);
 
     void DrawSky(CommandList &cmdList, DX12Engine::Resource::GeometryHandle skyboxGeometry,
                  D3D12_GPU_VIRTUAL_ADDRESS objectCBAddress);

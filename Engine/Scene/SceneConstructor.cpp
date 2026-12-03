@@ -26,6 +26,8 @@
 #include "Renderer/PipelineLayer/ShaderRoute.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Scene/SkyboxManager.h"
+#include "Renderer/Effects/Fog/FogManager.h" // 场景 sceneEnvironment.fog → FogManager（雾参数唯一来源）
+#include "Renderer/Effects/Weather/WeatherManager.h" // 场景 sceneEnvironment.weather → WeatherManager（雨参数唯一来源）
 #include "Renderer/Scene/WaterManager.h"
 #include "Renderer/Utils/GeometryGenerator.h"
 #include "Resource/AssetManager/AssetManager.h"
@@ -373,6 +375,47 @@ void SceneConstructor::OnDependenciesLoaded() {
     sceneData->environment = m_desc.sceneEnvironment.ambient;
     // 完整场景环境（静态实体烘焙 precomputed / entityMotionPolicy，ConstructEntity 消费）
     sceneData->sceneEnvironment = m_desc.sceneEnvironment;
+
+    // 雾配置（2026-12-03）：场景级 `sceneEnvironment.fog` → FogManager（**雾参数的唯一来源**）。
+    //   缺省（场景文件没写 fog 段）= FogDesc 默认值，等价于"编辑器默认雾"。
+    //   注意 maxViewDistance 同时是剔除截断距离，场景里调它等于同时调绘制列表长度。
+    {
+        const auto &fd = m_desc.sceneEnvironment.fog;
+        DX12Engine::Renderer::FogManager::Params fp;
+        fp.enabled = fd.enabled;
+        if (fd.color.size() >= 3)
+            fp.color = {fd.color[0], fd.color[1], fd.color[2]};
+        fp.density = fd.density;
+        fp.startDistance = fd.startDistance;
+        fp.endDistance = fd.endDistance;
+        fp.heightBase = fd.heightBase;
+        fp.heightFalloff = fd.heightFalloff;
+        fp.heightDensityScale = fd.heightDensityScale;
+        fp.sunScatter = fd.sunScatter;
+        fp.anisotropy = fd.anisotropy;
+        fp.maxViewDistance = fd.maxViewDistance;
+        DX12Engine::Renderer::FogManager::GetInstance().SetParams(fp);
+    }
+
+    // 天气（2026-12-03）：场景级 `sceneEnvironment.weather.rain` → WeatherManager（**雨参数唯一来源**）。
+    //   缺省（场景没写 weather）= RainDesc 默认值。Editor 的雨系统每帧从这里拉参数 → RainRenderer。
+    {
+        const auto &rd = m_desc.sceneEnvironment.weather.rain;
+        DX12Engine::Renderer::WeatherManager::RainParams rp;
+        rp.enabled = rd.enabled;
+        rp.intensity = rd.intensity;
+        rp.fallSpeed = rd.fallSpeed;
+        rp.boxHeight = rd.boxHeight;
+        rp.boxHalfWidth = rd.boxHalfWidth;
+        rp.windAngle = rd.windAngle;
+        rp.streakLength = rd.streakLength;
+        rp.streakWidth = rd.streakWidth;
+        rp.opacity = rd.opacity;
+        rp.fadeNDC = rd.fadeNDC;
+        DX12Engine::Renderer::WeatherManager::GetInstance().SetRainParams(rp);
+        // 地表湿润度（与雨独立）：光照 PS 读它做"湿地面"
+        DX12Engine::Renderer::WeatherManager::GetInstance().SetWetness(m_desc.sceneEnvironment.weather.wetness);
+    }
     sceneData->waterBlocks = m_desc.waterBlocks; // 水块（邻接 Sea 合并——程序化水面四边形）
 
     // 块划分配置（UE World Partition 模式，CullingBlueprint.md §4.1）：

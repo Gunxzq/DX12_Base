@@ -66,7 +66,6 @@
     "animation_viewport.no_matrix": "无矩阵（剪辑未采样）",
     "animation_viewport.select_bone": "选择骨骼",
     "animation_viewport.show_bones": "显示骨骼线框",
-
     "menu_file": "文件",
     "menu_file_new": "新建场景",
     "menu_file_open": "打开场景",
@@ -85,48 +84,37 @@
     "menu_gizmo_translate": "平移",
     "menu_gizmo_rotate": "旋转",
     "menu_gizmo_scale": "缩放",
-
     "help": "帮助",
     "help_imgui_demo": "ImGui 演示",
-
     "mode_folder": "文件夹",
     "mode_type": "类型",
-
     "toolbar_refresh": "刷新",
     "toolbar_search": "搜索...",
-
     "console_clear": "清空",
     "console_autoscroll": "自动滚动",
     "console_lines": "%zu 行",
-
     "viewport_no_rt": "视口 - 无渲染目标",
     "viewport_grid_spacing": "网格间距",
     "viewport_grid_tooltip": "世界单位",
     "viewport_empty_hint": "打开场景文件开始编辑",
     "content_root_not_set": "未设置资源根目录",
-
     "no_results": "无结果",
     "result_limit": "... 及其他 (最多 20 条)",
     "empty": "(空)",
-
     "search": "搜索...",
     "refresh": "刷新",
     "grid_spacing": "网格间距",
-
     "toolbar_cursor": "光标",
     "toolbar_translate": "平移 (W)",
     "toolbar_rotate": "旋转 (E)",
     "toolbar_cursor_view": "视图 (Q)",
     "toolbar_cursor_select": "选择 (Q)",
-
     "properties_no_selection": "未选中实体",
     "properties_add_component": "+ 添加组件",
-
     "component_transform": "变换",
     "component_transform_position": "位置",
     "component_transform_rotation": "旋转",
     "component_transform_scale": "缩放",
-
     "component_light": "光源",
     "component_light_type": "类型",
     "component_light_color": "颜色",
@@ -136,7 +124,6 @@
     "component_light_shadow_bias": "阴影偏移",
     "component_light_falloff_start": "衰减起始",
     "component_light_falloff_end": "衰减结束",
-
     "component_camera": "相机",
     "component_camera_projection": "投影",
     "component_camera_fov": "视野",
@@ -144,11 +131,9 @@
     "component_camera_near": "近裁剪面",
     "component_camera_far": "远裁剪面",
     "component_camera_is_main": "主相机",
-
     "component_name": "名称",
     "component_name_label": "实体名称",
     "component_name_id": "持久化 ID",
-
     "component_mesh": "网格",
     "component_mesh_geometry": "网格资源",
     "component_mesh_submeshes": "子网格数",
@@ -158,10 +143,11 @@
     "component_mesh_receives_shadow": "接收阴影",
     "component_mesh_replace_geometry": "替换网格",
     "component_mesh_geo_not_found": "网格未加载（输入资产路径）",
-
     "preview_light": "光照",
     "preview_light_strength": "强度",
     "preview_light_x": "X",
     "preview_light_y": "Y"
-  }
+  },
+  "component_light_cast_shadow_hint": "进入阴影剔除并作为遮挡体写入阴影图（地形/树/程序化几何不会投射）",
+  "component_light_shadow_bias_hint": "深度偏置：越大越不容易产生自阴影痤疮，但会加重 peter-panning（仅 Cast Shadow 开启时生效）"
 }

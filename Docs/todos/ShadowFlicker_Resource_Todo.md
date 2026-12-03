@@ -1,5 +1,19 @@
 # 阴影频闪 + 资源管理待办（2026-08-13）
 
+> **状态（2026-12-03）：✅ 已修复，本待办可关闭。**
+> **根因 = 着色器写错**（不是剔除/资源/环缓冲问题）：`Shaders/Shadow.hlsl` 里
+> `uint gStartInstance : register(b5);`（以及 `uint gShadowLightIndex : register(b2);`）写成**裸全局**，
+> fxc 会忽略其 `register` 并把它们编进隐式 `$Globals`（绑定 **b0**）——于是命令签名 CONSTANT 写到 b5、
+> 根常量写到 b2 的值**着色器根本读不到**（编译期零警告）：阴影间接 VS 实际从 b0（`cbDirShadow` 的矩阵）
+> 偏移处取到垃圾 `gStartInstance`，按该偏移去索引紧凑实例列表 → **每批画错实例**。而紧凑列表是
+> **原子顺序写入、逐帧排列不同**，所以表现为"静止时周期性闪烁、逐帧抖动"。修法：改成显式
+> `cbuffer cbShadowInstanceStartBuf : register(b5) { uint gStartInstance; };`（`cbShadowLightIndexBuf : register(b2)` 同理），
+> 详见 `../bugs/BugFix_ShadowBuilderSegment_20261203.md` §3.6 与 `.atomcode.md` 规则 32。
+> 下文 2026-08-13 的排查清单中，**与频闪直接相关的前三条（重开前提 / `[ShadowArgsHash]` hash 验证 /
+> 频闪消除确认）已被本条取代，无需再跑**；其余条目属**独立问题**（GridManager Unmap 崩溃、
+> 每帧 Map 覆盖缓冲盘点、块展开缓存重规划、SSR 验证），与频闪无关，保留待各自处理。
+> 另：若"相机数据移动前无效（静止无候选集）"仍然存在，同样是独立问题，与本频闪无关。
+
 > 状态：**剔除层内容已回退（用户 2026-08-13）——排查暂停待重开**
 > 关联：`Docs/snapshots/ShadowFlicker_Snapshot_20260813.md`（排查链快照，含固有认知：相机数据移动前无效→
 > 静止候选集空属固有）、`Docs/architecture/culling/S7_ShadowCulling.md`（实施记录）、

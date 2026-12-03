@@ -19,6 +19,7 @@
 #include "Renderer/Effects/Bloom/BloomManager.h"               // Bloom（HDR 泛光，Tonemap 之前）
 #include "Renderer/Effects/Hzb/HzbManager.h" // HZB 管理器（L3 深度遮挡，屏幕空间基础数据，对齐 AO 目录）
 #include "Renderer/Effects/SSR/SsrManager.h" // SSR 管理器（屏幕空间反射：半分辨率反射图，Lighting 后独立 PASS）
+#include "Renderer/Effects/Fog/FogManager.h" // 解析雾参数（降级档）+ 剔除截断距离来源
 #include "Renderer/Effects/Taa/TaaManager.h" // TAA（时域抗锯齿，Tonemap 之前）
 #include "Renderer/FrameResources/FrameResourceManager.h"
 #include "Renderer/Material/MaterialManager.h"
@@ -45,7 +46,6 @@
 #include <cstring>   // Step3：静态 batch memcpy 上传
 
 #include <DirectXMath.h>
-#include <chrono> // 帧计时（Run 主循环性能观察）
 #include <filesystem>
 #include <fstream>
 #include <vector>
@@ -171,6 +171,16 @@ bool Editor::Initialize() {
                 "[Editor] SsrManager 初始化失败（SsrRenderer 未就绪）→ RenderPhase::SSR 将被整体跳过");
     }
 
+    // 初始化雾管理器（2026-12-03）：解析雾（降级档）+ 未来 Froxel 体积雾共用一套参数。
+    // 常量走自带 UPLOAD 环缓冲；lighting/sky/water 的根签名 b3 直接绑它的地址。
+    {
+        auto &fogMgr = DX12Engine::Renderer::FogManager::GetInstance();
+        if (fogMgr.Initialize(m_context->DeviceContext->GetDevice()))
+            m_context->Logging->Info("[Editor] FogManager initialized（解析雾 = 降级档，最大可见距离接入剔除）");
+        else
+            m_context->Logging->Error("[Editor] FogManager 初始化失败 → 雾效整体跳过（剔除截断同时禁用）");
+    }
+
     // 初始化 LightManager（测试光源）
     LightManager::GetInstance().Initialize(m_context->DeviceContext->GetDevice(), m_context->DescriptorHeaps,
                                            DX12Engine::Resource::HeapTag::EditorViewport);
@@ -294,6 +304,14 @@ bool Editor::Initialize() {
     Renderer::WaterManager::GetInstance().Initialize(m_context->DeviceContext->GetDevice());
     m_context->Logging->Info("[Editor] WaterRenderer initialized");
 
+    // ── 雨丝渲染器（2026-12-03，T1）──
+    // 形态：实例化 + 程序化轮廓（**不需要任何纹理资产**）、GPU 回绕（零 CPU 模拟）、
+    //       soft-particle 深度渐隐、参与解析雾；相位 RenderPhase::Transparent（水之后）。
+    m_rainRenderer = std::make_unique<Renderer::RainRenderer>();
+    m_rainRenderer->SetDeviceContext(m_context->DeviceContext);
+    m_rainRenderer->Initialize();
+    m_context->Logging->Info("[Editor] RainRenderer initialized");
+
     m_lightingRenderer = std::make_unique<Renderer::LightingRenderer>();
     m_lightingRenderer->SetDeviceContext(m_context->DeviceContext);
     m_lightingRenderer->Initialize();
@@ -315,12 +333,14 @@ bool Editor::Initialize() {
     m_opaqueBuilder->SetSceneManager(m_context->SceneMgr);
     m_context->Logging->Info("[Editor] OpaqueRenderItemBuilder initialized");
 
-    // ── 阴影独立渲染项构建器（2026-08-15 方向三：消费桶 + castsShadow 过滤 → 阴影渲染项表）──
-    // 2026-08-18 阴影渲染暂时不做（用户指示）：ShadowRenderItemBuilder.h 已不存在（无桶迁移），
-    // 构建器初始化/调用全部注释——EditorShadowRenderSystem 停用，阴影图不生成（gHasShadow=0）
-    // m_shadowBuilder = std::make_unique<Renderer::ShadowRenderItemBuilder>();
-    // m_shadowBuilder->SetGeometryManager(m_context->GeometryResourceManager);
-    // m_context->Logging->Info("[Editor] ShadowRenderItemBuilder initialized");
+    // ── 阴影独立渲染项构建器（2026-12-03 恢复：消费 "opaque" 桶 + castsShadow 过滤）──
+    // 产物 = 每几何一条**整索引区间**命令（阴影无材质语义，不按子网格切段）
+    //      + 每实体一条实例数据 + 每实例一条 CullData；由 EditorBuildShadow 每帧构建，
+    //      EditorFrameAccumFlatten 作为**独立段**追加（段表追加 → 阴影 pass 只消费本段命令）。
+    m_shadowBuilder = std::make_unique<Renderer::ShadowRenderItemBuilder>(
+        m_context->FrameResourceManager, m_context->GeometryResourceManager);
+    m_shadowBuilder->SetLODSystem(m_context->LODSystem);
+    m_context->Logging->Info("[Editor] ShadowRenderItemBuilder initialized");
 
     // ── 水构建器（桶模式，消费 "water" 桶）──
     m_waterBuilder = std::make_unique<Renderer::WaterRenderItemBuilder>(m_context->FrameResourceManager,
@@ -721,7 +741,8 @@ bool Editor::Initialize() {
                 }
 
                 WaterManager::GetInstance().CollectFromECS(registry);
-                WaterManager::GetInstance().UpdateAndUpload(m_context->GetNextFence());
+                WaterManager::GetInstance().UpdateAndUpload(m_context->GetNextFence(),
+                                                            m_context->GetCompletedFence());
                 GridManager::GetInstance().UpdateAndUpload(m_context->GetNextFence(), camera.ViewProjMatrix,
                                                            camera.Position);
 
@@ -794,6 +815,9 @@ bool Editor::Initialize() {
                         auto &aoMgr = DX12Engine::Renderer::AmbientOcclusionManager::GetInstance();
                         if (aoMgr.IsInitialized())
                             aoMgr.OnResize(vpW, vpH);
+                        // 雨丝（T1）：视口尺寸用于 soft-particle 的屏幕 UV 换算（1/width、1/height）
+                        if (m_rainRenderer)
+                            m_rainRenderer->OnResize(vpW, vpH);
                     }
                     // 每帧更新视口屏幕坐标（用于射线检测）
                     if (m_cameraSystem && m_layout) {
@@ -828,6 +852,8 @@ bool Editor::Initialize() {
     // 注册 Tab 保存确认弹窗绘制回调（独立于 TabBar 上下文，避免弹窗不渲染）
     m_layout->RegisterDrawCallback([this]() { m_editorSceneMgr.DrawSaveConfirmPopup(); });
 
+    // 引擎监控（Engine Monitor）不在这里注册：按引擎 CORE 惯例由 Bootstrap 初始化并挂在 GameContext 上
+    // （见 Docs/architecture/core/EngineMonitor.md）——Editor/Game 都自动获得，无需各自接线。
     m_isInitialized = true;
     m_context->Logging->Info("[Editor] Editor initialized successfully");
     return true;
@@ -881,9 +907,6 @@ int Editor::Run() {
     m_context->Logging->Info("[Editor] Editor main loop started");
 
     while (m_isRunning && !m_context->Window->ShouldClose()) {
-        // 性能观察：帧计时起点（帧率稳定范围）
-        auto perfFrameStart = std::chrono::high_resolution_clock::now();
-
         // 1. 更新计时器
         m_context->MainTimer->Tick();
 
@@ -934,24 +957,6 @@ int Editor::Run() {
                     Resource::DepthStencilPool::GetInstance().PurgeUnused(
                         m_context->FrameDriver->GetFrameStats().frameNumber, 120);
                 }
-            }
-        }
-
-        // 性能观察日志（2026-08-10 清理：不节流——每帧打印，精确观察帧率下降；帧率/实体/区块维度）
-        {
-            auto perfEnd = std::chrono::high_resolution_clock::now();
-            float frameMs = std::chrono::duration<float, std::milli>(perfEnd - perfFrameStart).count();
-            uint32_t cellsHit = CullingLayer::CullingLayer::GetInstance().SpatialIndex().IsInitialized()
-                                    ? CullingLayer::CullingLayer::GetInstance().SpatialIndex().GetLastCellsHit()
-                                    : 0;
-            // [Diag] CPU/GPU 瓶颈区分（2026-08-10）：GPU 落后帧数 = 当前提交 fence - GPU 已完成 fence。
-            // gpuBehind>0 → GPU 慢（瓶颈在 GPU，CPU 提交堆积）；gpuBehind≈0 → GPU 空闲等 CPU（瓶颈在 CPU）。
-            const uint64_t submittedFence = m_context->GetFenceValue(D3D12_COMMAND_LIST_TYPE_DIRECT);
-            uint64_t completedFence = submittedFence;
-            if (m_context->DeviceContext) {
-                // GetCommandManager 返回 CommandManager&（引用恒有效），直接调用
-                completedFence = m_context->DeviceContext->GetCommandManager().GetCompletedFenceValue(
-                    D3D12_COMMAND_LIST_TYPE_DIRECT);
             }
         }
 

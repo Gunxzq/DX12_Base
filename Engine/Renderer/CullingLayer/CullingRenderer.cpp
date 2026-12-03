@@ -82,9 +82,14 @@ void CullingRenderer::BeginFrame(Renderer::CommandList &cmd, const CullingPassCo
         const uint64_t dstOffset = ctx.drawCommandsUAVAddr - ctx.drawCommandsUAVRes->GetGPUVirtualAddress();
         const uint64_t srcOffset = ctx.drawCommandsUploadAddr - ctx.drawCommandsUploadRes->GetGPUVirtualAddress();
 
-        // 2.3 录制 Copy
-        native->CopyBufferRegion(ctx.drawCommandsUAVRes, dstOffset, ctx.drawCommandsUploadRes, srcOffset,
-                                 ctx.drawCommandsCount * sizeof(OpaqueIndirectCommand));
+        // 2.3 录制 Copy（2026-12-02 Step 2 多视口分段）：
+        // 2026-12-02 清理：共享段（一份缓冲装 V 段）已废弃 → 每个视口缓冲只拷**本视口**的 1 段。
+        const uint32_t copyViews = 1u;
+        const uint64_t viewBytes = static_cast<uint64_t>(ctx.drawCommandsCount) * sizeof(OpaqueIndirectCommand);
+        for (uint32_t v = 0; v < copyViews; ++v) {
+            native->CopyBufferRegion(ctx.drawCommandsUAVRes, dstOffset + static_cast<uint64_t>(v) * viewBytes,
+                                     ctx.drawCommandsUploadRes, srcOffset, viewBytes);
+        }
 
         // 2.4 目标 UAV 从 Copy Destination 切回 UAV 状态
         D3D12_RESOURCE_BARRIER bToUav = CD3DX12_RESOURCE_BARRIER::Transition(
@@ -103,9 +108,15 @@ void CullingRenderer::BeginFrame(Renderer::CommandList &cmd, const CullingPassCo
                                                      D3D12_RESOURCE_STATE_COPY_DEST),
             };
             native->ResourceBarrier(2, bToCopy);
-            native->CopyBufferRegion(ctx.groupCountsRes, 0, ctx.zeroCountsUploadRes, 0,
-                                     ctx.drawCommandsCount * sizeof(uint32_t));
-            native->CopyBufferRegion(ctx.visibleCountRes, 0, ctx.zeroCountsUploadRes, 0, sizeof(uint32_t));
+            // 2026-12-03 方案 A（共享分配 + 每视口切片）：只清**本视口切片**——
+            //   组计数清 `[v*B, v*B+B)`，可见计数清 `[v]`。各视口互不影响，
+            //   于是不再依赖"清空→dispatch→清空→dispatch"的全局串行顺序。
+            const uint32_t vSafe = (ctx.viewIndex == 0xFFFFFFFFu) ? 0u : ctx.viewIndex;
+            const uint32_t cmdBytes = ctx.drawCommandsCount * sizeof(uint32_t);
+            native->CopyBufferRegion(ctx.groupCountsRes, static_cast<UINT64>(vSafe) * cmdBytes,
+                                     ctx.zeroCountsUploadRes, 0, cmdBytes);
+            native->CopyBufferRegion(ctx.visibleCountRes, static_cast<UINT64>(vSafe) * sizeof(uint32_t),
+                                     ctx.zeroCountsUploadRes, 0, sizeof(uint32_t));
             D3D12_RESOURCE_BARRIER bToUav[2] = {
                 CD3DX12_RESOURCE_BARRIER::Transition(ctx.groupCountsRes, D3D12_RESOURCE_STATE_COPY_DEST,
                                                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
@@ -137,41 +148,6 @@ void CullingRenderer::EndFrame(Renderer::CommandList &cmd, const CullingPassCont
         native->ResourceBarrier(1, &bHzbOut);
     }
 
-    // ── 诊断回读（2026-11-01）：把本帧的剔除结果拷进 READBACK staging ──
-    // 布局（uint32）：[0]=visibleCount，[1..1+N)=groupCounts，[1+N..1+2N)=groupOffsets
-    // 这一步只是观测，不改变任何渲染行为；用与其它资源相同的对称屏障规则（UAV→COPY_SOURCE→UAV）。
-    if (ctx.diagReadbackRes && ctx.visibleCountRes && ctx.groupCountsRes && ctx.groupOffsetsRes &&
-        ctx.drawCommandsCount > 0) {
-        const uint32_t n = ctx.drawCommandsCount < CullingResourceManager::kDiagMaxCmd
-                               ? ctx.drawCommandsCount
-                               : CullingResourceManager::kDiagMaxCmd;
-
-        D3D12_RESOURCE_BARRIER toCopy[3] = {
-            CD3DX12_RESOURCE_BARRIER::Transition(ctx.visibleCountRes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                                                 D3D12_RESOURCE_STATE_COPY_SOURCE),
-            CD3DX12_RESOURCE_BARRIER::Transition(ctx.groupCountsRes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                                                 D3D12_RESOURCE_STATE_COPY_SOURCE),
-            CD3DX12_RESOURCE_BARRIER::Transition(ctx.groupOffsetsRes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                                                 D3D12_RESOURCE_STATE_COPY_SOURCE),
-        };
-        native->ResourceBarrier(3, toCopy);
-
-        native->CopyBufferRegion(ctx.diagReadbackRes, 0, ctx.visibleCountRes, 0, sizeof(uint32_t));
-        native->CopyBufferRegion(ctx.diagReadbackRes, sizeof(uint32_t), ctx.groupCountsRes, 0,
-                                 n * sizeof(uint32_t));
-        native->CopyBufferRegion(ctx.diagReadbackRes, (1 + n) * sizeof(uint32_t), ctx.groupOffsetsRes, 0,
-                                 n * sizeof(uint32_t));
-
-        D3D12_RESOURCE_BARRIER toUav[3] = {
-            CD3DX12_RESOURCE_BARRIER::Transition(ctx.visibleCountRes, D3D12_RESOURCE_STATE_COPY_SOURCE,
-                                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-            CD3DX12_RESOURCE_BARRIER::Transition(ctx.groupCountsRes, D3D12_RESOURCE_STATE_COPY_SOURCE,
-                                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-            CD3DX12_RESOURCE_BARRIER::Transition(ctx.groupOffsetsRes, D3D12_RESOURCE_STATE_COPY_SOURCE,
-                                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-        };
-        native->ResourceBarrier(3, toUav);
-    }
 }
 
 bool CullingRenderer::CreateComputePSO(const std::wstring &shaderPath, const char *entryPoint,

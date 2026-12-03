@@ -1,6 +1,7 @@
 #include "LightingRenderer.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Utils/ShaderUtils.h"
+#include "Resource/Core/DescriptorHeapCollection.h" // t15 回退描述符（2026-12-02）
 
 using namespace DX12Engine::Renderer;
 
@@ -23,6 +24,28 @@ void LightingRenderer::Initialize() {
 
     CreateRootSignature();
     CreatePSO();
+
+    // 2026-12-02：t15 回退描述符（null TextureCubeArray）。阵列不可用时绑定它，
+    //   避免 GBV #935 未初始化根参数（probeIndex>0 的像素会实际采样 t15）。
+    if (auto *heaps = m_context->GetDescriptorHeapCollection()) {
+        m_nullCubeArraySrvSlot = heaps->Allocate(Resource::HeapTag::Default, Resource::PartitionType::Texture);
+        if (m_nullCubeArraySrvSlot != UINT32_MAX) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+            srv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+            srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            srv.TextureCubeArray.MostDetailedMip = 0;
+            srv.TextureCubeArray.MipLevels = 1;
+            srv.TextureCubeArray.First2DArrayFace = 0;
+            srv.TextureCubeArray.NumCubes = 1;
+            m_context->GetDevice()->CreateShaderResourceView(
+                nullptr, &srv,
+                heaps->GetPartitionCpuHandle(Resource::PartitionType::Texture, m_nullCubeArraySrvSlot,
+                                             Resource::HeapTag::Default));
+            m_nullCubeArraySrv = heaps->GetPartitionGpuHandle(Resource::PartitionType::Texture, m_nullCubeArraySrvSlot,
+                                                              Resource::HeapTag::Default);
+        }
+    }
 
     OutputDebugStringW(L"[INFO] LightingRenderer initialized successfully\n");
 }
@@ -88,7 +111,8 @@ void LightingRenderer::CreateRootSignature() {
     //   slot 10: t11,space1 ShadowParams                       (SRV 描述符表)
     //   slot 11: t14,space1 gShadowMaps[]                      (无界纹理数组 SRV)
     //   slot 12: t25 DepthMap                                  (SRV 描述符表——主相机深度，2026-08-13 worldPos 重建)
-    CD3DX12_ROOT_PARAMETER params[13];
+    //   slot 13: b3  cbFog                                     (CBV——解析雾/体积雾共用参数，2026-12-03)
+    CD3DX12_ROOT_PARAMETER params[14];
 
     params[0].InitAsConstantBufferView(1, 0, D3D12_SHADER_VISIBILITY_ALL);
     params[1].InitAsConstantBufferView(2, 0, D3D12_SHADER_VISIBILITY_PIXEL);
@@ -105,6 +129,10 @@ void LightingRenderer::CreateRootSignature() {
     for (uint32_t i = 0; i < 11; ++i)
         params[2 + i].InitAsDescriptorTable(1, &rtRanges[i], D3D12_SHADER_VISIBILITY_PIXEL);
 
+    // slot 13: b3 cbFog（解析雾/体积雾共用参数；2026-12-03）
+    //   FogManager 每帧上传 FogConstants（96B），lighting/sky/water 共用同一 cbuffer。
+    params[13].InitAsConstantBufferView(3, 0, D3D12_SHADER_VISIBILITY_PIXEL);
+
     // 静态采样器 s3: PointClamp, s10: EnvMap 线性 Clamp, s11: 阴影比较
     CD3DX12_STATIC_SAMPLER_DESC staticSamplers[3];
     staticSamplers[0].Init(3, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -116,7 +144,7 @@ void LightingRenderer::CreateRootSignature() {
                            D3D12_COMPARISON_FUNC_GREATER_EQUAL, D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK);
 
     CD3DX12_ROOT_SIGNATURE_DESC rsDesc;
-    rsDesc.Init(13, params, 3, staticSamplers, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
+    rsDesc.Init(14, params, 3, staticSamplers, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
 
     Microsoft::WRL::ComPtr<ID3DBlob> signature, error;
     HRESULT hr = D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &signature, &error);
@@ -172,7 +200,7 @@ void LightingRenderer::BeginFrame(CommandList &cmdList, D3D12_GPU_VIRTUAL_ADDRES
                                   D3D12_GPU_DESCRIPTOR_HANDLE ssaoSrv, D3D12_GPU_DESCRIPTOR_HANDLE envMapSrv,
                                   D3D12_GPU_DESCRIPTOR_HANDLE cubemapArraySrv,
                                   D3D12_GPU_DESCRIPTOR_HANDLE shadowDataSRV, D3D12_GPU_DESCRIPTOR_HANDLE shadowMapSRV,
-                                  D3D12_GPU_DESCRIPTOR_HANDLE depthSrv) {
+                                  D3D12_GPU_DESCRIPTOR_HANDLE depthSrv, D3D12_GPU_VIRTUAL_ADDRESS fogCBAddress) {
     if (!m_pso || !m_rootSignature)
         return;
 
@@ -180,6 +208,8 @@ void LightingRenderer::BeginFrame(CommandList &cmdList, D3D12_GPU_VIRTUAL_ADDRES
     cmdList.Get()->SetGraphicsRootSignature(m_rootSignature.Get());
     cmdList.Get()->SetGraphicsRootConstantBufferView(0, passConstantsAddress);
     cmdList.Get()->SetGraphicsRootConstantBufferView(1, lightCBAddress);
+    // slot 13: b3 cbFog（解析雾；地址为 0 时着色器内 gFogSunColor.w=0 → 不生效）
+    cmdList.Get()->SetGraphicsRootConstantBufferView(13, fogCBAddress);
 
     // slot 2-5: G-buffer RT SRV
     if (albedoSrv.ptr != 0)
@@ -201,15 +231,19 @@ void LightingRenderer::BeginFrame(CommandList &cmdList, D3D12_GPU_VIRTUAL_ADDRES
     if (envMapSrv.ptr != 0)
         cmdList.Get()->SetGraphicsRootDescriptorTable(8, envMapSrv);
 
-    // slot 9: 反射探针 Cubemap Array
+    // slot 9: 反射探针 Cubemap Array（**必须绑**：probeIndex>0 的像素会实际采样 t15）
     if (cubemapArraySrv.ptr != 0)
         cmdList.Get()->SetGraphicsRootDescriptorTable(9, cubemapArraySrv);
+    else if (m_nullCubeArraySrv.ptr != 0)
+        cmdList.Get()->SetGraphicsRootDescriptorTable(9, m_nullCubeArraySrv);
 
-    // slot 10: 阴影采样参数 (ShadowParams)
+    // slot 10: t11,space1 ShadowParams（gShadowParams 结构化缓冲）
+    // slot 11: t14,space1 gShadowMaps[]（无界纹理数组 SRV）
+    // 2026-12-02 恢复采样：绑定条件 = 句柄非空。**空则不访问**，由 CPU 侧 gHasShadow 判定保证
+    //   （只有 GetShadowDataSRV()/GetShadowMapSRV() 都有效时才置 1）——
+    //   这样既不产生 GBV #935（根参数未初始化），也不会读到别处遗留的描述符。
     if (shadowDataSRV.ptr != 0)
         cmdList.Get()->SetGraphicsRootDescriptorTable(10, shadowDataSRV);
-
-    // slot 11: 阴影贴图无界数组 gShadowMaps[]（方向光/点光源共用）
     if (shadowMapSRV.ptr != 0)
         cmdList.Get()->SetGraphicsRootDescriptorTable(11, shadowMapSRV);
 

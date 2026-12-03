@@ -40,8 +40,8 @@ bool TaaManager::Initialize(D3D12DeviceContext *context, Resource::DescriptorHea
 
     m_initialized = true;
     Logger::Logger::GetInstance()->Info(
-        "[TAA] initialized: blendWeight={} depthTol={} sharpen={} varianceGamma={} normalTol={}",
-        m_params.blendWeight, m_params.depthTol, m_params.sharpen, m_params.varianceGamma, m_params.normalTol);
+        "[TAA] initialized: blendWeight={} depthTol={} sharpen={} varianceGamma={} normalTol={}", m_params.blendWeight,
+        m_params.depthTol, m_params.sharpen, m_params.varianceGamma, m_params.normalTol);
     return true;
 }
 
@@ -82,9 +82,8 @@ bool TaaManager::CreatePipeline() {
             params[10 + i].InitAsDescriptorTable(1, &uavs[i], D3D12_SHADER_VISIBILITY_ALL);
 
         // 规则 6：着色器用到 gSamplerLinearClamp(s0)，根签名必须声明
-        CD3DX12_STATIC_SAMPLER_DESC sampler(0, D3D12_FILTER_MIN_MAG_MIP_LINEAR,
-                                            D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                                            D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
+        CD3DX12_STATIC_SAMPLER_DESC sampler(0, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                                            D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
 
         CD3DX12_ROOT_SIGNATURE_DESC desc;
         desc.Init(13, params, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE);
@@ -124,9 +123,15 @@ bool TaaManager::CreatePipeline() {
 }
 
 bool TaaManager::EnsureHistory(uint32_t width, uint32_t height) {
+    // 2026-12-02 #921 修复：先尝试释放"退役时刻之后的完成 fence 已推进"的旧历史纹理
+    ReleaseRetiredIfSafe();
+
     if (m_history[0] && m_width == width && m_height == height)
-        return true;
-    ReleaseHistory();
+        return true; // 同尺寸不重建（原有行为保留）
+
+    // 尺寸变化才重建：旧资源**退役**（描述符槽立即回收、资源延迟释放），
+    // 不能像原来那样 ReleaseHistory() 直接 Reset —— 已录制/已提交的命令列表仍引用它们 → #921
+    RetireCurrentHistory();
     if (!m_heaps)
         return false;
 
@@ -145,9 +150,9 @@ bool TaaManager::EnsureHistory(uint32_t width, uint32_t height) {
         desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         CD3DX12_HEAP_PROPERTIES heapProps(D3D12_HEAP_TYPE_DEFAULT);
         // 注意：out 是 ComPtr 引用，用 GetAddressOf() 得到 ID3D12Resource**，IID_PPV_ARGS 才能正确展开
-        HRESULT hr = device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &desc,
-                                                     D3D12_RESOURCE_STATE_COMMON, nullptr,
-                                                     IID_PPV_ARGS(out.GetAddressOf()));
+        HRESULT hr =
+            device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
+                                            nullptr, IID_PPV_ARGS(out.GetAddressOf()));
         if (FAILED(hr) || !out) {
             Logger::Logger::GetInstance()->Error("[TAA] 纹理创建失败 {}x{} fmt={} hr=0x{:X}", width, height,
                                                  static_cast<int>(fmt), static_cast<unsigned>(hr));
@@ -157,7 +162,8 @@ bool TaaManager::EnsureHistory(uint32_t width, uint32_t height) {
         return true;
     };
 
-    auto makeSrv = [&](ID3D12Resource *res, DXGI_FORMAT fmt, uint32_t &slot, D3D12_GPU_DESCRIPTOR_HANDLE &handle) -> bool {
+    auto makeSrv = [&](ID3D12Resource *res, DXGI_FORMAT fmt, uint32_t &slot,
+                       D3D12_GPU_DESCRIPTOR_HANDLE &handle) -> bool {
         slot = m_heaps->Allocate(m_heapTag, Resource::PartitionType::Texture);
         if (slot == UINT32_MAX)
             return false;
@@ -166,14 +172,14 @@ bool TaaManager::EnsureHistory(uint32_t width, uint32_t height) {
         srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         srv.Texture2D.MipLevels = 1;
-        device->CreateShaderResourceView(res, &srv,
-                                         m_heaps->GetPartitionCpuHandle(Resource::PartitionType::Texture, slot,
-                                                                        m_heapTag));
+        device->CreateShaderResourceView(
+            res, &srv, m_heaps->GetPartitionCpuHandle(Resource::PartitionType::Texture, slot, m_heapTag));
         handle = m_heaps->GetPartitionGpuHandle(Resource::PartitionType::Texture, slot, m_heapTag);
         return handle.ptr != 0;
     };
 
-    auto makeUav = [&](ID3D12Resource *res, DXGI_FORMAT fmt, uint32_t &slot, D3D12_GPU_DESCRIPTOR_HANDLE &handle) -> bool {
+    auto makeUav = [&](ID3D12Resource *res, DXGI_FORMAT fmt, uint32_t &slot,
+                       D3D12_GPU_DESCRIPTOR_HANDLE &handle) -> bool {
         slot = m_heaps->Allocate(m_heapTag, Resource::PartitionType::Texture);
         if (slot == UINT32_MAX)
             return false;
@@ -181,9 +187,8 @@ bool TaaManager::EnsureHistory(uint32_t width, uint32_t height) {
         uav.Format = fmt;
         uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
         uav.Texture2D.MipSlice = 0;
-        device->CreateUnorderedAccessView(res, nullptr, &uav,
-                                          m_heaps->GetPartitionCpuHandle(Resource::PartitionType::Texture, slot,
-                                                                         m_heapTag));
+        device->CreateUnorderedAccessView(
+            res, nullptr, &uav, m_heaps->GetPartitionCpuHandle(Resource::PartitionType::Texture, slot, m_heapTag));
         handle = m_heaps->GetPartitionGpuHandle(Resource::PartitionType::Texture, slot, m_heapTag);
         return handle.ptr != 0;
     };
@@ -220,6 +225,56 @@ bool TaaManager::EnsureHistory(uint32_t width, uint32_t height) {
     return true;
 }
 
+// 2026-12-02 #921 修复：把当前历史纹理"退役"——
+//   描述符槽立即回收（本次调用马上会重新分配），资源本身**不 Reset**（命令列表可能仍引用），
+//   移入 m_retired 并记录退役时刻的完成 fence；由 ReleaseRetiredIfSafe 在 fence 推进后释放。
+void TaaManager::RetireCurrentHistory() {
+    if (m_heaps) {
+        for (int i = 0; i < 2; ++i) {
+            auto freeSlot = [&](uint32_t &slot) {
+                if (slot != UINT32_MAX)
+                    m_heaps->Free(m_heapTag, Resource::PartitionType::Texture, slot, 0);
+                slot = UINT32_MAX;
+            };
+            freeSlot(m_srvSlot[i]);
+            freeSlot(m_uavSlot[i]);
+            freeSlot(m_depthSrvSlot[i]);
+            freeSlot(m_depthUavSlot[i]);
+            freeSlot(m_normalSrvSlot[i]);
+            freeSlot(m_normalUavSlot[i]);
+            m_srv[i] = m_uav[i] = m_depthSrv[i] = m_depthUav[i] = m_normalSrv[i] = m_normalUav[i] = {};
+        }
+    }
+
+    for (int i = 0; i < 2; ++i) {
+        if (m_history[i])
+            m_retired.push_back(std::move(m_history[i]));
+        if (m_depthHistory[i])
+            m_retired.push_back(std::move(m_depthHistory[i]));
+        if (m_normalHistory[i])
+            m_retired.push_back(std::move(m_normalHistory[i]));
+    }
+    if (!m_retired.empty() && m_context) {
+        m_retiredFence = m_context->GetCommandManager().GetCompletedFenceValue(D3D12_COMMAND_LIST_TYPE_DIRECT);
+        m_hasRetired = true;
+    }
+
+    m_width = m_height = 0;
+    m_writeIndex = 0;
+    m_historyValid = false;
+}
+
+void TaaManager::ReleaseRetiredIfSafe() {
+    if (!m_hasRetired || m_retired.empty() || !m_context)
+        return;
+    // 退役之后必须至少有**一帧真正完成**（完成 fence 越过退役点），旧资源才可安全释放。
+    const uint64_t completed = m_context->GetCommandManager().GetCompletedFenceValue(D3D12_COMMAND_LIST_TYPE_DIRECT);
+    if (completed <= m_retiredFence)
+        return;
+    m_retired.clear();
+    m_hasRetired = false;
+}
+
 void TaaManager::ReleaseHistory() {
     if (m_heaps) {
         for (int i = 0; i < 2; ++i) {
@@ -246,6 +301,10 @@ void TaaManager::ReleaseHistory() {
     m_width = m_height = 0;
     m_writeIndex = 0;
     m_historyValid = false;
+    // 2026-12-02 #921 修复配套：关停路径彻底释放退役列表（此处设备已等待空闲）
+    m_retired.clear();
+    m_hasRetired = false;
+    m_retiredFence = 0;
 }
 
 void TaaManager::Execute(CommandList &cmdList, D3D12_GPU_DESCRIPTOR_HANDLE currentColorSRV,
@@ -274,32 +333,32 @@ void TaaManager::Execute(CommandList &cmdList, D3D12_GPU_DESCRIPTOR_HANDLE curre
 
     // ── 48 dwords 根常量（与 Taa.cs.hlsl 的 cbuffer 严格对齐）──
     uint32_t bits[52] = {};
-    std::memcpy(&bits[0], invViewProjRowMajor, sizeof(float) * 16);     // 0..15
-    std::memcpy(&bits[16], prevViewProjRowMajor, sizeof(float) * 16);   // 16..31
+    std::memcpy(&bits[0], invViewProjRowMajor, sizeof(float) * 16);   // 0..15
+    std::memcpy(&bits[16], prevViewProjRowMajor, sizeof(float) * 16); // 16..31
     const uint32_t sizeBits[2] = {width, height};
-    std::memcpy(&bits[32], sizeBits, sizeof(uint32_t) * 2);             // 32,33
+    std::memcpy(&bits[32], sizeBits, sizeof(uint32_t) * 2); // 32,33
     const float jitterUV[2] = {jitterU, jitterV};
     const float prevJitterUV[2] = {prevJitterU, prevJitterV};
     const float invSize[2] = {1.0f / static_cast<float>(width), 1.0f / static_cast<float>(height)};
-    std::memcpy(&bits[34], jitterUV, sizeof(float) * 2);                // 34,35
-    std::memcpy(&bits[36], prevJitterUV, sizeof(float) * 2);            // 36,37
-    std::memcpy(&bits[38], invSize, sizeof(float) * 2);                 // 38,39
+    std::memcpy(&bits[34], jitterUV, sizeof(float) * 2);     // 34,35
+    std::memcpy(&bits[36], prevJitterUV, sizeof(float) * 2); // 36,37
+    std::memcpy(&bits[38], invSize, sizeof(float) * 2);      // 38,39
     const float blend = m_params.blendWeight;
     const float depthTol = m_params.depthTol;
     const uint32_t reset = useHistory ? 0u : 1u;
     const float sharpen = m_params.sharpen;
     const float varianceGamma = m_params.varianceGamma;
     const float normalTol = m_params.normalTol;
-    std::memcpy(&bits[40], &blend, sizeof(float));                      // 40
-    std::memcpy(&bits[41], &depthTol, sizeof(float));                   // 41
-    std::memcpy(&bits[42], &reset, sizeof(uint32_t));                   // 42
+    std::memcpy(&bits[40], &blend, sizeof(float));    // 40
+    std::memcpy(&bits[41], &depthTol, sizeof(float)); // 41
+    std::memcpy(&bits[42], &reset, sizeof(uint32_t)); // 42
     // 43 = pad
-    std::memcpy(&bits[44], &sharpen, sizeof(float));                    // 44
-    std::memcpy(&bits[45], &varianceGamma, sizeof(float));              // 45
-    std::memcpy(&bits[46], &normalTol, sizeof(float));                  // 46
+    std::memcpy(&bits[44], &sharpen, sizeof(float));       // 44
+    std::memcpy(&bits[45], &varianceGamma, sizeof(float)); // 45
+    std::memcpy(&bits[46], &normalTol, sizeof(float));     // 46
     // 47 = pad
     const float ssrRoughnessThreshold = m_params.ssrRoughnessThreshold;
-    std::memcpy(&bits[48], &ssrRoughnessThreshold, sizeof(float));      // 48（SSR 反光阈值）
+    std::memcpy(&bits[48], &ssrRoughnessThreshold, sizeof(float)); // 48（SSR 反光阈值）
     // 49..51 = pad
 
     auto barrier = [&](ID3D12Resource *res, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
@@ -313,8 +372,7 @@ void TaaManager::Execute(CommandList &cmdList, D3D12_GPU_DESCRIPTOR_HANDLE curre
     barrier(m_normalHistory[writeIdx].Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     // 上一帧历史 → SRV 读取
     if (useHistory) {
-        barrier(m_history[readIdx].Get(), D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        barrier(m_history[readIdx].Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         barrier(m_depthHistory[readIdx].Get(), D3D12_RESOURCE_STATE_COMMON,
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         barrier(m_normalHistory[readIdx].Get(), D3D12_RESOURCE_STATE_COMMON,
@@ -331,9 +389,9 @@ void TaaManager::Execute(CommandList &cmdList, D3D12_GPU_DESCRIPTOR_HANDLE curre
     // 无历史时用当前帧资源占位（shader 中 gReset=1 不会采样它们）
     cmd->SetComputeRootDescriptorTable(5, useHistory ? m_depthSrv[readIdx] : depthSRV);
     cmd->SetComputeRootDescriptorTable(6, useHistory ? m_normalSrv[readIdx] : currentNormalSRV);
-    cmd->SetComputeRootDescriptorTable(7, materialSRV);  // t6：粗糙度（判断反光像素）
-    cmd->SetComputeRootDescriptorTable(8, ssrMaskSRV);   // t7：SSR 命中掩码（alpha）
-    cmd->SetComputeRootDescriptorTable(9, velocitySRV);  // t8：速度缓冲（P3）
+    cmd->SetComputeRootDescriptorTable(7, materialSRV); // t6：粗糙度（判断反光像素）
+    cmd->SetComputeRootDescriptorTable(8, ssrMaskSRV);  // t7：SSR 命中掩码（alpha）
+    cmd->SetComputeRootDescriptorTable(9, velocitySRV); // t8：速度缓冲（P3）
     cmd->SetComputeRootDescriptorTable(10, m_uav[writeIdx]);
     cmd->SetComputeRootDescriptorTable(11, m_depthUav[writeIdx]);
     cmd->SetComputeRootDescriptorTable(12, m_normalUav[writeIdx]);
@@ -344,8 +402,7 @@ void TaaManager::Execute(CommandList &cmdList, D3D12_GPU_DESCRIPTOR_HANDLE curre
     barrier(m_depthHistory[writeIdx].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     barrier(m_normalHistory[writeIdx].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     if (useHistory) {
-        barrier(m_history[readIdx].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                D3D12_RESOURCE_STATE_COMMON);
+        barrier(m_history[readIdx].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
         barrier(m_depthHistory[readIdx].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                 D3D12_RESOURCE_STATE_COMMON);
         barrier(m_normalHistory[readIdx].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,

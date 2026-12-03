@@ -15,6 +15,7 @@
 
 #include "Common/d3dUtil.h"
 #include "Resource/Core/DescriptorHeapCollection.h"
+#include <vector>
 
 namespace DX12Engine::Renderer {
 
@@ -85,6 +86,17 @@ private:
     uint32_t m_width = 0;
     uint32_t m_height = 0;
     bool m_historyValid = false; // 首帧/重置后写 true
+
+    // ── 2026-12-02 #921 修复：历史纹理**延迟释放** ──
+    //   旧实现尺寸变化时立即 Reset 历史纹理，但此时已录制/已提交的命令列表仍引用它们，
+    //   触发 EXECUTION ERROR #921 OBJECT_DELETED_WHILE_STILL_IN_USE（RenderDoc 附挂/窗口缩放时必现）。
+    //   现在改为：描述符槽立刻回收复用，资源移入 m_retired；等"退役时刻之后的完成 fence 推进"
+    //   才真正释放（见 ReleaseRetiredIfSafe）。
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> m_retired;
+    uint64_t m_retiredFence = 0;
+    bool m_hasRetired = false;
+    void RetireCurrentHistory(); // 槽位回收 + 资源移入退役列表（不 Reset）
+    void ReleaseRetiredIfSafe(); // 完成 fence 越过退役点后真正释放
 
     uint32_t m_srvSlot[2] = {UINT32_MAX, UINT32_MAX};
     uint32_t m_uavSlot[2] = {UINT32_MAX, UINT32_MAX};

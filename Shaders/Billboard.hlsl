@@ -117,7 +117,21 @@ VSOutput VS(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
     const float2 uv = kQuadCornerUV[corner];
     // 垂直方向**底部对齐**：实例位置在树根，因此从 position 起向上展开
     // （uv.y=1 为底 → 0，uv.y=0 为顶 → +height），否则以中心展开会把半棵树埋进地面。
-    const float3 offset = right * ((uv.x * 2.0f - 1.0f) * halfW) + up * ((1.0f - uv.y) * bbHeight);
+    float3 offset = right * ((uv.x * 2.0f - 1.0f) * halfW) + up * ((1.0f - uv.y) * bbHeight);
+
+    // ── 风摆（2026-12-03）──
+    //   只摆动上部（根部固定），摆幅 ∝ 高度²（越靠树冠摆得越大）；
+    //   相位按**实例世界位置 hash** 区分，整片树林不会同步晃动。
+    //   纯数学、无纹理、零额外数据通道；风强/频率暂为常量（后续可挂 WeatherManager 的风力参数）。
+    {
+        const float heightT = 1.0f - uv.y; // 0 = 根部，1 = 顶部
+        const float bend = heightT * heightT;
+        const float phase = frac(sin(dot(center.xz, float2(12.9898f, 78.233f))) * 43758.5453f) * 6.2831853f;
+        const float sway = sin(gTotalTime * 1.7f + phase) * 0.045f * bbHeight * bend;
+        const float tilt = cos(gTotalTime * 1.13f + phase * 1.7f) * 0.03f * bbHeight * bend;
+        offset += right * sway + up * tilt;
+    }
+
     const float3 posW = center + offset;
 
     VSOutput output;
