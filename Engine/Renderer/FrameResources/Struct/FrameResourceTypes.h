@@ -108,8 +108,12 @@ struct FogConstants {
     DirectX::XMFLOAT4 Distances;    // x = 雾起始距离；y = 雾终止距离；z = 高度基准 y；w = 高度衰减 1/m
     DirectX::XMFLOAT4 HeightParams; // x = 高度雾密度倍率；y = 太阳散射强度；z = 各向异性 g；w = 最大可见距离(0=禁用)
     DirectX::XMFLOAT4 SunColor;     // rgb = 太阳散射色（线性）；w = 启用标志（>0.5 生效）
-    DirectX::XMFLOAT4 CameraPos;    // xyz = 世界相机位置；w = **地表湿润度 0..1**（光照 PS 的湿地面效果）
-    DirectX::XMFLOAT4 SunDirection; // xyz = **指向光源**的单位方向（light.Direction 取反）；w = 预留
+    DirectX::XMFLOAT4 CameraPos;    // xyz = 世界相机位置；w = 预留（2026-12-03 起不再借给湿润度）
+    DirectX::XMFLOAT4 SunDirection; // xyz = **指向光源**的单位方向；w = 预留（不再借给闪电倍率）
+    /// **大气表面参数（2026-12-03 显式字段，取代此前的"借通道"）**：
+    ///   x = 地表湿润度 0..1（lighting.hlsl 的湿地面/积水）；y = 闪电闪光倍率（1.0 = 无闪电）；
+    ///   z/w = 预留。
+    DirectX::XMFLOAT4 SurfaceParams;
     /// 贴地水雾（ground mist，2026-12-03）：x = 高度带厚度 m；y = 密度 1/m；z = 噪声世界尺度；w = 时间 s
     DirectX::XMFLOAT4 MistParams;
     /// **第二层高度雾**（2026-12-03）：x = 层密度 1/m；y = 层衰减 1/m（越大越"贴地"）；

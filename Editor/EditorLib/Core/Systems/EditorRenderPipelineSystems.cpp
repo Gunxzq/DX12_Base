@@ -6,8 +6,9 @@
 #include "Renderer/Effects/AO/AmbientOcclusionManager.h"       // GetAmbientMapSRV（Lighting 绑定）
 #include "Renderer/Effects/AutoExposure/AutoExposureManager.h" // 自动曝光（RenderPhase::AutoExposure）
 #include "Renderer/Effects/Bloom/BloomManager.h"               // Bloom（Tonemap 前，同相位依赖排序）
-#include "Renderer/Effects/Fog/FogManager.h"                   // 解析雾参数（b3 cbFog）+ 剔除截断距离
-#include "Renderer/Effects/Weather/WeatherManager.h"            // 天气/雨参数（sceneEnvironment.weather 唯一来源）
+#include "Renderer/Environment/EnvironmentLayer.h"               // 大气环境层（统一入口：Fog/Weather/Water）
+#include "Renderer/Environment/Fog/FogManager.h"                    // 雾：完整类型（FogManager::GetCBAddress 等）
+#include "Renderer/Environment/Weather/WeatherManager.h"            // 天气/雨参数（sceneEnvironment.weather 唯一来源）
 #include "Renderer/Effects/Hzb/HzbManager.h"                   // GetHzbResource/GetHzbSRV（水 pass 绑定）
 #include "Renderer/Effects/SSR/SsrManager.h"                   // GetReflectionSRV（水 pass 反射图）
 #include "Renderer/Effects/Taa/TaaManager.h"                   // TAA（Tonemap 前，同相位依赖排序）
@@ -19,7 +20,7 @@
 #include "Renderer/RenderItemBuilder/TRenderQueue.h" // WaterRenderItem（m_waterQueue）
 #include "Renderer/Scene/LightManager/LightManager.h"
 #include "Renderer/Scene/SkyboxManager.h"    // GetCubeSRV（Lighting 环境贴图）
-#include "Renderer/Scene/WaterManager.h"     // GetWaterCBAddress/GetEnvironmentMap（水 pass）
+#include "Renderer/Environment/Water/WaterManager.h"     // GetWaterCBAddress/GetEnvironmentMap（水 pass）
 #include "Renderer/ViewLayer/ViewRegistry.h" // 二分实验：WasFrameWritten(viewIndex)
 #include "Resource/GpuResourceManager.h"     // GetResource（间接绘制命令缓冲）
 #include "Scheduler/FrameDriver.h"
@@ -303,7 +304,7 @@ void Editor::RegisterEditorPipelineSystems() {
                      // ── 解析雾（2026-12-03）：每帧刷新参数并上传 b3 cbFog ──
                      //   相机位置 = 主相机；太阳 = 第一盏方向光（Direction 是**光传播方向**，取反得"指向光源"）。
                      //   同一份参数也决定 3) 里的剔除截断距离（GetMaxViewDistance），两边共用不会漂移。
-                     auto &fogMgr = DX12Engine::Renderer::FogManager::GetInstance();
+                     auto &fogMgr = DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Fog();
                      fogMgr.SetCameraPos(m_context->CameraMgr->GetMainCamera().Position);
                      if (lightMgr) {
                          const uint32_t dirCount =
@@ -316,13 +317,13 @@ void Editor::RegisterEditorPipelineSystems() {
                          }
                      }
                      // 地表湿润度 → 雾常量的空闲通道 CameraPos.w（lighting.hlsl 用它做"湿地面"）
-                     fogMgr.SetSurfaceWetness(DX12Engine::Renderer::WeatherManager::GetInstance().GetWetness());
+                     fogMgr.SetSurfaceWetness(DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Weather().GetWetness());
                      // 贴地水雾的噪声滚动时间（秒）
                      fogMgr.AddTime(m_context->MainTimer ? m_context->MainTimer->GetDeltaTime() : 0.0f);
                      // 闪电（2026-12-03）：WeatherManager 状态机 → ①方向光强度倍率 ②雾色/散射提亮。
                      //   倍率只在变化时置脏（LightManager::SetLightningFlash），不闪的帧零开销。
                      {
-                         auto &weatherMgr = DX12Engine::Renderer::WeatherManager::GetInstance();
+                         auto &weatherMgr = DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Weather();
                          const float flash = weatherMgr.TickLightning(
                              m_context->MainTimer ? m_context->MainTimer->GetDeltaTime() : 0.0f);
                          if (lightMgr)
@@ -452,7 +453,7 @@ void Editor::RegisterEditorPipelineSystems() {
                          DX12Engine::Renderer::LightManager::GetInstance().GetLightCBAddress();
                      D3D12_GPU_DESCRIPTOR_HANDLE matSRV = m_context->MaterialMgr->GetMaterialBufferSRV();
                      D3D12_GPU_VIRTUAL_ADDRESS waterCBAddr =
-                         DX12Engine::Renderer::WaterManager::GetInstance().GetWaterCBAddress();
+                         DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Water().GetWaterCBAddress();
 
                      // 2026-12-02 防护：水面常量缓冲地址为 0（分配失败）时**跳过水面绘制**，
                      // 绝不以 CBV 地址 0 绑定——地址 0 会让 GPU 从无效地址读常量 → 页错误 → 设备丢失
@@ -473,9 +474,9 @@ void Editor::RegisterEditorPipelineSystems() {
                              DX12Engine::Renderer::HzbManager::GetInstance().GetHzbSRV(),
                              m_viewport ? m_viewport->GetPreWaterSceneColorSRV() : D3D12_GPU_DESCRIPTOR_HANDLE{},
                              DX12Engine::Renderer::SsrManager::GetInstance().GetReflectionSRV(),
-                             DX12Engine::Renderer::FogManager::GetInstance().GetCBAddress());
+                             DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Fog().GetCBAddress());
 
-                         auto &waterMgr = DX12Engine::Renderer::WaterManager::GetInstance();
+                         auto &waterMgr = DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Water();
                          D3D12_GPU_DESCRIPTOR_HANDLE envMapSRV = waterMgr.GetEnvironmentMap();
 
                          auto &items = m_waterQueue.GetItems();
@@ -583,12 +584,12 @@ void Editor::RegisterEditorPipelineSystems() {
                      const auto &cam = m_context->CameraMgr->GetMainCamera();
                      // 雨参数每帧从 WeatherManager 拉取（= sceneEnvironment.weather.rain 的唯一来源），
                      // 场景里改 intensity/风/长宽即生效，不用碰 C++ 默认值。
-                     rain.SetParams(DX12Engine::Renderer::WeatherManager::GetInstance().GetRainParams());
+                     rain.SetParams(DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Weather().GetRainParams());
                      rain.SetCameraPos(cam.Position);
                      rain.Update(m_context->MainTimer ? m_context->MainTimer->GetDeltaTime() : 0.0f);
 
                      rain.BeginFrame(cmd, cam.ViewProjMatrix, m_viewport->GetDepthSRV(),
-                                     DX12Engine::Renderer::FogManager::GetInstance().GetCBAddress());
+                                     DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Fog().GetCBAddress());
                      rain.Draw(cmd);
                      rain.DrawLensDrops(cmd);      // 镜头水滴：屏幕空间贴片（同 pass、只切 PSO）
                      rain.DrawWetLensOverlay(cmd); // 湿镜头暗角：全屏 quad（同 pass，再切一次 PSO）

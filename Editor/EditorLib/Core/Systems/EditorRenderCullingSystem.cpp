@@ -5,7 +5,7 @@
 #include "Logger/Logger.h"
 #include "Renderer/CullingLayer/CullingLayer.h"
 #include "Renderer/Effects/Hzb/HzbManager.h"
-#include "Renderer/Effects/Fog/FogManager.h" // 雾的最大可见距离 → CullParams.maxViewDistance（阶段一截断）
+#include "Renderer/Environment/Fog/FogManager.h" // 雾的最大可见距离 → CullParams.maxViewDistance（阶段一截断）
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Scene/LightManager/LightManager.h"
 #include "Renderer/Pipeline/ShadowRenderer.h"                  // 阴影渲染器（间接绘制 ExecuteIndirect）
@@ -174,124 +174,7 @@ void Editor::RegisterEditorCullingSystem() {    SystemRegistry::Register(
                  //   下面 `/* ... */` 是**历史注释块**（逐光源直绘/共享段时代），其引用的
                  //   kMaxShadowLights / GetShadowAppend / GetLightAppend / shadowAppend / lightAppend
                  //   等旧可见性列表接口均已删除——**不要照此恢复**，需要时按当前 gDrawCommands 共槽流程重写。
-                 /* {
-                     auto &lightMgr = DX12Engine::Renderer::LightManager::GetInstance();
-                     // 方向光投射阴影标志（2026-08-14 提升到外层：光源视角日志块也需访问——
-                     // 原在方向光子块内声明，作用域不覆盖下方 [ShadowFrustum][Diag] 日志）
-                     bool hasDirShadow = false;
-                     // 快速守卫（2026-08-13 帧率优化）：无投射阴影光源（方向光+聚光都无）时
-                     // 整体跳过——省去每帧 GetLightCount×2 + GetLight 循环 + frustums 栈初始化 +
-                     // Frustum::BuildFromMatrix（每光源）+ shadowFrustumsUp Map/memcpy（768B）
-                     const uint32_t dirCount =
-             lightMgr.GetLightCount(DX12Engine::Renderer::LightType::Directional); const uint32_t
-             spotCount = lightMgr.GetLightCount(DX12Engine::Renderer::LightType::Spot); if
-             (dirCount == 0 && spotCount == 0) goto shadowCullingSkip;
-                     // [Diag] 阴影块 CPU 耗时计时起点（2026-08-13 帧率诊断：收集+上传+每光源
-             dispatch
-                     // 总耗时；与 CullingRenderer 的 [DispatchRec] 主视口/阴影 dispatch
-             录制耗时对照） LARGE_INTEGER s_shadowT0{}; QueryPerformanceCounter(&s_shadowT0);
-                     struct ShadowFrustumUpload {
-                         DirectX::XMFLOAT4 planes[6]; // 96B，HLSL float4 planes[6] 一致
-                     };
-                     ShadowFrustumUpload
-             frustums[DX12Engine::CullingLayer::CullingResourceManager::kMaxShadowLights] = {}; uint32_t
-             frustumCount = 0;
-
-                     // 1. 方向光视锥（lightIndex=0）——触发条件不依赖阴影贴图 isValid（2026-08-13：
-                     // 原 HasShadow(Directional) 首条件 !m_dirShadow.isValid return false——Editor
-             未创建
-                     // 阴影贴图时恒 false → 阴影 dispatch 永不发出（用户实测只发主视口
-             dispatch）。
-                     // 改为：场景存在投射阴影的方向光（CastShadow>0.5）即发出——阴影剔除只消费
-                     // LightViewProj 视锥 + 填充 shadowAppend，阴影图生成是后续 GPU
-             驱动实例化改造）
-                     {
-                         for (uint32_t di = 0; di < dirCount; ++di) {
-                             if (const auto *l =
-             lightMgr.GetLight(DX12Engine::Renderer::LightType::Directional, di)) { if
-             (l->CastShadow > 0.5f) { hasDirShadow = true; break;
-                                 }
-                             }
-                         }
-                         if (hasDirShadow) {
-                             const auto &dirVp = lightMgr.GetDirShadowLightViewProj();
-                             DX12Engine::Renderer::Frustum f;
-                             DX12Engine::Renderer::FrustumUtils::BuildFromMatrix(
-                                 f, DirectX::XMLoadFloat4x4(&dirVp));
-                             for (int pi = 0; pi < 6; ++pi)
-                                 DirectX::XMStoreFloat4(&frustums[0].planes[pi],
-                                                         DirectX::XMLoadFloat4(&f.planes[pi]));
-                             frustumCount = 1;
-                         }
-                         // 2026-08-13 阴影 dispatch 触发日志（节流 120 帧）：确认阴影剔除 dispatch
-             是否发出
-                         // （静止频闪排查——无 dispatch 则 [ShadowArgsHash] 无输出，需查触发条件）
-                         static uint32_t s_shadowDispatchDiagFrame = 0;
-                         if ((++s_shadowDispatchDiagFrame % 120) == 1) {
-                             m_context->Logging->Info(
-                                 "[ShadowDispatch][Diag] hasDirShadow={} dirCount={} spotCount={}
-             frustumCount={}", hasDirShadow ? 1 : 0, dirCount, spotCount, frustumCount);
-                         }
-                     }
-                     // 2. 聚光视锥（lightIndex=1..，isValid 过滤）
-                     for (uint32_t si = 0;
-                          si < spotCount && frustumCount <
-             DX12Engine::CullingLayer::CullingResourceManager::kMaxShadowLights;
-                          ++si) {
-                         const auto &sr = lightMgr.GetSpotShadowResource(si);
-                         if (!sr.isValid)
-                             continue;
-                         const auto &vp = lightMgr.GetSpotShadowLightViewProj(si);
-                         DX12Engine::Renderer::Frustum f;
-                         DX12Engine::Renderer::FrustumUtils::BuildFromMatrix(f, DirectX::XMLoadFloat4x4(&vp));
-                         for (int pi = 0; pi < 6; ++pi)
-                             DirectX::XMStoreFloat4(&frustums[frustumCount].planes[pi],
-                                                     DirectX::XMLoadFloat4(&f.planes[pi]));
-                         ++frustumCount;
-                     }
-                     // 点光 6 面视锥（待补 GetPointShadowLightViewProj getter，标注
-             S7_ShadowCulling.md）
-
-                     // 3. 每光源 dispatch（t3 shadowFrustums 已移除 2026-08-14——光源视锥经
-                     //    CullParams.gPlanes 传入，无需 shadowFrustumsUp 上传；gPlanes 匹配 task）
-                     // 2026-12-02 间接模式（路径 A）下 **跳过**：它与主视口 dispatch 共用
-                     //   gGroupCounts/gDrawCommands，会把命令流改写成"阴影剔除结果"，而不透明渲染器
-                     //   随后消费同一份命令流 → 画面内容错误。要两者共存必须做 S7 的 Step 2（按视口分段）。
-                     for (uint32_t li = 0; false && li < frustumCount; ++li) { // 2026-12-02 废弃：逐光源直绘路径（共享段时代）不再使用
-                         // gCullTask=1, gLightIndex=li；无 HZB——cullTask 分支走精简路径
-                         // 2026-08-14：planes 传【光源视锥】（gPlanes 匹配 task——HLSL 注释
-                         // "阴影 = 当前光源视锥"；阴影 CS 实际消费 gPlanes——t3 冗余槽位已移除，
-                         // 用户定案）。不新增 taskPlanes 参数（剔除参数已包含所需部分，复用 planes
-             槽位）。 DirectX::XMVECTOR lightPlanes[6]; for (int pi = 0; pi < 6; ++pi)
-                             lightPlanes[pi] = DirectX::XMLoadFloat4(&frustums[li].planes[pi]);
-                         culling.DispatchCulling(cmd, lightPlanes, {}, {}, nullptr, viewProj,
-             viewW, viewH, hzbMipCount, 1u, li);
-                     }
-                     // [Diag] 阴影块 CPU 耗时统计（节流 120 帧输出：收集+上传+每光源 dispatch
-             总耗时）
-                     {
-                         static double s_shadowBlockUs = 0.0;
-                         static uint32_t s_shadowBlockCalls = 0, s_shadowBlockFrame = 0;
-                         LARGE_INTEGER s_shadowT1{};
-                         QueryPerformanceCounter(&s_shadowT1);
-                         static double s_shadowBlockFreq = [] {
-                             LARGE_INTEGER f;
-                             QueryPerformanceFrequency(&f);
-                             return static_cast<double>(f.QuadPart);
-                         }();
-                         s_shadowBlockUs +=
-                             static_cast<double>(s_shadowT1.QuadPart - s_shadowT0.QuadPart) * 1e6 /
-             s_shadowBlockFreq;
-                         ++s_shadowBlockCalls;
-                         if ((++s_shadowBlockFrame % 120) == 1) {
-                             m_context->Logging->Info(
-                                 "[ShadowBlock][Diag] collect+upload+dispatch: calls={}
-             avg={:.1f}us total={:.1f}us", s_shadowBlockCalls, s_shadowBlockUs /
-             s_shadowBlockCalls, s_shadowBlockUs); s_shadowBlockUs = 0.0; s_shadowBlockCalls = 0;
-                         }
-                     }
-                 }
-             shadowCullingSkip:; // 无投射阴影光源时的跳过标签（快速守卫 goto 目标，2026-08-13）*/
+                 // 2026-12-03 清理：原历史注释块（逐光源直绘 / 共享段时代，约 120 行；引用的 kMaxShadowLights / GetShadowAppend / GetLightAppend 等旧接口均已删除）→ 已删除；现役阴影走"光源视口命令流 + ExecuteIndirect"。
 
                  cmd.Close();
 

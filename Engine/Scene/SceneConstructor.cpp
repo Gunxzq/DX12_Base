@@ -26,11 +26,11 @@
 #include "Renderer/PipelineLayer/ShaderRoute.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Scene/SkyboxManager.h"
-#include "Renderer/Effects/Fog/FogManager.h" // 场景 sceneEnvironment.fog → FogManager（雾参数唯一来源）
+#include "Renderer/Environment/Fog/FogManager.h" // 场景 sceneEnvironment.fog → FogManager（雾参数唯一来源）
 #include "Renderer/Effects/AutoExposure/AutoExposureManager.h" // 场景 sceneEnvironment.hdr.autoExposure → 自动曝光参数
 #include "Renderer/Effects/Bloom/BloomManager.h"               // 场景 sceneEnvironment.hdr.bloom → 泛光参数
-#include "Renderer/Effects/Weather/WeatherManager.h" // 场景 sceneEnvironment.weather → WeatherManager（雨参数唯一来源）
-#include "Renderer/Scene/WaterManager.h"
+#include "Renderer/Environment/Weather/WeatherManager.h" // 场景 sceneEnvironment.weather → WeatherManager（雨参数唯一来源）
+#include "Renderer/Environment/Water/WaterManager.h"
 #include "Renderer/Utils/GeometryGenerator.h"
 #include "Resource/AssetManager/AssetManager.h"
 #include "Resource/Core/DescriptorHeapCollection.h"

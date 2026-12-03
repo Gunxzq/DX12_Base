@@ -117,10 +117,11 @@ float4 PS(QuadOut pin) : SV_Target
 
     // ── 雨天湿润（2026-12-03）──
     //   只对"朝上"的表面生效（世界法线 Y）——路面/广场/屋顶会湿，墙面基本不受影响。
-    //   wetness 走 `cbFog.CameraPos.w`：该 CB 已绑在光照 pass 的 b3，不必为湿润再开一套 CB/根参数。
+    //   wetness 走 `cbFog.SurfaceParams.x`（2026-12-03 起是**显式字段**，不再借用 CameraPos.w）；
+    //   该 CB 已绑在光照 pass 的 b3，不必为湿润再开一套 CB/根参数。
     //   效果：湿表面 roughness 大幅降低（高光拉长、反射变强）+ albedo 略压暗（湿沥青/湿石材观感）。
     {
-        const float wetness = saturate(gFog.CameraPos.w);
+        const float wetness = saturate(gFog.SurfaceParams.x);
         if (wetness > 0.001f)
         {
             const float upness = smoothstep(0.55f, 0.90f, saturate(N.y));

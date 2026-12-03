@@ -104,7 +104,7 @@ void TaskGraphBuilder::BuildFromBuckets(TaskGraph &graph, Event::MessageDispatch
     // ========================================================================
     try {
         graph.Validate();
-    } catch (const std::runtime_error &e) {
+    } catch (const std::runtime_error &) {
         // TODO: 使用Logger记录错误
         // 如果验证失败，清空图避免执行错误任务
         graph.Clear();

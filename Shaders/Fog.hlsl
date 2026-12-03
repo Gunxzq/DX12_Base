@@ -24,8 +24,10 @@ struct FogParams {
     float4 Distances;      // x = 起始距离；y = 终止距离；z = 高度基准 y；w = 高度衰减 1/m
     float4 HeightParams;   // x = 高度密度倍率；y = 太阳散射强度；z = 各向异性 g；w = 最大可见距离(0=禁用)
     float4 SunColor;       // rgb = 太阳散射色（线性）；w = 启用标志（>0.5 生效）
-    float4 CameraPos;      // xyz = 世界相机位置；w = 地表湿润度（lighting.hlsl 的湿地面效果）
-    float4 SunDirection;   // xyz = **指向光源**的单位方向
+    float4 CameraPos;      // xyz = 世界相机位置；w = 预留
+    float4 SunDirection;   // xyz = **指向光源**的单位方向；w = 预留
+    /// 大气表面参数（2026-12-03 显式字段）：x = 地表湿润度；y = 闪电闪光倍率（1.0 = 无闪电）；z/w 预留
+    float4 SurfaceParams;
     /// 贴地水雾：x = 高度带厚度 m；y = 密度（0 = 关闭）；z = 噪声世界尺度；w = 时间 s
     float4 MistParams;
     /// 第二层高度雾：x = 层密度 1/m；y = 层衰减 1/m（越大越贴地）；z = 层色偏移权重；w = 启用
@@ -114,9 +116,9 @@ float3 ApplyAnalyticFog(FogParams fog, float3 color, float3 worldPos)
     const float3 coolTint = mixedFogColor * float3(0.78f, 0.88f, 1.05f);
     float3 finalFogColor = lerp(mixedFogColor, coolTint, backLit * 0.35f);
 
-    // ── 闪电闪光（2026-12-03）：WeatherManager → FogManager → `SunDirection.w`（1.0 = 无闪电）──
+    // ── 闪电闪光（2026-12-03）：WeatherManager → FogManager → `SurfaceParams.y`（1.0 = 无闪电）──
     //   雾色与太阳散射按倍率短暂提亮，让"闪电照亮整片雨幕"成立；不新增根参数/通道。
-    const float flash = saturate(fog.SunDirection.w - 1.0f);
+    const float flash = saturate(fog.SurfaceParams.y - 1.0f);
     if (flash > 0.0f)
     {
         finalFogColor *= (1.0f + flash * 1.5f);

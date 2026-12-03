@@ -6,6 +6,7 @@
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Scene/LightManager/LightManager.h"
 #include "Renderer/Scene/ReflectionProbeManager/ReflectionProbeManager.h"
+#include "Renderer/Environment/EnvironmentLayer.h" // 大气环境层（Fog/Weather/Water 的统一入口）
 #include "Resource/Core/DescriptorHeapCollection.h"
 
 using namespace DX12Engine;
@@ -16,6 +17,12 @@ using namespace DX12Engine::Scene;
 // ========================================================================
 
 SceneManager::~SceneManager() { Shutdown(); }
+
+// 大气环境层（2026-12-03）：场景管理器作为上层统一入口返回该层，
+//   上层（Editor/Game/系统）经 EnvironmentLayer 访问 Fog/Weather/Water，而不是各自 include 三个管理器。
+Renderer::Environment::EnvironmentLayer &SceneManager::GetAtmosphereLayer() {
+    return Renderer::Environment::EnvironmentLayer::Get();
+}
 
 // ========================================================================
 // 初始化/销毁

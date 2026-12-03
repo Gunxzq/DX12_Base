@@ -16,7 +16,11 @@ class GameContext;
 
 namespace Renderer {
 class RenderSlotCache; // §4.1b/c/d 渲染槽位缓存（前向声明，指针成员）
-}
+
+namespace Environment {
+class EnvironmentLayer; // 大气环境层（2026-12-03）：**层而非管理器**，只做 Fog/Weather/Water 的聚合入口
+} // namespace Environment
+} // namespace Renderer
 
 namespace Scene {
 
@@ -142,6 +146,11 @@ public:
 
     /// 获取 RenderScene 渲染上下文容器
     RenderScene *GetRenderScene() const { return m_renderScene.get(); }
+
+    /// 大气环境层（2026-12-03）：上层的**统一入口** —— 经此访问 Fog / Weather / Water，
+    ///   不再各自直接 include 三个管理器。层不持有状态、不做 CB 上传，各管理器更新频率保持不变。
+    ///   注：与上面的 `GetEnvironment()`（场景描述里的环境段 EnvironmentDesc）**不是一回事**，故单独命名。
+    Renderer::Environment::EnvironmentLayer &GetAtmosphereLayer();
 
     /// 获取内部 Registry 指针（供 Builder 系统获取 ECS 上下文）
     /// 委托给 World::GetRegistry()

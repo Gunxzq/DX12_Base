@@ -65,10 +65,10 @@ void FogManager::Update(uint64_t submitFence, uint64_t completedFence) {
     m_constants.HeightParams = {p.heightDensityScale, p.sunScatter, p.anisotropy,
                                 (p.enabled ? m_currentMaxViewDistance : 0.0f)};
     m_constants.SunColor = {m_sunColor.x, m_sunColor.y, m_sunColor.z, p.enabled ? 1.0f : 0.0f};
-    // w = 地表湿润度（2026-12-03）：借用空闲通道，lighting.hlsl 读它做"湿地面"
-    m_constants.CameraPos = {m_cameraPos.x, m_cameraPos.y, m_cameraPos.z, m_surfaceWetness};
-    // w = 闪电闪光倍率（2026-12-03）：>1 时雾色/散射短暂提亮（走空闲通道，零额外根参数）
-    m_constants.SunDirection = {m_sunDir.x, m_sunDir.y, m_sunDir.z, m_lightningFlash};
+    m_constants.CameraPos = {m_cameraPos.x, m_cameraPos.y, m_cameraPos.z, 0.0f};
+    m_constants.SunDirection = {m_sunDir.x, m_sunDir.y, m_sunDir.z, 0.0f};
+    // 大气表面参数（2026-12-03 显式字段，取代此前把湿润度/闪电倍率塞进 CameraPos.w / SunDirection.w 的借通道）
+    m_constants.SurfaceParams = {m_surfaceWetness, m_lightningFlash, 0.0f, 0.0f};
     // 贴地水雾：y = 0 表示关闭（着色器据此早退）；w = 噪声滚动时间
     m_constants.MistParams = {m_params.mistHeight, m_params.mistEnabled ? m_params.mistDensity : 0.0f,
                               m_params.mistNoiseScale, m_time};

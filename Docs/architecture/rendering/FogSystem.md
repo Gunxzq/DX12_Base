@@ -18,7 +18,7 @@
 
 原则：**所有档共用同一套参数（`FogManager::Params`）与同一观感**，切档只换计算路径，美术不重调。
 
-## 二、参数模型（唯一来源：`Engine/Renderer/Effects/Fog/FogManager.h`）
+## 二、参数模型（唯一来源：`Engine/Renderer/Environment/Fog/FogManager.h`）
 
 C++ `FogManager::Params` ↔ GPU `FogConstants`（96B，6×float4，16B 对齐）一对一同序：
 

@@ -93,16 +93,15 @@ public:
     /// 平滑后的当前密度（着色器用的是这个，不是 Params 里的目标值）
     float GetCurrentDensity() const { return m_currentDensity; }
 
-    /// 地表湿润度 0..1（2026-12-03）：借用雾常量的**空闲通道 `CameraPos.w`** 送往 `lighting.hlsl`。
-    ///   为什么放这里：`cbFog`(b3) 已经绑定在光照 pass 上，湿润不值得再开一套 CB/根参数；
-    ///   长期若要独立，应拆一个 `cbWeather`（字段多起来再动，否则徒增四端同步成本）。
+    /// 地表湿润度 0..1（2026-12-03）：写入雾常量的**显式字段** `SurfaceParams.x`（此前的 CameraPos.w 借通道已废弃）。
+    ///   消化方：`lighting.hlsl`（湿地面 / 积水 / 涟漪）。
     void SetSurfaceWetness(float wetness) {
         m_surfaceWetness = wetness < 0.0f ? 0.0f : (wetness > 1.0f ? 1.0f : wetness);
     }
     float GetSurfaceWetness() const { return m_surfaceWetness; }
 
-    /// 闪电闪光倍率（2026-12-03）：>1 时雾色/太阳散射短暂提亮（走 `SunDirection.w` 空闲通道），
-    ///   让"闪电瞬间照亮整片雨幕"成立。由 `WeatherManager::TickLightning` 提供。
+    /// 闪电闪光倍率（2026-12-03）：写入 `SurfaceParams.y`（>1 时雾色/太阳散射短暂提亮）。
+    ///   由 `WeatherManager::TickLightning` 提供。
     void SetLightningFlash(float factor) {
         m_lightningFlash = factor < 1.0f ? 1.0f : factor;
     }

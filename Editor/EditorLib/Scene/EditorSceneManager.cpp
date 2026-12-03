@@ -28,10 +28,10 @@
 #include "Renderer/Scene/CameraManager.h"
 #include "Renderer/Scene/LightManager/LightManager.h"
 #include "Renderer/Scene/SkyboxManager.h"
-#include "Renderer/Effects/Fog/FogManager.h" // 导出场景时回写雾参数（sceneEnvironment.fog）
+#include "Renderer/Environment/Fog/FogManager.h" // 导出场景时回写雾参数（sceneEnvironment.fog）
 #include <cmath>                                 // std::exp2（HDR 回写时从 GetHdrExposure 反推基础曝光）
-#include "Renderer/Effects/Weather/WeatherManager.h" // 导出场景时回写天气/雨参数（sceneEnvironment.weather）
-#include "Renderer/Scene/WaterManager.h"
+#include "Renderer/Environment/Weather/WeatherManager.h" // 导出场景时回写天气/雨参数（sceneEnvironment.weather）
+#include "Renderer/Environment/Water/WaterManager.h"
 #include "Resource/Manager/GeometryResourceManager.h"
 #include "Resource/Texture/TextureManager.h"
 #include "Resource/Utils/HashUtils.h"

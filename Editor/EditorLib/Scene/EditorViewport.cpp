@@ -3,7 +3,7 @@
 #include "DebugUI/DebugUIManager.h"
 #include "Framework/SystemRegistry.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
-#include "Renderer/Effects/Fog/FogManager.h" // 解析雾常量地址（天空 slot 4 / b3）
+#include "Renderer/Environment/Fog/FogManager.h" // 解析雾常量地址（天空 slot 4 / b3）
 #include "Renderer/Pipeline/SkyRenderer.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Scene/GridManager.h"

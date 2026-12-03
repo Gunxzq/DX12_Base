@@ -2,7 +2,7 @@
 
 #include "Common/d3dUtil.h"
 #include "IRenderer.h"
-#include "Renderer/Effects/Weather/WeatherManager.h" // Params 单一来源（sceneEnvironment.weather.rain）
+#include "Renderer/Environment/Weather/WeatherManager.h" // Params 单一来源（sceneEnvironment.weather.rain）
 #include "Renderer/RHI/Command/CommandList/CommandList.h"
 #include "Resource/GpuResourceManager.h"
 #include <DirectXMath.h>

@@ -87,7 +87,7 @@ void FrameDriver::Initialize(uint32_t workerThreadCount) {
     // 验证任务图无死锁
     try {
         m_taskGraph.Validate();
-    } catch (const std::runtime_error &e) {
+    } catch (const std::runtime_error &) {
         // TODO: 使用 Logger 记录错误
         throw;
     }

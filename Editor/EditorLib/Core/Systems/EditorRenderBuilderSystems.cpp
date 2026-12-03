@@ -14,7 +14,7 @@
 #include "Renderer/RHI/D3D12DeviceContext.h" // m_context->DeviceContext 完整类型（GetDevice/GetCommandManager）
 #include "Renderer/RenderItemBuilder/OpaqueRenderItemBuilder.h"
 #include "Renderer/Scene/LightManager/LightManager.h" // 阴影盒半宽（GetShadowDistance）传给阴影构建器
-#include "Renderer/Effects/Fog/FogManager.h"          // 雾最大可见距离（GetMaxViewDistance）→ 阴影段裁剪
+#include "Renderer/Environment/Fog/FogManager.h"          // 雾最大可见距离（GetMaxViewDistance）→ 阴影段裁剪
 #include "Renderer/RenderItemBuilder/TRenderQueue.h"
 #include "Renderer/RenderItemBuilder/WaterRenderItemBuilder.h"
 #include "Scene/EditorSceneManager.h"

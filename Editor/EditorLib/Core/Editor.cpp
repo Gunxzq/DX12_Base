@@ -19,7 +19,8 @@
 #include "Renderer/Effects/Bloom/BloomManager.h"               // Bloom（HDR 泛光，Tonemap 之前）
 #include "Renderer/Effects/Hzb/HzbManager.h" // HZB 管理器（L3 深度遮挡，屏幕空间基础数据，对齐 AO 目录）
 #include "Renderer/Effects/SSR/SsrManager.h" // SSR 管理器（屏幕空间反射：半分辨率反射图，Lighting 后独立 PASS）
-#include "Renderer/Effects/Fog/FogManager.h" // 解析雾参数（降级档）+ 剔除截断距离来源
+#include "Renderer/Environment/Fog/FogManager.h" // 解析雾参数（降级档）+ 剔除截断距离来源
+#include "Renderer/Environment/EnvironmentLayer.h" // 大气环境层（层负责初始化其内部模块：雾/天气/水）
 #include "Renderer/Effects/Taa/TaaManager.h" // TAA（时域抗锯齿，Tonemap 之前）
 #include "Renderer/FrameResources/FrameResourceManager.h"
 #include "Renderer/Material/MaterialManager.h"
@@ -28,7 +29,7 @@
 #include "Renderer/Scene/GridManager.h"
 #include "Renderer/Scene/LightManager/LightManager.h"
 #include "Renderer/Scene/SkyboxManager.h"
-#include "Renderer/Scene/WaterManager.h"
+#include "Renderer/Environment/Water/WaterManager.h"
 #include "Resource/AssetManager/AssetManager.h"
 #include "Resource/GpuResourceManager.h"
 #include "Resource/Manager/SkeletonManager.h"
@@ -234,8 +235,8 @@ bool Editor::Initialize() {
     m_editorSceneMgr.SetRestoreSelectionCallback(
         [this](uint64_t persistentId) { m_outlinerPanel.RestoreSelection(persistentId); });
 
-    // 初始化 WaterManager
-    WaterManager::GetInstance().Initialize(m_context->DeviceContext->GetDevice());
+    // 初始化大气环境层（2026-12-03：层负责其内部模块的初始化 —— 雾/天气/水）
+    DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Initialize(m_context->DeviceContext->GetDevice());
     // 岸线渐隐距离（深度空间，>0 时 water.hlsl 采样场景深度做岸线渐隐）
     WaterManager::GetInstance().SetFadeRange(2.0f);
     // 世界 UV 平铺（worldPos.xz * UVTiling——纹理跨块连续；0.01 ≈ 每 100 世界单位一个纹理周期）
@@ -301,7 +302,8 @@ bool Editor::Initialize() {
     m_waterRenderer->SetGeometryResourceManager(m_context->GeometryResourceManager);
     m_waterRenderer->SetMaterialManager(m_context->MaterialMgr);
     m_waterRenderer->Initialize();
-    Renderer::WaterManager::GetInstance().Initialize(m_context->DeviceContext->GetDevice());
+    // 环境层已初始化（幂等）：此处只需确认（原 WaterManager::Initialize 已并入层）
+    DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Initialize(m_context->DeviceContext->GetDevice());
     m_context->Logging->Info("[Editor] WaterRenderer initialized");
 
     // ── 雨丝渲染器（2026-12-03，T1）──
