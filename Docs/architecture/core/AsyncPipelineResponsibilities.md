@@ -183,3 +183,30 @@ SceneConstructor::LoadScene
 **依赖图建设时机**（2026-08-03 定案）：磁盘资源本身无依赖，加载阶段应全并行；依赖建立在加载完成后的句柄层（几何-材质-纹理三系统、ECS 组件）。流式加载若出现**批次内强序**需求（如"高度图 → 地形生成 → 材质上传"必须按序），优先评估两条路：
 1. **沿用计数聚合**（现状范式）：N 个并行 LoadTask + 计数回调归零触发下一步——地形等复合资产单 task 内部本就线性（cpuWork → gpuWork → onComplete），无需复杂图
 2. **`SubmitGraph`**（任务图依赖，预留）：仅在确实存在跨 task 强序时启用，当前无调用者
+
+---
+
+## 附：2026-12-04 复盘 — 材质常量缓冲的"上传归属"（新增注记）
+
+> 触发问题：角色预览"材质完全没图标/全 0"，RenderDoc 里也找不到上传。逐层排查后确认是**职责位置**问题，不是数据问题。
+
+### B.1 上传点原先只存在于场景路径
+
+- 实现位置：`SceneConstructor::OnDependenciesLoaded`（LoadScene 内部）——`GetGPUMaterialList()` → 后台 LoadTask 建 DEFAULT 缓冲 → COPY 上传 → DIRECT barrier → SRV → `SetMaterialBufferSRV`；
+- 全仓 `SetMaterialBufferSRV` **仅此一处** → 任何不经 `LoadScene` 的装配路径（如文档/预览直接构建实体）都拿不到材质常量；
+- 修法：抽成 `SceneConstructor::UploadMaterialBuffer(batch, logTag, onDone)`，场景路径与文档装配路径共用；`onDone` 在**主线程、缓冲+SRV 就绪后**回调（安全的事件回调点，之后再发事件/做后续 ECS 处理）。
+
+### B.2 三条"静默失败"必须变成显式日志
+
+| 静默点 | 现象 | 处置 |
+|:--|:--|:--|
+| `UploadMaterialBuffer` 入口守卫 `!m_context` | 文档路径从未设置 `m_context`（只在 `LoadScene` 里赋值）→ 直接 return，**没有上传也没有日志** | `m_context/m_heapTag` 在 `BuildFromDescription` **入口**统一落地；守卫打印 `m_context=? matMgr=? deviceCtx=? executor=?` |
+| 批完成回调同步触发 | `assets.empty()` 快速路径直接调 `OnDependenciesLoaded`，`m_batch` 尚未赋值 → 空指针 | `m_batch` 判空 + 告警（回调**本来就可能同步**，代码不得假定异步） |
+| 零有效材质仍上传 | `GetGPUMaterialList()` 在没有任何有效条目时返回 **1 条全 0 占位**（`maxIndex` 初值 0）→ 白建 96B 零缓冲，RenderDoc 里看起来"上传了但全 0" | 新增 `MaterialManager::GetValidCount()`，为 0 时跳过上传并告警 |
+
+### B.3 契约：loader 解析、构造器发 GPU 任务、回调里做 ECS
+
+- **loader**（如 `CharacterLoader`）只负责"按后缀解析 JSON → 依赖清单（原子资产）→ 发加载任务"；
+- **SceneConstructor** 负责把结果交给资源管理器做 GPU 任务（材质常量缓冲、纹理 SRV 等）；
+- **ECS 组件处理放在完成回调里**（主线程、GPU 就绪后），避免"先装配后上传"的时序空窗；
+- 与 §7 的"主线程安全：所有 Manager 注册操作在 onComplete（主线程）中执行"同一条约束。

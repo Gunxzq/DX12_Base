@@ -321,3 +321,47 @@ enum class AssetType : uint8_t {
 - `SkeletalMeshAssetPipeline.md` — 骨骼网格管线、运行时缺口
 - `SkinnedAnimation.md` — 动画组件与 System 设计
 - `02_RobotAndAnimation.md` — HOD/ANI 源格式分析
+
+---
+
+## 十一、2026-12-04 复盘：`.character` 声明口径与整条装配链（状态注记）
+
+> 本节为**新增注记**，不改动上文既有结论。触发问题：编辑器打开 `.character` 预览时"无渲染项 / 材质全 0 / 姿势错"，逐层定位后收敛出下面 6 条。
+
+### 11.1 声明必须按 City 口径（可用的那个）
+
+```json
+"mesh": { "geometry": "…/x.dxmesh", "materials": ["键1","键2", …], "receivesShadow": true, "castsShadow": true },
+"skeleton": "…/x.bone",
+"materials": { "键1": { "shader": "PBR/Standard", "params": { … } }, … },
+"clips": { … }, "defaultClip": "…"
+```
+
+- **没有"子网格槽"这一层**：槽位 = `mesh.materials` 的顺序 × `GetSubMeshInfo()` 的子网格顺序（与段 7.2a 的 City 实体完全同构）；
+- `materials` 是**内联定义 map**（键被 `mesh.materials` 引用），不再依赖 `.mat` 文件；旧写法 `materials: ["x.mat", …]` 仍兼容（解析器两分支）。
+
+### 11.2 加载必须走 CharacterLoader（按后缀的资产管线），不是场景 loader
+
+- 纯场景 loader 装配角色，会把"素材加载"和"ECS 构造"绑在 `LoadScene` 上 → 职责错位、材质上传等副作用只存在于场景路径；
+- 现行路线：`AssetManager::Load(".character")` → `CharacterLoader`（骨架同步、mesh/clips 异步计数、内联材质同步注册）→ `CharacterData` → World Builder **只做 ECS 装配**。
+
+### 11.3 相对路径必须在 loader 内解析
+
+`SkeletonManager::LoadFromJSON` / `ParseMaterialFile` 内部是 `ifstream`（相对进程 CWD = exe 目录），而 `.character` 里存的是相对 Content 根的路径。`LoadCharacterImpl` 若直接把 `dep.path` 传下去 → 骨架加载失败 → `CharacterData::IsValid()`（= mesh && skeleton）为 false → 调用侧只看到"装配跳过"，**原因被吞掉**。修法：统一 `Core::ResolveContentPath(dep.path, m_contentRoot)`，并在无效时打印 `mesh=? skeleton=?` 诊断。
+
+### 11.4 绑定数据比模型新——`.bone` 可能是旧生成器的产物
+
+- 现象：动画怎么调姿势都不对；`kd-03.bone` **15/15 根骨 position 全 0**、父子世界骨长 **14/14 为 0**（绑定世界矩阵退化）；
+- 溯源：该文件 2026-08-02 生成，而修复"转置导致 position 恒 0"的 `RobotMerger.cpp` 改动是 2026-08-10；
+- 现况：用同一次合并产出的 `Content/Robo/KD-03/Script.bone`（29 骨、28 个非零平移）里**过滤出 15 根变形骨**（去 `root.x`/`Shield.*`/`Weapon_point.*`/`Output*`、剥 `.x` 后缀）重建 `kd-03.bone`，与 `.anim`（15 通道、无后缀）同名同空间；
+- 验收工具：`node Tools/bone_verify.mjs <x.bone> [对照.anim]` —— 判据为"非零平移数""父子世界骨长非零""与动画首帧同姿态骨长偏差 ≈ 0"（重建后实测 **0.0000**）。
+
+### 11.5 权威来源仍是 ANI 母版
+
+`Docs/targets/archived/UKW_PowerUpKit/02_RobotAndAnimation.md` §2.5 定案：绑定矩阵只取 **ANI 母版首帧 HOD**（`MergeFromANI`）。母版 `.ani` 在项目外（历史日志：`…/tool/data/Robo/<机体>/Script.ani`），仓库内只有派生产物；CLI 现已补 `importani <Script.ani> <output_dir>`（照搬 GUI 的 MergeFromANI 流程）供重生成。
+
+### 11.6 已知遗留
+
+- 内联材质没有 `.mat` 路径 → 文档侧 `doc.materialPaths` 为空，属性卡"材质槽"显示 0（实际 8 个），需要时补 `materialNames`；
+- 文档装配路径目前"先提交材质上传、再装配"，一帧级过渡；SceneConstructor 解耦时收敛为"上传完成回调里装配"。
+

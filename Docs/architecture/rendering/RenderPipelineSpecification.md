@@ -672,3 +672,31 @@ SystemRegistry::Register({
 - **影响**：VS 中 `mul(posL, gWorld)=0`、`normalize(mul(N, gWorldInvTrans))=NaN`（RenderDoc 实测 VS 输出全 0/NaN），水体渲染几何塌缩在原点
 - **修复方向**：删除持久 CB；`WaterRenderItemBuilder` 填 CPU 侧 `worldMatrix`/`materialIndex` → FrameSync `Allocate` 上传 → `DrawWater` 绑定地址（对齐 `OpaqueRenderItem.instanceBuffer` 模式）
 - **优先级**：P1（水渲染不可见的直接根因）
+
+---
+
+## 附：2026-12-04 复盘 — 蒙皮链路的"三端对齐"（新增注记，不改动上文）
+
+> 触发问题：材质常量缓冲**已确认上传成功**（RenderDoc 见 8 条 / 768B），但 G-buffer 里角色材质仍不对。根因不在上传，而在"CPU 写的数据字段"与"shader 读的字段"没对齐。
+
+### A.1 断点：`InstanceData.MaterialIndex` 从未写入（CPU 侧）
+
+- `SkinnedRenderItemBuilder` 里 `InstanceData instData = {};` 之后只填了 `World` / `WorldInvTranspose` / `ReceiveShadow` / `ProbeIndex`；
+- `shader` 端 `skinned.hlsl`：`StructuredBuffer<MaterialData> gMaterialData : register(t0, space1);` + `gMaterialData[pin.MatIdx]`，而 `pin.MatIdx` 正是 `InstanceData.MaterialIndex`（布局 offset 128）；
+- 结果：所有蒙皮子网格都读第 0 行材质（`BatchKey` 里其实带了 `materialIdx`，只是没落到实例上）；
+- 对照可用路径：`OpaqueRenderItemBuilder.cpp` 的同一段有 `instData.MaterialIndex = materialIdx;`；
+- 修法：`SkinnedRenderItemBuilder` 在填实例时补该字段（`materialIdx = m_materialManager->GetGPUIndex(slot.material)`，与批键同源）。
+
+### A.2 检查清单（渲染链路任何改动都按此三端过一遍）
+
+| 端 | 要核对的东西 |
+|:--|:--|
+| ① CPU 数据 | 构建器写入的**每个字段**（实例数据/常量缓冲/根常量）是否与 shader 需要的字段一一对应，尤其"新增字段只填了一半" |
+| ② 根签名槽位 | `SetGraphicsRootDescriptorTable(N, …)` 与 shader 的 `register(tK, spaceS)` 是否同一槽（本链路：root 2 ↔ `t0,space1`，在 `SkinnedRenderer::BeginFrameGBuffer` 绑定） |
+| ③ shader 索引来源 | shader 用哪个变量索引数组（`pin.MatIdx` / 根常量 / 批段偏移），该变量的**写端在哪**、值域是否与缓冲行号一致 |
+
+### A.3 `gpuIndex` 行号口径
+
+- 行号 = `MaterialManager::GetGPUIndex(handle)` = `handle.index`；
+- 缓冲行 = `GetGPUMaterialList()` 的 `i`（含空洞，空洞填 `MaterialConstants{}`）→ 二者同为"注册表下标"，所以**只要实例带上行号就能对上**；
+- 反向风险：`GetGPUMaterialList()` 在"零个有效条目"时会返回 1 条全 0 占位（`maxIndex` 初值 0），会被误读成"材质上传了但全 0"——应通过 `GetValidCount()` 判断并跳过上传（详见 `AsyncPipelineResponsibilities.md` 的同日注记）。

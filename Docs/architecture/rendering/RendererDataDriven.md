@@ -1,5 +1,10 @@
 # 渲染器数据驱动与绑定架构（设计定案）
 
+> **现状（2026-12-05，以代码为准）**：分发侧的**场景过滤已取消** ——
+> `EditorRenderBuilderSystems` 的 `sceneFilter` 改为恒真（每会话一个 World，Registry 里的实体本就属于当前会话）；
+> `SceneTagComponent` 已退役。材质槽 → `shaderType` → 桶 → Builder 的骨架不变
+> （见 `RenderPipelineSpecification.md` 的五层模型与 `SubMeshMaterialSlots.md` 的槽位约定）。
+
 > 日期：2026-08-02
 > 状态：📋 设计定案（多轮讨论收敛，实施留待渲染架构重构立项时细化）
 > 关联：`Docs/architecture/rendering/SubMeshMaterialSlots.md`（材质槽）、`EngineOverview.md`（ECS-构建器-渲染器模式）、`FrameResourceManager.md`（帧资源）、`AssetLoaderImprovement.md`（资产加载注册表）

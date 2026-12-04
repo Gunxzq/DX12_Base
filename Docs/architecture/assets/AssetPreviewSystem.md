@@ -1,5 +1,14 @@
 # 资产预览系统 (AssetPreviewSystem) 设计
 
+> **⚠️ 现状（2026-12-05，以代码为准）：本文描述的资产预览链路已被整体拆除。**
+> `AssetPreviewTaskOrchestrator`（含 `ComposeMesh/ComposeMaterial/ComposeTexture` 与
+> `BuildMesh/BuildMaterial/BuildTexture`）、`EditorDocumentManager` 的预览 handler、
+> `SceneEditor::SetNonSceneConstructSink`、`CharacterEditor::OnPreviewConstructReady` **均已删除**；
+> 双击预览类资产（`.dxmesh/.obj/.mat/.dds/.png/...`）现在只记一条"未注册的格式"日志、不产实体。
+> **重新规划的约束**：预览涉及的是**原子资产**（Mesh / Material / Texture），其"描述 + 编排器 + 装配器"
+> 必须自成一套（不得复用场景/角色的构建产物），落点见 `architecture/scene/ConstructPipeline.md` §六。
+> 本文保留为设计历史（离线预览、`PreviewPBRRenderer` 等早已废止的方案）。
+
 ## 概述
 
 统一管理编辑器中的离屏渲染预览需求，覆盖从**文件图标**到**资产缩略图**再到**实时编辑预览**（材质、动画、Shader 连线等）的全部场景。
@@ -381,4 +390,4 @@ struct AnimationPreviewState {
 
 - 参见 `Docs/architecture/editor/Editor.md` 编辑器架构
 - 参见 `Docs/architecture/core/SnapshotSystem.md` 文件变更检测
-- 参见 `Docs/notes/asyncResource.md` 异步资源加载
+- 参见 `Docs/architecture/core/AsyncPipelineResponsibilities.md`（异步加载职责；原引用的 `asyncResource.md` 笔记从未存在）

@@ -1,3 +1,5 @@
+> **状态（2026-12-05 文档整理）：方案已实施，剩余 4 项验收并入 [`TODO.md`](../TODO.md) 的「专项 2 · 阴影」，本文件归档保留为历史。**
+
 # 方向光阴影正交投影跟随方案调整（Shadow Camera Follow Replan）
 
 > **状态（2026-12-03）：✅ 已实施（按"紧凑单级联跟随相机"落地）**——用户定案：方向光投射面积过大
@@ -58,6 +60,13 @@
 4. 验证：相机移动/转动时阴影稳定、盒边缘子网格不再硬切消失（边界淡出配合）
 
 ## 五、验证清单
+
+> **2026-12-03 状态对齐**：以下 4 项是**验收标准**，不是"未实现待办"——实现已按顶部状态落地：
+> `LightManager::SetShadowFollowCamera/GetShadowFollowCamera/ClearShadowCenter`（`LightManager.h:105-108`、
+> `m_shadowDistance` 默认 300→60、`m_shadowFollowCamera` 默认 true）、`LightManager.cpp:617` 的跟随分支、
+> `EditorRenderCullingSystem.cpp:263-267` 的 `ClearShadowCenter() + SetShadowFollowCamera(true) + SetShadowDistance(60)`
+> 与 `[ShadowFit]` 日志、`ShadowRenderItemBuilder::SetShadowCullRadius`。
+> **保留未勾选 = 尚未运行验收**，不代表缺代码。验收判据：`[ShadowFit]` 日志 texel 值 + 相机平移/转动观察阴影稳定。
 
 - [ ] 相机平移：正交盒跟随（阴影内容稳定，仅盒覆盖位置平移）
 - [ ] 相机转动：盒方向不变（光源方向），覆盖位置随观察点平移——边缘子网格阴影平滑

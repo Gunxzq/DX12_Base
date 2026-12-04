@@ -167,3 +167,18 @@ color'  = color*T + fogColor*(1-T) + sunColor*scatter*HG(cosθ,g)*(1-T)*4π
    （2026-12-03 定案）；缺省值 = `FogDesc` 默认值，等价于"编辑器默认雾"；
 4. 体积雾未实现（见 §六），因此**目前没有体积光/光柱**；
 5. 雾参数对 `FogManager` 是单例全局状态，尚未做按场景/区划的局部雾体积。
+
+## 附：`FogConstants.SurfaceParams` 字段语义（2026-12-03 P2-1 更新）
+
+`SurfaceParams` 是 2026-12-03 引入的**显式字段**（取代此前把湿润度/闪电倍率塞进 `CameraPos.w` / `SunDirection.w`
+的借通道），现在三个分量都有确定归属：
+
+| 分量 | 含义 | 数据源（场景文件键） | 消费方 |
+|:--|:--|:--|:--|
+| `.x` | 地表湿润度 0..1 | `sceneEnvironment.weather.wetness` | `lighting.hlsl`（湿地面/积水的前置） |
+| `.y` | 闪电闪光倍率（1.0 = 无） | `sceneEnvironment.weather.lightning`（状态机即时值） | `Fog.hlsl`（雾色/散射提亮）、`LightManager`（方向光倍率） |
+| `.z` | **积水阈值**（smoothstep 下界，越大积水越少） | `sceneEnvironment.weather.puddleThreshold` | `lighting.hlsl` 的积水遮罩 `smoothstep(lo, lo+0.12, noise)` |
+| `.w` | 预留 | — | — |
+
+数据流是单向的：`WeatherManager`（唯一来源）→ `FogManager::SetSurfaceWetness/SetPuddleThreshold`（每帧推送）
+→ `FogConstants.SurfaceParams` → 着色器读取。**不要在着色器里再写死阈值**。

@@ -2,7 +2,7 @@
 
 > 日期：2026-08-05
 > 状态：📋 调研记录（视觉缺陷根因 + 风格化利用思路）
-> 关联：`Docs/effects/WaterRenderingTechniques.md`（水渲染）、`Docs/todos/archived/remaining_issues.md`（待办）
+> 关联：`Docs/architecture/rendering/WaterRenderingTechniques.md`（水渲染）、`Docs/todos/TODO.md`（唯一待办）
 > 背景：city 场景地面出现"体素/马赛克"型光照——每块地面明暗不一致，形似体素游戏。
 
 ---

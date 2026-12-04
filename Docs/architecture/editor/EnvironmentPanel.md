@@ -23,7 +23,7 @@
 |:--|:--|:--|
 | **1. 光照与大气** | 环境光 `ambientLight`（rgb+强度）、天空盒（纹理/horizon 融合）、太阳（只读摘要，编辑仍在光源卡） | 场景 |
 | **2. 雾** | 颜色/密度/start/end/高度基准/高度衰减/高度密度倍率/太阳散射/各向异性/`maxViewDistance`；**第二层高度雾**（密度/falloff/色偏）；**贴地雾**（高度带/密度/噪声尺度/滚动速度） | 场景 |
-| **3. 天气** | 雨（enabled/intensity/fallSpeed/盒尺寸/风角/雨丝长宽/不透明度/淡出）、地表湿润度、闪电（开关/间隔/时长/强度/冷色） | 场景 |
+| **3. 天气** | 雨（enabled/intensity/fallSpeed/盒尺寸/风角/雨丝长宽/不透明度/淡出）、地表湿润度、闪电（开关/间隔/时长/强度/冷色）、**积水阈值**、**镜头雨效**（水滴开关/数量/尺寸/不透明度/湿镜头暗角） | 场景 |
 | **4. 曝光与色调** | `exposure`、`ev`、自动曝光（enabled/key/minScale/maxScale/speedBrighten/speedDarken/deadbandEV/maxStepEV）、`tonemap` operator、`saturation`、`contrast`、`srgbEncode`、`debugOverRange` | **场景（迁移）** |
 | **5. 泛光** | `enabled`、`threshold`、`softKnee`、`intensity`、`upsampleWeight` | **场景（迁移）** |
 | **6. 引擎全局（只读/置灰）** | TAA（blendWeight/sharpen/varianceGamma/normalTol）、SSR coneScale、HDR locked、质量档 | renderer.json（**不迁**） |
@@ -89,6 +89,7 @@ struct HdrDesc {
 | 面板改名 | **✅ 已实施**：`RenderSettingsPanel` → **`EnvironmentPanel`**（文件/类/窗口名 `Environment###Environment`/语言包键 `environment`/`DockWindowId::Environment`） |
 | TAA / SSR 归属调整 | **✅ 已实施**：改为**引擎全局只读展示**（`ImGui::BeginDisabled` + “edit renderer.json”提示），不再提供会“改了却不保存”的编辑项 |
 | 面板新增 雾/天气/光照 分组 | **✅ 已实施（2026-12-03）**：新增 **光照与大气**（环境光 → `LightManager::SetAmbientLight`，自带置脏、上传发生在场景数据同步点）、**雾**（`FogManager::Params` 值拷贝逐项编辑 → `SetParams`，含第二层高度雾与贴地雾）、**天气**（`RainParams`/`SetWetness`/`LightningParams`）；三者均即时生效并按既有四端随场景保存 |
+| 天气进阶参数四端（P2-1） | **✅ 已实施（2026-12-03）**：雾的 `mist*`/`mistLayer*`（8 项）进 `sceneEnvironment.fog`；闪电 / 镜头雨效（水滴数量/尺寸/不透明/暗角）/ **积水阈值** 进 `sceneEnvironment.weather`；面板新增「积水阈值 + 镜头雨效」控件（中英键齐全）；积水阈值经 `WeatherManager → FogManager → FogConstants.SurfaceParams.z → lighting.hlsl` 真正生效 |
 | 环境光的**单向数据流**（2026-12-03 修复） | **✅ 已闭合**：此前每帧从场景描述回灌（`Editor.cpp` 灯光重建块）导致面板改动被立即覆盖。现在：①`LightManager` 自持 `m_ambientLight` 作为**运行期唯一来源**；②`ResetLightData()` 的 `memset` 之后用它回填；③**加载时**由 `SceneConstructor` 注入一次（`sceneEnvironment.ambient`）；④运行中**不再**回灌；⑤导出以 `LightManager::GetAmbientLight()` 为准写回 `sceneEnvironment.ambient` |
 | 归属说明 | 环境光是**运行期自行设置**的参数（API/面板写入），**不参与任何计算推导**；场景文件只承担"加载初值 + 保存快照"两个角色 |
 

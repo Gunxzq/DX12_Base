@@ -4,7 +4,7 @@
 > 状态：📋 调研文档（记录大型引擎水面渲染机制，指导本项目水渲染进阶）
 > 关联：`Docs/architecture/rendering/WaterSystemArchitecture.md`（本项目水系统架构）、
 > `Docs/architecture/rendering/RenderPipelineSpecification.md`（§10.5 数据上传铁律）、
-> `Docs/effects/ScreenSpaceDistortion.md`（特效目录既有文档）
+> `Docs/architecture/rendering/ScreenSpaceDistortion.md`（同目录，2026-12-05 由 `effects/` 并入）
 > 背景：本项目水渲染已打通（程序化网格 + Water 材质槽 + FrameSync 上传 + Transparent 阶段），
 > 待解决：水面高度越过地形（MPD `#WaterY=-0.5` 参数丢失）、岸线硬边、区域内波浪差异化。
 

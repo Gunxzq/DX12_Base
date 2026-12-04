@@ -299,6 +299,6 @@ Muzzle       →  无子网格（纯挂点）     —    ← 开火特效附着
 
 - `Docs/architecture/rendering/SubMeshMaterialSlots.md` — 材质槽系统详细设计（Step 0→3）
 - `Docs/architecture/scene/RelationshipModel.md` — 实体关系模型（含 socket 挂载）
-- `Docs/targets/UKW_PowerUpKit/06_SubMeshPipeline.md` — UKW 部件合并管线
-- `Docs/targets/UKW_PowerUpKit/02_RobotAndAnimation.md` — AssetTool 导出结论（快照已并入删除）
+- `Docs/targets/archived/UKW_PowerUpKit/06_SubMeshPipeline.md` — UKW 部件合并管线
+- `Docs/targets/archived/UKW_PowerUpKit/02_RobotAndAnimation.md` — AssetTool 导出结论（快照已并入删除）
 - `Docs/architecture/animation/SkinnedAnimation.md` — 蒙皮动画系统设计

@@ -296,3 +296,110 @@ FIFO），帧 N 的 PrePass 读 gAppend 时，内容天然是帧 N-1 CS_Culling 
 - Vovan675/RenderingEngine / Thefefe/orbit / Eichenherz/HellTech-Engine / Unity VirtualMesh：
   两趟 HiZ + meshlet + SPD 降采样（Granite hiz.comp）共性参考
 - 本项目：`CullingBlueprint.md` §6/§7、`CullingPipeline.md`、`AdaptiveFarPlane.md`、`BugFix_L2c_InstanceCulling_ContentCorruption.md`
+
+---
+
+## 附录：静止物体"1 帧有 1 帧无"——早期 HZB 自遮挡隔帧互剔（2026-12-03 修复）
+
+**现象**：小物体（如 1m 立方体）在画面中**逐帧交替显隐**；**仿真暂停、场景完全静止时同样复现**
+（因此与物理、ECS 更新时序无关）；非物理系统表现正常。
+
+**机理**（朴素两趟 HZB 的固有缺陷）：
+
+1. 早期 HZB = **上一帧** Opaque 后构建的深度链，本帧 `PrePass` 剔除直接消费；
+2. 静止物体在上一帧**写入了自己的深度** → 本帧遮挡测试里 `hzbOccluder`（足迹 2×2 采样取 min = 最远面）
+   等于该物体自身表面深度，`objNear`（8 角点最近深度）与之**相等**；
+3. 原判定 `objNear <= hzbOccluder` 在**相等时也判剔除** → 本帧物体被剔 → 本帧 HZB 里没有它 →
+   下一帧采样到更远背景 → 可见并重新写入 HZB → 再下一帧又被剔 → **稳定 2 帧振荡**。
+
+物体越小、离相机越远（投影足迹只剩 1~2 像素、4 个采样落在同一像素）越容易触发 —— 正好是"小立方体"的场景。
+
+**修复**（`Shaders/InstanceCulling.cs.hlsl` `HZBOcclusionTest`）：
+
+```hlsl
+// 要求"明显更远"才剔除：相等/差一 ULP 一律保留（保守方向）
+const float kOcclusionBias = max(1e-5f, hzbOccluder * 1e-4f); // Reversed-Z：相对 bias + 绝对下限
+if (objNear < hzbOccluder - kOcclusionBias)
+    return true; // 完全被挡 → 剔除
+```
+
+- 方向安全性：bias 让 `hzbOccluder` 更小（更远）→ 只会**更保守**，不会增加漏画；
+- 代价：真正"刚好被挡"的极薄遮挡情况会多画一帧，可忽略。
+
+**后续可选强化**（未实施，按需）：
+
+1. 采样足迹外扩 1 像素（更保守，代价是遮挡收益略降）；
+2. 遮挡**历史滞回**：只有连续 N 帧都被挡才真剔（UE 类做法，彻底消除振荡，但会多 1 帧延迟）；
+3. 对极小投影面积（< 2×2 像素）直接跳过遮挡测试（这类物体遮挡收益本来就接近 0）。
+
+**验证**：静止小物体长时间不再逐帧闪烁；RenderDoc 里该物体的 `InstanceCount` 相邻帧恒定（不再 0/1 交替）；
+相机运动时遮挡收益与修复前一致（被大遮挡物完全挡住的物体仍被剔除）。
+
+### 剔除链路逐帧诊断开关（2026-12-03）
+
+如果仍疑似"隔帧翻转"，先用日志把"哪一步开始翻"定下来，比猜快得多。
+诊断代码在 `EditorFrameAccumFlatten`（`EditorRenderBuilderSystems.cpp`，FrameSync 阶段 worker system）。
+
+| 环境变量 | 作用 |
+|:--|:--|
+| `DX12_CULL_DIAG=1` | 前 600 帧**逐帧**输出一行 `[CullDiag]`；之后停止 |
+| `DX12_CULL_DIAG=2` | 持续输出（长时间观察用，注意日志体积） |
+| `DX12_CULL_DIAG_ENTITY=<entity句柄>` | 额外探测该实体本帧是否在**粗筛候选**里（`inCoarse=0/1`） |
+
+行格式与判读：
+
+```
+[CullDiag] f=… coarse=… | op cull=… cmd=… inst=… | bb cull=… inst=… | sd cull=… | total cull=… cmd=… segs=… | probe=… inCoarse=…
+```
+
+| 字段 | 含义 | 翻转说明什么 |
+|:--|:--|:--|
+| `coarse` | 粗筛候选实体数（`m_octreeCoarse`，相机/光源移动才重建） | 翻转 → 粗筛输入/相机视锥层面（本引擎静止时复用，不应变） |
+| `op cull/cmd/inst` | 不透明构建器本帧 CullData 条数 / 间接命令数 / 实例数 | 翻转 → 构建器侧（桶消费/逐实例剔除/实例收集） |
+| `bb …` / `sd …` | 公告牌 / 阴影构建器对应计数 | 用于排除派生段干扰 |
+| `total …` / `segs` | 合帧后总量与段数 | 翻转 → 段表/批次表拼接 |
+| `inCoarse` | 指定实体是否在粗筛候选 | 与自身帧序对照，直接看"该实体哪一帧丢了" |
+
+**自动奇偶告警**：诊断块同时跟踪 `coarse / opCullData / opInstances / totalCmds` 四个指标，
+若出现 `A/B/A/B` 交替且连续 30 帧，会直接打印：
+
+```
+[CullDiag][PARITY] <指标名> 隔帧翻转 A=… B=…（连续 30 帧）——该步就是闪烁源
+```
+
+告警会点名步骤（每个指标最多 3 次），据此把范围从"渲染全链路"缩到"某一步"。全零链路（如本场景无阴影）不会误报。
+
+### 追加两道保守化（2026-12-03，针对"小物件仍闪"）
+
+在 `HZBOcclusionTest` 里、选 mip 之前：
+
+```hlsl
+// ① 极小投影（< 3×3 像素）直接跳过遮挡测试：4 个采样点几乎全落在自身像素 → 自遮挡误剔；遮挡收益≈0
+if ((maxPx.x - minPx.x) < 2 || (maxPx.y - minPx.y) < 2) return false;
+
+// ② 采样足迹外扩 1 像素：更容易落到盒外背景/更远面，降低"4 采样全命中自身深度"概率
+minPx = max(minPx - int2(1,1), int2(0,0));
+maxPx = min(maxPx + int2(1,1), int2(gScreenSize) - int2(1,1));
+```
+
+配合已有的 `kOcclusionBias`（相等/差一 ULP 一律保留），遮挡判定整体偏保守；代价是极薄遮挡情况多画一帧。
+
+> **✅ 已验证（2026-12-03，用户实测）**：上述 bias + 两道保守化（极小投影跳过、足迹外扩 1 像素）合入后，
+> `physics_test` 的立方体不再逐帧闪烁；暂停/播放/拖动均正常。
+
+### 与 TAA 的边界（排查结论，2026-12-03）
+
+- **TAA 不会自己丢内容**：`Taa.cs.hlsl` 里 `result = current` 起步，历史只在 depth/normal/SSR 三重门通过时按 `gBlendWeight` 混入；
+  `m_history[2]` ping-pong 的读写索引、`GetResultSRV()`（跟随 `m_writeIndex`）、两块 SRV/UAV 创建都正确；
+- **LDR 段 t0 绑 `TAA_History{N}` 是设计如此**（TAA 结果就落在 history ping-pong 的当前块），不是绑定错误；
+  真正要注意的是：**TAA 若某帧 early-return（输入缺项）**，消费者仍会绑到最后一次写出的 history（`m_writeIndex` 不翻转）→ 画面变成陈旧内容；
+- `SceneColor` / `G-buffer` 在 `WindowFrameResources` 里都是**单块** `ResourceSlot`（非每帧多块）→ Lighting 输出与 TAA 输入同帧同资源；
+- 因此"丢物体"只可能来自 TAA 的**输入**：Opaque 的 G-buffer 写入由剔除 CS 写回的间接参数驱动
+  （`EditorRenderPipelineSystems.cpp:181` `DrawInstancedGBufferIndirect(cmd, drawCommandsUAVRes, …)`）。
+
+**RenderDoc 判定顺序**（缺失帧）：
+
+1. 看 G-buffer（albedo / normal）；立方体**不在** G-buffer → 问题在剔除/绘制（跳到 2）；**在**→ 问题在 Lighting/TAA（跳到 4）；
+2. 看剔除 Dispatch 之后 `DrawCommandsUAV` 里该命令的 `InstanceCount`：为 0 → CS 剔除把它剔了（用 `DX12_DISABLE_HZB_OCCLUSION=1` 二分）；
+3. `InstanceCount` 正常但仍未画 → 查 `compactListAddr` 段偏移与 `gStartInstance`（命令签名 CONSTANT）是否同源；
+4. 在 TAA pass 的 `gCurrentColor`（t0）里看立方体：没有 → Lighting 输出缺（回 1/2）；有但输出缺 → TAA 参数/重投影。

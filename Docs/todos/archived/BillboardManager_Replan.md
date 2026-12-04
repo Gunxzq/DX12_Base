@@ -1,3 +1,5 @@
+> **状态（2026-12-05 文档整理）：位置纹理路线已作废（反模式），按新方向重判后的待办并入 [`TODO.md`](../TODO.md) 的「专项 3 · 公告牌」；本文件归档保留为历史（含作废判定依据）。**
+
 # BillboardManager Replan（公告牌管理器后续待办）
 
 > 2026-08-15 会话定案：公告牌复合资产序列化已落地（Schema + 复合资产 JSON + 位置纹理 DDS），
@@ -61,6 +63,27 @@
 >      位置按 quaternion×scale 叠加。**实体数 6854 → 15226**（+2093×4）；彻底解法属 P3 实例化。
 >    - 校验：billboard **12139**、仍走网格的树 **0**；源文件未改（产物 `City.scene.billboard.json` 待替换）；
 >      源文件自带 1 个重复 `persistentId`（`0000000000001be9`），非本次引入。
+
+## 逐条状态（2026-12-03 对齐，避免继续按作废路线派工）
+
+| 条目 | 判定 | 说明 |
+|:--|:--|:--|
+| P1 · 新开终端确认 node 可用 | 🗑 前提失效 | 位置纹理产线不再需要，该自检与本方向无关 |
+| P1 · node 重写树序列化脚本（生成复合资产 + 4 张位置纹理 DDS） | ❌ 作废 | "矩阵存纹理 + 着色器解码"已判反模式（带宽放大/走不了实例缓冲/难调试） |
+| P1 · 输出与 perl 版一致（`*_pos_row0~3.dds`） | ❌ 作废 | 产物形态不再存在 |
+| P1 · DDS `RGBA32F` 读取支持 | ❌ 作废 | 数据纹理只承载灰度/高度图，由 CPU/离线工具消费 |
+| P1 · 位置纹理采样接口（GS 采样 4 行重组矩阵） | ❌ 作废 | 矩阵走实例缓冲（`StructuredBuffer<BillboardInstanceData>`，t12 space1） |
+| P1 · 数据纹理设置（禁压缩/过滤/mipmap） | ❌ 作废 | 无数据纹理依赖 |
+| P2 · 复合资产加载（`billboardGroups` + `positionTexture[4]`） | 🔁 重写 | 保留"复合资产 + 组级参数（宽/高、mode、castShadow、instanceCount）"概念；**去掉 `positionTexture[4]`**，数据形态改实例缓冲 |
+| P2 · 可见性剔除（Compaction） | 🔁 重写 | 思路有效：CS 视锥判定 → `AppendBuffer` 存活 ID → 间接绘制 `DrawInstanced(0, 存活数)`；**载体改为实例缓冲 + 紧凑实例缓冲**（原 4×`RWTexture2D<float4>` 目标作废） |
+| P2 · GS XCross 采样衔接 | ❌ 作废 | 现行实现是 **VS 展开**（已替换 GS），且位置纹理路线作废 |
+| P2 · `sceneEnvironment` 内嵌 `billboardGroups` | 🔁 待确认 | 内嵌位置仍合理；需按实例缓冲数据形态重新定义字段 |
+| P2 · 大纲视口（纹理反序列化数据视图） | 🔁 重写 | 数据视图改为**组件/实例数据视图**，不再反序列化纹理 |
+| P2 · 选中 → 属性卡（临时实体化，双向回写纹理） | 🔁 重写 | 临时实体化 + 复用属性卡仍可行；"回写纹理"改为回写组件/实例数据 |
+| P2 · 按 `EditorPanelSystem` 模式接入 | ✅ 沿用 | 面板体系已定案（`IEditorPanel` + Dock + 语言包），此条无需改动 |
+| P3 · City 树 → 公告牌复合资产（移出实体系统） | ⚠️ 部分完成 | 2026-12-01 已按**组件标签**迁移（A 阶段过渡形态，见下文"补充"）；"资产化 / 移出实体系统"仍未完成 |
+| P3 · 树 `castsShadow=false` 保持 | ✅ 已满足 | 现行数据已设，无需动作 |
+| （现行实现参考） | — | `ShaderType::Billboard` 材质路由 + `BillboardComponent` + 单槽 `RenderSlot` + **VS 展开** + 实例缓冲；详见 `../architecture/rendering/BillboardSystemArchitecture.md` |
 
 ## 待办列表
 

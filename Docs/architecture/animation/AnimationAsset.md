@@ -129,6 +129,18 @@ AssetTool anim2clip <model_anim.fbx> <output_dir> [--clip name1,name2]
   └─ 输出摘要：N 个剪辑、每剪辑通道数/键帧数
 ```
 
+> ⚠️ **代码实测差异（2026-12-03 核对）**：上面第 3 步里的"**坐标系翻转 Z（右手 → 左手 Y-up）**"**代码里并没有实现**——
+> `AssetTool/Core/AnimClipConverter.cpp` 用 `importer.ReadFile(fbxPath, 0)`（无 `aiProcess_ConvertToLeftHanded` 等任何
+> 数值转换 flag），随后把 `position/rotation/scale` **原样**写进 `.anim`；`FbxMeshConverter` 侧同样只有
+> `aiProcess_Triangulate | aiProcess_GenNormals`。**结论：`anim2clip` 的产物只保证"格式/结构"正确
+> （去 `_bone`、滤 `_end`、键帧合并、时长/帧率），不保证"空间"正确。**
+>
+> 判定基准不是 FBX，而是 **`.bone` 的绑定空间**（蒙皮 = `offset × toRoot`，`offset = inverse(bindWorld)`，
+> 由 HOD 管线导出，根骨 `Body_d` 带 `scale=[1,−1,1]` → 其世界矩阵 `det = −1`）。
+> 判据：把动画 locals 按 `local × parentWorld` 累乘，得到的 `det` 必须与 bind 相同（−1）；
+> `frames.txt` 原样累乘是 **+1**（手性相反）→ 必须在**根骨**补镜像（等价于 `scale.y = −1`）。
+> 详见 `AnimationViewport.md §7.7`。
+
 ### 4.4 与骨骼名匹配
 
 `.anim` 的 `bone` 名 = `.bone` 的 `BoneNames[i]`（同名同序约定）。AnimLoader 加载时：

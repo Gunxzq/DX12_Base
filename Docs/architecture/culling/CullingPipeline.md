@@ -1,5 +1,13 @@
 # 实例剔除系统架构（Instance Culling System）
 
+> **现状（2026-12-05，以代码为准）**：
+> ① **实体级场景标签已退役** —— `SceneTagComponent` 删除后，渲染分发谓词改为**恒真**
+> （`RenderSlotCache::Dispatch / DispatchAll` 仍接收谓词但传恒真），剔除/大纲/导出/光源采集均不再按 `sceneId` 过滤；
+> ② **剔除层不再承载 sceneId** —— `CulledSet::Entry::sceneId`、`CulledSet::GetEntitiesByScene`、
+> `SpatialHashGrid::AddEntity(..., sceneId, ...)` 均已删除，条目退化为 `entity + worldBounds`；
+> ③ 隔离改由**每会话一个 World/SceneManager**（`EditorDocs::SessionRegistry`）承担。
+> 本文下方关于管道骨架、段表、HZB、阴影段的描述仍有效。
+
 > 日期：2026-08-10
 > 状态：⚠️ 部分过时（管道/生产者边界框架仍有效；桶接口 `GetBucketMapSRV`/`GetBucketOffsets` 等
 > 随 2026-08-18 无桶流程废弃——现行中间层接口 = `SetCullData` + `SetSegmentTables` 两张段表）

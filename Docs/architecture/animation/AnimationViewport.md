@@ -207,6 +207,127 @@ struct AnimationViewportState {
 
 ---
 
+## 七点五、P0 实施记录：能播放 + 材质槽驱动（2026-12-03）
+
+> 用户定案：**先做到"能播放"**（`.character` 为准）＋**预览从材质槽系统衍生**（不再走 legacy 单色预览），且必须带骨骼/蒙皮。
+
+### 7.5.1 `.character` 入口（复合资产为准）
+
+| 项 | 实现 |
+|:--|:--|
+| 扫描 | `ScanAssets()` 新增 `.character`（`Content/Models` 递归）→ `m_characterPaths`，日志追加 characters 计数 |
+| 入口 | 工具栏最左新增 **Character** 下拉（`##AnimCharacter`）→ `LoadCharacter(index)` |
+| 解析 | `ParseCharacterFile()`（`CharacterLoader`）→ dependencies（Mesh/Skeleton/Material×N/Animation×N）+ `clipNames[]` + `defaultClip` |
+| 装配 | 按依赖顺序 `LoadMeshFromPath` / `LoadSkeletonFromPath` / `LoadSubMeshMaterials` / `LoadClipFromPath`（原 index 版函数保留为薄封装） |
+| 播放 | 选 `defaultClip`（按 `clipNames` 顺序匹配）→ 加载成功即 `m_isPlaying = true`、`timePosition = 0` |
+
+### 7.5.2 预览渲染：材质槽驱动（替换 legacy 单色路径）
+
+**旧模式**（本次不采用）：`PreviewPBRRenderer` 是材质槽体系出现前的单 PSO/单色预览，蒙皮着色靠 `gBaseColor` 常量。
+
+**新模式**：`preview_skinned.hlsl` 与 `SkinnedRenderer` 的槽位语义对齐（`Engine/Renderer/Pipeline/SkinnedRenderer.cpp` 同构）：
+
+| 根参数 | 内容 | 可见性 |
+|:--|:--|:--|
+| 0 | `b0` PreviewCB（viewProj / lightDir / lightColor / **materialIndex**） | ALL |
+| 1 | `t0,space1` **材质缓冲** MaterialData（DescriptorTable） | PIXEL |
+| 2 | `t0,space2` **共享纹理堆**（无界数组 DescriptorTable） | PIXEL |
+| 3 | `t13,space1` **骨骼矩阵**（Root SRV） | VERTEX |
+
+- 静态采样器：`s0` point、`s1` linear（与引擎约定一致）；
+- PS：`gMaterials[gMaterialIndex]` 取 BaseColor/Ambient/Emissive；`BaseColorTexIndex != 0xFFFFFFFF` 时采样 `gTextureMaps[...]`（`NonUniformResourceIndex`）；
+- 绘制：**逐子网格**（`mesh->subMeshes[i].startIndex/indexCount/startVertex`），每个子网格用自己的材质 GPU 索引；
+- 材质来源：`.mat` → `AssetManager::Load` → `AssetResult.materialHandle` → `MaterialManager::GetGPUIndex()`（异步，落到 `m_subMeshMaterialIndices[slot]`，未就绪时用 0 = 默认材质占位）；
+- CB 大小：112B（`64 + 16 + 16 + 4 + 12`），C++ 侧 `static_assert` 与 HLSL 严格对齐。
+
+### 7.5.3 现状与后续
+
+- ✅ 已有能力：资产扫描、`.bone`/`.anim` 加载、CPU 骨骼采样（clip 插值 → 层级累乘 → `BoneOffsets × toRoot`）、骨骼缓冲上传、播放控制条、骨骼线框；
+- ⚠️ 仍保留 legacy：**非蒙皮静态帧**分支继续用 `PreviewPBRRenderer`（单色）——按定案后续应同样收敛到材质槽（用 `.character` 的材质逐子网格绘制）；
+- ⏳ 未做：动画状态机（JSON 状态图）、挂点消费 System、Game 端 `AnimationAdvancer`、时间轴/曲线编辑（不做——美术工具职责）。
+
+### 7.5.4 验证清单
+
+1. 打开动画面板：Character 下拉能列出 `Content/Models/KD-03/KD-03.character`；
+2. 选中后日志依次出现 `Character parsed → Mesh loaded (skinned=true) → Skeleton loaded → Material slot N = … → Clip loaded`，且自动开始播放；
+3. 画面里角色**姿态随时间变化**（蒙皮生效；若只动不"变形"说明骨骼缓冲未绑定）；
+4. 逐部件颜色不同（8 个材质槽颜色各异，而非单一灰色）；
+5. 骨骼线框与网格贴合；Seek 拖动时姿态跟随；Speed/Loop 生效。
+
+## 七点六、回归 ECS：上下文门控 + 原子化场景（2026-12-03）
+
+> 定案：不设计专用 Preview 渲染器——复合资产（JSON）一律"视为场景"走标准延迟管线；
+> "system 条件"的真实含义是**上下文决定「剔除」与「各类 PASS」是否开启**。预览只需 **G-buffer → Lighting → LDR → UI**。
+
+**已完成（步骤 1）**：`Engine/Scheduler/RenderContext.h` 定义 `EditorScene/Preview/Game` 三档 profile
+（`passMask` + `cullingEnabled` + `shadowsEnabled`）；`FrameDriver::SetRenderContext()` 生效，
+`ExecuteRenderPhase()` 按 `passMask` 跳过未开启阶段（**默认全开 = 与改造前完全一致**）；
+`EditorOctreeCulling` 读 `IsCullingEnabled()`、`EditorBuildShadow` 读 `IsShadowsEnabled()`。
+
+**已完成（步骤 2 第一增量）**：`SkeletonData::ComputeFinalTransformsWithClip(skeleton, clip, t, out)`
+统一"clip → 层级 → 偏移 → 转置"合成，面板已改用，未来 `AnimationAdvancer` 复用同一份。
+
+**待办**：
+
+| 步骤 | 内容 | 触达点 |
+|:--:|:--|:--|
+| 2 | `AnimationAdvancer`（AlwaysRun/LateUpdate）：推进 `SkinnedComponent.timePos` → 采样 → 写 `Skinning` 环形缓冲 → 写 `boneBufferAddress` | `Components/Animation.h`、`frame_resource.json`、新 system |
+| 2 | ✅ **已完成** `SkinnedRenderItemBuilder` 接线：Editor 新增 `m_skinnedBuilder/m_skinnedRenderer/m_skinnedQueue`；`EditorBuildSkinned`（PreRender/Worker，消费 "skinned" 桶）→ Opaque 阶段 `SkinnedRenderer::DrawGBuffer` 画进 G-buffer；构建器输入（视锥/相机/LOD/桶缓存）在 BuilderUpload 挂载 | `Editor.h/.cpp`、`EditorRenderBuilderSystems.cpp`、`EditorRenderPipelineSystems.cpp` |
+| 2 | `.character` 装配进场景 World（原子化场景）：`CharacterData` → `MeshComponent + RenderSlotComponent + SkinnedComponent`，主场景/预览场景同一路径 | `SceneConstructor`、`EntityDesc.character` |
+| 3 | ✅ **已完成** 数据：`Tools/anim_frames2anim.mjs` 把 `Content/Robo/KD-03_fbx_test/KD-03_anim_frames.txt`（每帧每骨骼局部矩阵）转成 **65 个 `.anim`** → `Content/Animations/`；`.character` 引用的 8 个剪辑（stand/walk/jump/land/fly_up/fly_stop/lstep/rstep）全部就位（各 15 通道），TRS 分解往返误差 5.25e-7（float32 级别）。**未走 AssetTool `anim2clip`**——该工具需先编译，`frames.txt` 已是等价数据 | `Tools/anim_frames2anim.mjs` |
+
+**验证（步骤 1 立即可验）**：默认启动与改造前一致；临时切 `Preview` 后 RenderDoc 只见 Opaque/Lighting/LdrProcess/UI
+（阴影、SSAO、SSR、TAA、FSR、剔除 dispatch 均不出现），且粗筛日志不再打印。
+
+## 七点七、动画"错误 + 材质丢失"两个根因（2026-12-03，已修）
+
+### 7.7.1 动画错误 = **根骨手性（镜像）未对齐**
+
+坐标系约定见 `AnimationAsset.md §二`（.anim 存**引擎空间 Y-up 左手系**局部 TRS，转换由工具链负责）、
+`02_RobotAndAnimation.md §6.2`（统一公式：`Body_d 偏移修正 → 层级累乘 → Ry180°`）。
+
+实测判别（脚本 `Tools/anim_space_probe.mjs` + 手性检查）：
+
+| 数据 | 根骨累积世界 `det` | 说明 |
+|:--|:--|:--|
+| `.bone` 绑定（`Body_d` scale=[1,−1,1]） | **−1** | 绑定空间是**镜像**的 |
+| `frames.txt` 局部矩阵（原样累乘） | **+1** | 与绑定**手性相反** → 动画翻转/错乱 |
+
+**修法**：生成 `.anim` 时对**根骨**（`parentIndex < 0`）的 keyframe 做 `scale.y = −scale.y`。
+因为引擎 `SkeletonLoader` 的 `XMMatrixAffineTransformation(S,Q,P)` 里 scale 是**列缩放**，
+`scale.y=−1` 恰好镜像第 1 列 —— 与 `.bone` 里 `Body_d` 的 `[1,−1,1]` 完全等价。
+（`Tools/anim_frames2anim.mjs` 已内置；重生成后根/末骨 `det=−1`，与绑定一致。）
+
+> 已验证：生成值经**引擎口径重建**（同 `XMMatrixAffineTransformation` 语义 + 行向量累乘）与源矩阵误差 ~1e-6，
+> 说明 TRS 分解本身没问题，问题只在**手性**。
+
+### 7.7.2 材质丢失 = **手搓材质注册跳过了纹理解析**
+
+`SceneConstructor` 早先为 `.character` 直接 `ParseMaterialFile + MaterialManager::RegisterMaterial`：
+只填了 baseColor/metallic 等**值**，**没有解析 textures 路径到 SRV 索引**（那是 `MaterialLoadTask` 的职责）
+→ 角色只剩纯色，"材质丢失"。
+
+**修法**：材质统一走 `AssetManager::Load(".mat")`（→ `MaterialLoadTask`：解析 + 纹理解析 + 注册 + 缓存），
+并用**计数栅栏**（材质 N 个 + 网格 1 个）在全部完成后一次性建 `RenderSlotComponent`（槽位 `shaderType=Skinned`）
++ `MeshComponent` → `RenderSlotCache::MarkDirty()`；回调均在主线程，ECS 写入安全。
+
+### 7.7.3 日志查点（下轮排查直接看这几条）
+
+| 日志 | 含义 |
+|:--|:--|
+| `Character '…' slot#N: materialHandle.index=… valid=1 gpuIndex=…` | 逐槽材质句柄（**valid=0 就是材质没加载成功**） |
+| `Character '…' assembled: slots=8/8 valid, clip='…'` | 装配完成；`valid` 数 < 槽位数说明部分材质失败 |
+| `[MaterialLoadTask] RegisterMaterial done: handle=valid` × N | 材质解析/注册成功（之前这里全是 `FAILED to parse` = 相对路径问题） |
+| `[AnimationViewport] Material slot N = … (gpuIndex=…)` | 动画面板路径的材质槽 |
+
+### 7.7.4 验证清单
+
+1. 重新编译；加载带 `character` 的目标：日志出现 `slots=8/8 valid`，且无 `FAILED to parse`；
+2. 角色**不再是纯色**（8 个材质槽各带自己颜色/贴图）；
+3. 播放 `stand/walk` 姿态方向正确（不再镜像翻转）；对比原 `.x`/社区工具姿态一致；
+4. 切换剪辑（`robo_stand_1` → `robo_walk01_2`）：切帧平滑、无肢体反折；
+5. 保存再重载：`skinned` 块（skeletonPath/clipPath）原样往返。
+
 ## 八、相关文档
 
 - `Editor.md` §2.5 — 多堆隔离（EditorViewport 堆）
