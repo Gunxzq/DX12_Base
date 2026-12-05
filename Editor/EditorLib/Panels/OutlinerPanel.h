@@ -13,7 +13,11 @@ class SceneManager;
 namespace DX12Engine::Boot {
 class GameContext;
 }
-class EditorSceneManager;
+class SceneEditor;
+// 文档模型（容器化 P2）：大纲容器按"当前文档"切换内容 —— 仅取指针，前向声明足够
+namespace EditorDocs {
+class EditorDocumentManager;
+}
 
 // ========================================================================
 // OutlinerPanel — 编辑器场景大纲面板
@@ -21,7 +25,7 @@ class EditorSceneManager;
 // 职责：
 //   - 显示场景中所有实体列表（层次结构）
 //   - 管理实体选中状态
-//   - 通过 EditorSceneManager 访问场景数据
+//   - 通过 SceneEditor 访问场景数据
 //   - 提供 Outliner 焦点状态供输入上下文切换
 // ========================================================================
 
@@ -50,9 +54,15 @@ public:
     void InitializeContext(DX12Engine::Boot::GameContext *context);
 
     // ── 设置场景管理器引用（由 Editor 传入） ──
-    void SetEditorSceneManager(EditorSceneManager *mgr) { m_editorSceneMgr = mgr; }
+    void SetSceneEditor(SceneEditor *mgr) { m_sceneEditor = mgr; }
 
-    // ── 场景切换后恢复选中状态（由 EditorSceneManager 在场景构造完成后调用） ──
+    // ── 数据模型（容器化 P2，2026-12-03）：大纲是容器，"打开什么就展示什么" ──
+    //   Character 文档 → 展示**骨骼层级**；否则展示场景实体树。
+    void SetDocumentManager(EditorDocs::EditorDocumentManager *dm) { m_docMgr = dm; }
+    int GetSelectedBoneIndex() const { return m_selectedBoneIndex; }
+    void SetSelectedBoneIndex(int idx) { m_selectedBoneIndex = idx; }
+
+    // ── 场景切换后恢复选中状态（由 SceneEditor 在场景构造完成后调用） ──
     void RestoreSelection(uint64_t persistentId);
 
     // ── 实体选中（统一从 EditorLayout 读取，通过回调写入） ──
@@ -80,7 +90,12 @@ private:
     DX12Engine::Boot::GameContext *m_context = nullptr;
 
     // 编辑器场景管理器引用（由 Editor 持有，不拥有所有权）
-    EditorSceneManager *m_editorSceneMgr = nullptr;
+    SceneEditor *m_sceneEditor = nullptr;
+
+    // 文档管理器（容器化 P2：资产文档 → 骨骼层级；不拥有所有权）
+    EditorDocs::EditorDocumentManager *m_docMgr = nullptr;
+    int m_selectedBoneIndex = -1;                 ///< 选中的骨骼索引（资产文档模式）
+    void DrawBoneTree();                          ///< 骨骼层级树（大纲容器 · 资产模式）
 
     // 选中实体回调（由 Editor 注册，统一写入 EditorLayout）
     std::function<void(DX12Engine::ECS::Entity)> m_selectEntity;

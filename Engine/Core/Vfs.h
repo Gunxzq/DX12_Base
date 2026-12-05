@@ -172,12 +172,6 @@ inline std::string Resolve(std::string_view ref, std::string_view base = {}) {
     return Detail::ResolveVirtualLocked(virtualPath);
 }
 
-/// 强制按虚拟路径解析（跳过规则 1/3；诊断与自检用）。
-inline std::string ResolveVirtual(std::string_view virtualPath) {
-    std::shared_lock lock(Detail::MountLock());
-    return Detail::ResolveVirtualLocked(std::string(virtualPath));
-}
-
 /// 以**虚拟根**为基准解析：等价旧 `Root + 相对路径` 口径（本项目虚拟根 = 项目根）。
 ///   与 `Resolve` 的差别只在规则 2 的判定放宽：不带前导 '/' 的相对串也直接进挂载表，
 ///   因为调用方传的本就是"相对虚拟根"的路径（如 `Content/Textures/x.dds`、`Content/Renderers/a.json`）。

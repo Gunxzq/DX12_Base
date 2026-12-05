@@ -222,6 +222,25 @@ void EnvironmentPanel::Draw(float deltaTime) {
             RowFloat("env_lightning_max", "  Max interval (s)", "##env_lightning_max", &lightning.maxInterval, 0.5f, 1.0f,
                      300.0f, "%.1f");
         }
+        // 积水阈值（2026-12-03 P2-1）：光照 PS 的 smoothstep 下界，越大积水越少
+        float puddle = weatherMgr.GetPuddleThreshold();
+        if (RowFloat("env_puddle", "Puddle threshold", "##env_puddle", &puddle, 0.01f, 0.0f, 0.95f, "%.2f"))
+            weatherMgr.SetPuddleThreshold(puddle);
+
+        // 镜头雨效（2026-12-03 P2-1）：水滴贴片 + 湿镜头暗角；数据在同一 WeatherManager 里随场景保存
+        ImGui::SeparatorText(S("env_lens", "Wet lens & drops"));
+        auto &lens = weatherMgr.GetMutableLensParams();
+        RowCheckbox("env_lens_enabled", "Drops on lens", "##env_lens_enabled", &lens.enabled);
+        if (lens.enabled) {
+            float count = static_cast<float>(lens.count);
+            if (RowFloat("env_lens_count", "  Drop count", "##env_lens_count", &count, 1.0f, 0.0f, 256.0f, "%.0f"))
+                lens.count = static_cast<uint32_t>(count < 0.0f ? 0.0f : count);
+            RowFloat("env_lens_size", "  Drop size (NDC)", "##env_lens_size", &lens.size, 0.002f, 0.005f, 0.3f, "%.3f");
+            RowFloat("env_lens_opacity", "  Drop opacity", "##env_lens_opacity", &lens.opacity, 0.01f, 0.0f, 1.0f, "%.2f");
+            RowFloat("env_lens_vignette", "  Wet vignette", "##env_lens_vignette", &lens.vignette, 0.01f, 0.0f, 1.0f,
+                     "%.2f");
+        }
+
         ImGui::TextDisabled("%s", S("env_weather_note", "Saved with the scene (sceneEnvironment.weather)."));
     }
 

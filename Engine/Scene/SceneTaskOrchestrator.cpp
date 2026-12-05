@@ -2,7 +2,6 @@
 #include "Background/GeometryProceduralTask.h"
 #include "Background/MaterialLoadTask.h" // ParseMaterialFile（同步解析 .mat → MaterialData）
 #include "Boot/GameContext.h"
-#include "Core/Vfs.h" // 路径统一解析（虚拟根 = 项目根，2026-12-05）
 #include "Logger/Logger.h"
 #include "Renderer/Core/LODSystem.h"
 #include "Renderer/Effects/AutoExposure/AutoExposureManager.h" // 场景 sceneEnvironment.hdr.autoExposure → 自动曝光参数

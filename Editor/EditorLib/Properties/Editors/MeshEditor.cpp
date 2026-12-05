@@ -6,17 +6,17 @@
 #include "Renderer/Core/LODSystem.h"
 #include "Renderer/PipelineLayer/RenderSlotCache.h"
 #include "Resource/AssetManager/AssetManager.h"
-#include "Scene/EditorSceneManager.h"
+#include "Editors/SceneEditor/SceneEditor.h"
 #include "ThirdParty/imgui/imgui.h"
 
 namespace DX12Engine::ECS {
 
 /// 注册 MeshComponent 的编辑方法
 ///
-/// 注入方式（方案 A）：注册时显式传入 EditorSceneManager（双写 m_entityDescs 缓存）
+/// 注入方式（方案 A）：注册时显式传入 SceneEditor（双写 m_entityDescs 缓存）
 /// 与 GameContext（LODSystem，用于运行时替换 lodMeshHandle）。
 /// 材质 key = 路径，路径→句柄缓存来自 AssetManager::GetCache()。
-void RegisterMeshEditor(EditorSceneManager *sceneMgr, DX12Engine::Boot::GameContext *context) {
+void RegisterMeshEditor(SceneEditor *sceneMgr, DX12Engine::Boot::GameContext *context) {
     ComponentEditorRegistry::Register<MeshComponent>(
         EditorStrings::Get("component_mesh", "Mesh"), "Mesh",
         [sceneMgr, context](ECS::Registry *registry, ECS::Entity entity) {

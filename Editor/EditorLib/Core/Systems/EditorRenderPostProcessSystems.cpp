@@ -22,6 +22,10 @@ void Editor::RegisterEditorPostProcessSystems() {
         {.name = "EditorHzbBuildSystem",
          .func =
              [this](const MessageContext &) {
+                 // system 内早退（2026-12-04）：管线开着 **且** 本相位在当前上下文允许 → 否则直接 return
+                 if (!m_context->FrameDriver || !m_context->FrameDriver->IsRenderPipelineActive() ||
+                     !m_context->FrameDriver->IsRenderPhaseEnabled(RenderPhase::HZB_Build))
+                     return;
                  auto &hzbMgr = DX12Engine::Renderer::HzbManager::GetInstance();
                  // 资源可用性检查必须全部在 Acquire 之前完成（API_Constraints.md 附录 §1：
                  // early-return 不能发生在分配器获取之后，否则 cmdH/allocH 每帧泄漏）
@@ -44,7 +48,7 @@ void Editor::RegisterEditorPostProcessSystems() {
                      static uint64_t s_lastSceneId = UINT64_MAX;
                      DirectX::XMFLOAT4X4 cur{};
                      DirectX::XMStoreFloat4x4(&cur, m_context->CameraMgr->GetMainCamera().ViewProjMatrix);
-                     const uint64_t sceneId = m_editorSceneMgr.GetActiveSceneId();
+                     const uint64_t sceneId = m_sceneEditor.GetActiveSceneId();
                      // 场景切换 = 内容全变，即便相机没动也必须重建
                      bool changed = !s_hasLast || sceneId != s_lastSceneId;
                      if (!changed) {
@@ -109,6 +113,9 @@ void Editor::RegisterEditorPostProcessSystems() {
         {.name = "EditorSsaoRenderSystem",
          .func =
              [this](const MessageContext &) {
+                 if (!m_context->FrameDriver || !m_context->FrameDriver->IsRenderPipelineActive() ||
+                     !m_context->FrameDriver->IsRenderPhaseEnabled(RenderPhase::DynamicAOcclusion))
+                     return;
                  auto &aoMgr = DX12Engine::Renderer::AmbientOcclusionManager::GetInstance();
                  // 资源可用性检查必须全部在 Acquire 之前完成（规则 26：early-return 先于分配器获取）
                  if (!aoMgr.IsInitialized() || !m_viewport)
@@ -184,6 +191,9 @@ void Editor::RegisterEditorPostProcessSystems() {
         {.name = "EditorSsrRenderSystem",
          .func =
              [this](const MessageContext &) {
+                 if (!m_context->FrameDriver || !m_context->FrameDriver->IsRenderPipelineActive() ||
+                     !m_context->FrameDriver->IsRenderPhaseEnabled(RenderPhase::SSR))
+                     return;
                  auto &ssrMgr = DX12Engine::Renderer::SsrManager::GetInstance();
                  // 资源可用性检查必须全部在 Acquire 之前完成（规则 26：early-return 先于分配器获取）
                  if (!ssrMgr.IsInitialized() || !m_viewport)
@@ -240,14 +250,6 @@ void Editor::RegisterEditorPostProcessSystems() {
                  ssrMgr.SetFrameIndex(m_context->FrameDriver->GetFrameStats().frameNumber);
                  ssrMgr.Execute(cmd, normalSRV, depthSRV, materialSRV, hzbSRV, sceneColorSRV, viewProj, invViewProj,
                                 cameraPos, ssrProj.m[2][2], ssrProj.m[3][2]);
-
-                 // 一次性诊断：确认 SSR 真的录到了命令（RenderDoc 中应能看到该 pass 与反射图输出）
-                 static bool s_ssrRecordedLogged = false;
-                 if (!s_ssrRecordedLogged) {
-                     s_ssrRecordedLogged = true;
-                     m_context->Logging->Info("[SSR][Diag] recorded: reflection {}x{}, hzb={:#x}（可选，0=未启用）",
-                                              ssrMgr.GetWidth(), ssrMgr.GetHeight(), hzbSRV.ptr);
-                 }
 
                  // ── SSR 合成（全场景光滑表面）：反射图按菲涅尔叠加到 sceneColor ──
                  // 2026-12-01：为验证 mip 选层 / 双边滤波上采样 / 环境补偿而重新打开。

@@ -3,7 +3,6 @@
 #include "Boot/GameContext.h"
 #include "Core/IEditorPanel.h"
 #include "ECS/Core/Entity.h"
-#include "Preview/PreviewContext.h"
 #include "Properties/ComponentEditorRegistry.h"
 #include "ThirdParty/imgui/imgui.h"
 #include <DirectXMath.h>
@@ -12,7 +11,9 @@
 #include <unordered_map>
 #include <vector>
 
-class PreviewManager;
+namespace EditorDocs {
+class EditorDocumentManager; // 文档模型（容器化 P2：属性卡按"当前文档"填充内容）
+}
 
 // ========================================================================
 // EditorLayout - 编辑器 ImGui 布局管理器
@@ -57,9 +58,8 @@ public:
     /// @param callback 无参数回调函数
     void RegisterDrawCallback(std::function<void()> callback);
 
-    /// 设置视口 Tab 栏绘制回调（在视口窗口顶部渲染，传入视口 SRV）
-    /// @param callback 回调参数为视口图像的 ImTextureID，以及 [out] 图像位置的 ImVec2 指针
-    void SetViewportTabBarCallback(std::function<void(ImTextureID, ImVec2 *, ImVec2 *)> callback);
+    /// [T4 2026-12-04] Tab 栏不再由容器注册：改由视口层路由 `EditorUI::SetTabBarRenderer` 提供。
+    ///   容器的职责收敛为"决定位置 + 调 `EditorUI::DrawTabBar`"。
 
     /// 设置视口叠加回调（用于 Gizmo 等视口上方叠加绘制）
     /// @param callback 回调参数为视口图像左上角屏幕坐标和右下角屏幕坐标
@@ -105,15 +105,14 @@ public:
         m_viewportSRV = srv;
     }
 
-    // ── 预览（Properties 面板内嵌，暂未独立为 Panel） ──
-    void SetPreviewManager(PreviewManager *mgr) { m_previewManager = mgr; }
-    PreviewId GetPreviewId() const { return m_previewId; }
-    void SetPreviewId(PreviewId id) { m_previewId = id; }
-    void ShowPreviewPanel() { m_showPreview = true; }
-
     // ── 选中实体（由 Editor 每帧从 OutlinerPanel 同步） ──
     void SetSelectedEntity(DX12Engine::ECS::Entity entity) { m_selectedEntity = entity; }
     DX12Engine::ECS::Entity GetSelectedEntity() const { return m_selectedEntity; }
+
+    // ── 容器化 P2（2026-12-03）：属性卡是容器 —— Character 文档激活时展示**资产卡**
+    //    （骨骼/剪辑/播放/材质槽），否则展示场景实体的 ECS 组件卡。
+    void SetDocumentManager(EditorDocs::EditorDocumentManager *dm) { m_docMgr = dm; }
+    void SetBoneSelectionProvider(std::function<int()> provider) { m_getSelectedBone = std::move(provider); }
 
 private:
     void DrawMenuBar();
@@ -121,6 +120,14 @@ private:
     void DrawViewport();
     void DrawProperties();
     void DrawStatusBar();
+
+    /**
+     * @brief 绘制实体组件卡（Properties 面板）
+     * @param registry ECS组件表
+     * @param entity 实体
+     * @date 2026-12-04
+     */
+    void DrawEntityComponents(DX12Engine::ECS::Registry *registry, DX12Engine::ECS::Entity entity);
 
     void InitializeDockLayout(ImGuiID dockspaceId);
 
@@ -137,7 +144,6 @@ private:
     std::vector<std::function<void()>> m_drawCallbacks;
 
     // ── 视口回调（由 Editor 注册，供视口叠加绘制使用） ──
-    std::function<void(ImTextureID, ImVec2 *, ImVec2 *)> m_viewportTabBarCallback;
     std::function<void(ImVec2, ImVec2)> m_viewportOverlayCallback;
     std::function<void(ImVec2, ImVec2)> m_viewportToolbarCallback;
 
@@ -171,16 +177,10 @@ private:
     // 编辑器状态
     bool m_showGrid = true;
 
-    // ── 预览（Properties 面板内嵌，暂未独立为 Panel） ──
-    PreviewManager *m_previewManager = nullptr;
-    PreviewId m_previewId = 0;
-    bool m_showPreview = false;
-    float m_previewCamTheta = 0.0f;
-    float m_previewCamPhi = 0.5f;
-    float m_previewCamRadius = 5.0f;
-    float m_previewLightStrength = 3.0f;
-    float m_previewLightAngleX = 45.0f;
-    float m_previewLightAngleY = 30.0f;
+    // 容器化 P2：属性卡按"当前文档"填充（Character → 资产卡；否则 ECS 组件卡）
+    EditorDocs::EditorDocumentManager *m_docMgr = nullptr;
+
+    std::function<int()> m_getSelectedBone; // 大纲选中的骨骼索引（-1 = 未选中）
 
     // ── 选中实体（由 Editor 每帧从 OutlinerPanel 同步） ──
     DX12Engine::ECS::Entity m_selectedEntity = DX12Engine::ECS::INVALID_ENTITY;

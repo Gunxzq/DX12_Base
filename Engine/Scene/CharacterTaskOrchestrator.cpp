@@ -21,11 +21,9 @@
 
 #include "Background/MaterialLoadTask.h" // Async::ParseMaterialFile（旧写法 .mat → 内联材质）
 #include "Boot/GameContext.h"
-#include "Core/Vfs.h" // 路径统一解析（相对 .character 自身目录 / 虚拟根 = 项目根）
 #include "Logger/Logger.h"
 #include "Scene/ConstructTaskUtils.h" // 共用无状态工具（句柄映射 / 材质注册 / 材质上传 / 产物入库）
 #include <cstring>                    // memcpy
-#include <filesystem>                 // 容器目录（.character 自身目录）
 #include <memory>                     // std::make_shared（产物构造）
 #include <string>
 #include <utility> // std::move

@@ -88,7 +88,6 @@ const LoaderEntry *AssetManager::FindLoader(const std::string &path) const {
 uint32_t AssetManager::Load(const std::string &path, AssetCallback onComplete, uint8_t priority) {
     uint32_t id = m_nextRequestId++;
 
-    // 相对路径 → Content 根下的绝对路径（2026-12-03）：
     // 路径与缓存身份（2026-12-05）：
     //   resolvedPath = 物理绝对（loader / ifstream 用）
     //   cacheKey     = **虚拟绝对**（/Content/...，资产身份）—— 描述文件里存的就是这个形态，

@@ -28,6 +28,10 @@ void Editor::RegisterEditorWireframeSystem() {
         {.name = "EditorWireframeRenderSystem",
          .func =
              [this](const MessageContext &) {
+                 // 相位守卫（2026-12-05）：线框录在 RenderPhase::PostProcess → 预览上下文不录
+                 if (!m_context->FrameDriver || !m_context->FrameDriver->IsRenderPipelineActive() ||
+                     !m_context->FrameDriver->IsRenderPhaseEnabled(RenderPhase::PostProcess))
+                     return;
                  if (!m_viewport)
                      return;
                  ID3D12Resource *sceneColorRes = m_viewport->GetSceneColorResource();

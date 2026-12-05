@@ -105,6 +105,14 @@ void EditorCameraSystem::RegisterInputCallbacks() {
             float dx = XMConvertToRadians(0.25f * x);
             float dy = XMConvertToRadians(0.25f * y);
 
+            // 预览轨道模式（2026-12-04）：右键拖拽 = 绕目标旋转（不改相机位置本身，重算球面机位）
+            if (m_orbitMode) {
+                m_orbitYaw -= dx;
+                m_orbitPitch = std::clamp(m_orbitPitch + dy, -1.45f, 1.45f);
+                ApplyOrbit();
+                return;
+            }
+
             Pitch(dy);
             RotateY(dx);
         },
@@ -128,6 +136,15 @@ void EditorCameraSystem::RegisterInputCallbacks() {
 
             float x, y;
             state.GetAxis2D(x, y);
+            // 预览轨道模式（2026-12-04）：滚轮 = 拉近/推远（改轨道距离），不改移动速度
+            if (m_orbitMode) {
+                if (y != 0.0f) {
+                    m_orbitDistance = std::clamp(m_orbitDistance * (1.0f - y * 0.1f), 0.5f, 200.0f);
+                    m_orbitUserZoomed = true; // 用户缩放优先，后续聚焦不覆盖
+                    ApplyOrbit();
+                }
+                return;
+            }
             if (y != 0.0f) {
                 m_moveSpeed *= (1.0f + y * 0.1f);
                 m_moveSpeed = std::clamp(m_moveSpeed, 1.0f, 5000.0f);
@@ -330,23 +347,49 @@ void EditorCameraSystem::UpdatePassConstants() {
 // 聚焦到选中实体
 // ========================================================================
 
+void EditorCameraSystem::SetOrbitTarget(const DirectX::XMFLOAT3 &target, float distance) {
+    m_orbitTarget = target;
+    m_orbitDistance = std::clamp(distance, 0.5f, 500.0f);
+    ApplyOrbit();
+}
+
+// 轨道相机（龙书风格）：位置 = 目标 − 朝向 × 距离；朝向由 yaw/pitch 决定，始终看向目标
+void EditorCameraSystem::ApplyOrbit() {
+    if (!m_context || !m_context->CameraMgr)
+        return;
+    auto &camera = m_context->CameraMgr->GetMainCamera();
+    const float cp = cosf(m_orbitPitch);
+    DirectX::XMVECTOR dir = DirectX::XMVectorSet(sinf(m_orbitYaw) * cp, sinf(m_orbitPitch), cosf(m_orbitYaw) * cp, 0.0f);
+    dir = DirectX::XMVector3Normalize(dir);
+    DirectX::XMVECTOR target = DirectX::XMLoadFloat3(&m_orbitTarget);
+    DirectX::XMVECTOR pos = target - dir * m_orbitDistance;
+    DirectX::XMStoreFloat3(&camera.Position, pos);
+    DirectX::XMStoreFloat3(&camera.Forward, dir);
+    m_context->CameraMgr->UpdateMainCamera();
+}
+
 void EditorCameraSystem::FocusOnEntity(ECS::Entity entity, float defaultDistance) {
-    if (!m_context || !m_context->CameraMgr || !m_editorSceneMgr)
+    if (!m_context || !m_context->CameraMgr || !m_sceneEditor)
         return;
 
     auto &camera = m_context->CameraMgr->GetMainCamera();
     auto handle = static_cast<uint64_t>(entity);
 
-    auto *tc = m_editorSceneMgr->GetComponent<ECS::TransformComponent>(handle);
-    if (!tc)
+    auto *tc = m_sceneEditor->GetComponent<ECS::TransformComponent>(handle);
+    if (!tc) {
+        if (m_context->Logging)
+            m_context->Logging->Warn("[CameraSystem] FocusOnEntity: 找不到实体 {} 的 Transform（聚焦跳过，相机未对准）",
+                                     handle);
         return;
+    }
 
     XMVECTOR targetPos = XMLoadFloat3(&tc->position);
     XMVECTOR forward = XMLoadFloat3(&camera.Forward);
 
     // 自适应聚焦距离：根据实体包围盒大小计算，使实体在视口中居中且有适当边距
     float distance = defaultDistance;
-    auto *meshComp = m_editorSceneMgr->GetComponent<ECS::MeshComponent>(handle);
+    float focusRadius = 0.0f; // 诊断用：世界空间包围球半径（0 = 未取到包围盒）
+    auto *meshComp = m_sceneEditor->GetComponent<ECS::MeshComponent>(handle);
     if (meshComp) {
         // 计算世界空间包围球半径（考虑 transform scale 最大轴）
         float maxScale = std::max({tc->scale.x, tc->scale.y, tc->scale.z});
@@ -371,18 +414,31 @@ void EditorCameraSystem::FocusOnEntity(ECS::Entity entity, float defaultDistance
 
         if (radius > 0.0f) {
             float worldRadius = radius * maxScale;
-            // 使实体在视口垂直方向约占 40% 的高度
-            float fov = camera.FOV;
-            float targetAngle = std::min(fov * 0.4f, XMConvertToRadians(45.0f));
-            distance = worldRadius / (tanf(targetAngle * 0.5f));
-            distance = std::clamp(distance, 1.0f, 500.0f);
+            focusRadius = worldRadius;
+            // 取景（2026-12-04 用户反馈：原来太远）→ 直接用包围球半径的固定倍数，收紧上限
+            distance = std::clamp(worldRadius * 2.2f, 0.8f, 50.0f);
         }
     }
 
     XMVECTOR newPos = targetPos - forward * distance;
-    XMStoreFloat3(&camera.Position, newPos);
 
-    m_context->CameraMgr->UpdateMainCamera();
+    // 轨道相机（预览）：记住目标/距离，位置由 yaw/pitch 重算；场景模式沿用原机位
+    m_orbitTarget = {targetPos.m128_f32[0], targetPos.m128_f32[1], targetPos.m128_f32[2]};
+    // 用户已经滚轮缩放过 → 保留其距离，不再被每次聚焦重置（右旋转/缩放结果不被覆盖）
+    if (!m_orbitUserZoomed)
+        m_orbitDistance = std::clamp(distance, 0.5f, 50.0f);
+    if (m_orbitMode) {
+        ApplyOrbit();
+    } else {
+        XMStoreFloat3(&camera.Position, newPos);
+        m_context->CameraMgr->UpdateMainCamera();
+    }
+
+    if (m_context->Logging)
+        m_context->Logging->Info("[CameraSystem] FocusOnEntity: handle={} target=({:.2f},{:.2f},{:.2f}) "
+                                 "pos=({:.2f},{:.2f},{:.2f}) dist={:.2f} radius={:.2f}",
+                                 handle, targetPos.m128_f32[0], targetPos.m128_f32[1], targetPos.m128_f32[2],
+                                 camera.Position.x, camera.Position.y, camera.Position.z, distance, focusRadius);
 }
 
 // ========================================================================
@@ -409,6 +465,8 @@ void EditorCameraSystem::RotateY(float angle) {
 }
 
 void EditorCameraSystem::Strafe(float d) {
+    if (m_orbitMode)
+        return; // 预览轨道相机：位置由 (yaw,pitch,distance) 决定，禁止平移改写机位
     auto &camera = m_context->CameraMgr->GetMainCamera();
 
     XMVECTOR s = XMVectorReplicate(d);
@@ -418,6 +476,8 @@ void EditorCameraSystem::Strafe(float d) {
 }
 
 void EditorCameraSystem::Walk(float d) {
+    if (m_orbitMode)
+        return; // 预览轨道相机：位置由 (yaw,pitch,distance) 决定，禁止前后移动改写机位
     auto &camera = m_context->CameraMgr->GetMainCamera();
 
     XMVECTOR s = XMVectorReplicate(d);

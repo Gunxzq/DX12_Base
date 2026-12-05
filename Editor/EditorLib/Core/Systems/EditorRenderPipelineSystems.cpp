@@ -46,6 +46,10 @@ void Editor::RegisterEditorPipelineSystems() {
         {.name = "EditorOpaqueRenderSystem",
          .func =
              [this](const MessageContext &) {
+                 // 相位守卫（2026-12-03 用户定案）：模块照常执行，但禁用相位**不录制也不提交**
+                 if (!m_context->FrameDriver || !m_context->FrameDriver->IsRenderPipelineActive() ||
+                     !m_context->FrameDriver->IsRenderPhaseEnabled(RenderPhase::Opaque))
+                     return;
                  if (!m_opaqueRenderer)
                      return;
                  auto *gbufRTVs = m_viewport ? m_viewport->GetGBufferRTVs() : nullptr;
@@ -165,7 +169,26 @@ void Editor::RegisterEditorPipelineSystems() {
                      }
                  }
 
-                 if (!drawCmds.empty() && consumerWritten && drawCommandsUAVRes && compactListAddr != 0) {
+                 // ── 无剔除直绘通路（2026-12-03 用户定案）──
+                 //   剔除关闭（预览上下文）时没有 indirect args（没人写 DrawCommandsUAV）→ ExecuteIndirect 零绘制。
+                 //   因此这里逐条直绘：桶内容已由 BuilderUpload 的 `Dispatch` 提供（剔除关闭时
+                 //   喂的是 EditorOctreeCulling 产出的恒真可见集合，2026-12-05）；蒙皮本来就是直绘。
+                 const bool cullingEnabled =
+                     (m_context->FrameDriver != nullptr && m_context->FrameDriver->IsCullingEnabled());
+                 if (!cullingEnabled) {
+                     // 隔离实验结论（2026-12-04）：直绘不是设备移除的原因（真因是实例地址恒 0，
+                     //   已在 FrameSync 补齐上传回填 + SkinnedRenderer 加 0 地址防护）→ 恢复正常直绘。
+                     if (!m_opaqueQueue.GetItems().empty()) {
+                         for (const auto &item : m_opaqueQueue.GetItems()) {
+                             if (!item.IsValid())
+                                 continue;
+                             m_opaqueRenderer->DrawInstancedGBuffer(
+                                 cmd, item.geometryHandle, item.instanceBuffer, item.instanceCount, item.startIndex,
+                                 item.startVertex, item.indexCount, item.vbAddress, item.vbStride, item.vbSizeBytes,
+                                 item.ibAddress, item.ibSizeBytes, item.indexFormat, item.topology);
+                         }
+                     }
+                 } else if (!drawCmds.empty() && consumerWritten && drawCommandsUAVRes && compactListAddr != 0) {
                      const uint64_t segmentOffset =
                          consumerViewCtx.drawCommandsUAVAddr - drawCommandsUAVRes->GetGPUVirtualAddress();
                      const uint64_t cmdByteOffset =
@@ -193,6 +216,16 @@ void Editor::RegisterEditorPipelineSystems() {
                  // 每帧刷一条（实测单次运行 497 条）。命令流为空是**正常状态**（无可见批次/首帧），
                  // 属稳定模块的高频噪声，直接静默（帧健康/主循环诊断日志已于 2026-12-03 整体移除）。
 
+                 // ── 蒙皮（2026-12-03，标准管线）：与不透明同阶段画进 G-buffer ──
+                 //   数据链：AnimationAdvancer → Skinning 段 → SkinnedRenderItem → 这里
+                 // 诊断（2026-12-03）：确认"队列有内容 → 直绘命令真的发出去"（只在数值变化时打）
+                 // 隔离实验结论（2026-12-04）：直绘非真因（真因=实例地址恒 0，已修）→ 恢复蒙皮直绘；
+                 //   SkinnedRenderer 内部保留"地址为 0 则跳过"的防护（规则 33）。
+                 if (m_skinnedRenderer && !m_skinnedQueue.GetItems().empty()) {
+                     m_skinnedRenderer->BeginFrameGBuffer(cmd, passCBAddr, matSRV, texHeapStart);
+                     m_skinnedRenderer->DrawGBuffer(cmd, m_skinnedQueue);
+                     m_skinnedRenderer->EndFrameGBuffer();
+                 }
                  m_opaqueRenderer->EndFrameGBuffer();
 
                  // 屏障：RENDER_TARGET → COMMON
@@ -227,17 +260,22 @@ void Editor::RegisterEditorPipelineSystems() {
         {.name = "EditorLightingRenderSystem",
          .func =
              [this](const MessageContext &) {
+                 // 相位守卫（2026-12-05 用户定案）：**删除"有没有不透明内容"这一门控**。
+                 //   大型引擎（UE5 FDeferredShadingSceneRenderer / Unity Deferred Lighting）的延迟光照是
+                 //   **按视口/按调度计划固定执行**的，裁剪来源只有 ① 上下文相位 ② 资源就绪；
+                 //   "某个桶为空"从来不是裁剪条件。空内容帧 = 在清屏后的 G-buffer 上跑一次全屏光照，
+                 //   输出清屏色，与大型引擎一致（有内容时本就要跑，不增加额外开销）。
+                 //   历史教训：2026-08-23 曾因 `m_opaqueQueue` 恒空而改用"间接绘制命令非空"作为判据；
+                 //   一旦数据换了产出路径（蒙皮 → `m_skinnedQueue`、公告牌、水），判据没跟着换，
+                 //   PASS 就无声消失 —— 角色预览正是如此：G-buffer 有 8 条蒙皮绘制、光照却整帧没录。
+                 //   G-buffer 的新鲜度由 EditorOpaqueRenderSystem 每帧开头的 6×ClearRenderTargetView 保证。
+                 if (!m_context->FrameDriver || !m_context->FrameDriver->IsRenderPipelineActive() ||
+                     !m_context->FrameDriver->IsRenderPhaseEnabled(RenderPhase::Lighting))
+                     return;
                  if (!m_lightingRenderer)
                      return;
                  if (!m_viewport || m_viewport->GetSceneColorResource() == nullptr ||
                      m_viewport->GetRTVHandle().ptr == 0)
-                     return;
-                 // G-buffer 无有效数据时跳过光照（Tab 切换后旧数据不应被复用）
-                 // 2026-08-23 修复：无桶流程下 m_opaqueQueue（直接路径队列）不再被构建器填充
-                 // （渲染项走 Indirect 路径产出 m_indirectDrawCommands）→ 以间接绘制命令为判断源
-                 // （与 ExecuteIndirect 消费同源——此前 m_opaqueQueue 恒空导致光照 PASS 每帧跳过）
-                 const bool hasOpaque = m_opaqueBuilder && !m_opaqueBuilder->GetIndirectDrawCommands().empty();
-                 if (!hasOpaque)
                      return;
 
                  uint64_t fence = m_context->GetFenceValue(D3D12_COMMAND_LIST_TYPE_DIRECT);
@@ -246,8 +284,8 @@ void Editor::RegisterEditorPipelineSystems() {
                  auto cmdH = m_context->AcquireCommandListHandle<D3D12_COMMAND_LIST_TYPE_DIRECT>(alloc);
                  auto cmd = m_context->GetCommandList<D3D12_COMMAND_LIST_TYPE_DIRECT>(cmdH);
 
-                 // 屏障：G-buffer SRV 状态（仅当有 Opaque 渲染项时，Wireframe 不读 G-buffer）
-                 if (hasOpaque) {
+                 // 屏障：G-buffer 状态 COMMON → PIXEL_SHADER_RESOURCE（光照恒执行 → 恒需要；规则 10 出口对称）
+                 {
                      auto barrierToSRV = [&](ID3D12Resource *res) {
                          auto b = CD3DX12_RESOURCE_BARRIER::Transition(res, D3D12_RESOURCE_STATE_COMMON,
                                                                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -283,8 +321,8 @@ void Editor::RegisterEditorPipelineSystems() {
                  cmd.Get()->RSSetViewports(1, &vp);
                  cmd.Get()->RSSetScissorRects(1, &sr);
 
-                 // 光照（仅当有 Opaque 渲染项，G-buffer 有有效数据时）
-                 if (hasOpaque) {
+                 // 光照（恒执行：上下文相位允许即执行，不看内容多少——与大型引擎的延迟光照一致）
+                 {
                      // 2026-08-10 改造：ssaoSrv/envMapSrv 不再设标志（SetHasSsao/SetHasEnvMap 已移除）——
                      // AmbientOcclusionManager/SkyboxManager get 无实际时返回 BlankTextureProvider
                      // 默认纹理（white2D/blackCube），着色器直采（lighting.hlsl 无 gHasSsao/gHasEnvMap 分支）；
@@ -318,6 +356,9 @@ void Editor::RegisterEditorPipelineSystems() {
                      }
                      // 地表湿润度 → 雾常量的空闲通道 CameraPos.w（lighting.hlsl 用它做"湿地面"）
                      fogMgr.SetSurfaceWetness(DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Weather().GetWetness());
+                     // 积水阈值（2026-12-03 P2-1）：WeatherManager（场景文件）→ 雾常量 SurfaceParams.z → lighting.hlsl
+                     fogMgr.SetPuddleThreshold(
+                         DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Weather().GetPuddleThreshold());
                      // 贴地水雾的噪声滚动时间（秒）
                      fogMgr.AddTime(m_context->MainTimer ? m_context->MainTimer->GetDeltaTime() : 0.0f);
                      // 闪电（2026-12-03）：WeatherManager 状态机 → ①方向光强度倍率 ②雾色/散射提亮。
@@ -347,8 +388,8 @@ void Editor::RegisterEditorPipelineSystems() {
                      m_lightingRenderer->EndFrame();
                  }
 
-                 // 屏障回退：G-buffer SRV → COMMON（仅当 hasOpaque 时 G-buffer 被转为 SRV，需对称回退）
-                 if (hasOpaque) {
+                 // 屏障回退：G-buffer SRV → COMMON（规则 10：入口转 PSR，出口必须对称恢复）
+                 {
                      auto barrierToCommon = [&](ID3D12Resource *res) {
                          auto b = CD3DX12_RESOURCE_BARRIER::Transition(res, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                                                                        D3D12_RESOURCE_STATE_COMMON);
@@ -382,6 +423,9 @@ void Editor::RegisterEditorPipelineSystems() {
             {.name = "EditorWaterRenderSystem",
              .func =
                  [this](const MessageContext &) {
+                     if (!m_context->FrameDriver || !m_context->FrameDriver->IsRenderPipelineActive() ||
+                         !m_context->FrameDriver->IsRenderPhaseEnabled(RenderPhase::Transparent))
+                         return;
                      if (m_waterQueue.Empty() || !m_viewport)
                          return;
                      if (!m_context->DeviceContext)
@@ -535,6 +579,9 @@ void Editor::RegisterEditorPipelineSystems() {
             {.name = "EditorRainRenderSystem",
              .func =
                  [this](const MessageContext &) {
+                     if (!m_context->FrameDriver || !m_context->FrameDriver->IsRenderPipelineActive() ||
+                         !m_context->FrameDriver->IsRenderPhaseEnabled(RenderPhase::Transparent))
+                         return;
                      auto &rain = *m_rainRenderer;
                      if (!m_viewport || !m_context->DeviceContext)
                          return;
@@ -584,7 +631,10 @@ void Editor::RegisterEditorPipelineSystems() {
                      const auto &cam = m_context->CameraMgr->GetMainCamera();
                      // 雨参数每帧从 WeatherManager 拉取（= sceneEnvironment.weather.rain 的唯一来源），
                      // 场景里改 intensity/风/长宽即生效，不用碰 C++ 默认值。
-                     rain.SetParams(DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Weather().GetRainParams());
+                     auto &weatherMgr = DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Weather();
+                     rain.SetParams(weatherMgr.GetRainParams());
+                     // 镜头雨效（2026-12-03 P2-1）：水滴/暗角的数据主权在 WeatherManager（随场景保存）
+                     rain.SetLensParams(weatherMgr.GetLensParams());
                      rain.SetCameraPos(cam.Position);
                      rain.Update(m_context->MainTimer ? m_context->MainTimer->GetDeltaTime() : 0.0f);
 
@@ -628,6 +678,10 @@ void Editor::RegisterEditorPipelineSystems() {
             {.name = "EditorBillboardRenderSystem",
              .func =
                  [this](const MessageContext &) {
+                     // 相位守卫（2026-12-05）：公告牌录在 RenderPhase::Billboard → 预览上下文不录
+                     if (!m_context->FrameDriver || !m_context->FrameDriver->IsRenderPipelineActive() ||
+                         !m_context->FrameDriver->IsRenderPhaseEnabled(RenderPhase::Billboard))
+                         return;
                      // 2026-12-01：改走间接绘制（与不透明同链路），队列形式已停用——
                      // 判据换成"构建器是否产出了命令"
                      if (!m_billboardBuilder || !m_billboardRenderer || !m_viewport)
@@ -749,6 +803,10 @@ void Editor::RegisterEditorPipelineSystems() {
             {.name = "EditorAutoExposureSystem",
              .func =
                  [this](const MessageContext &) {
+                     // 相位守卫（2026-12-05）：自动曝光录在 RenderPhase::TAA → 预览上下文不录
+                     if (!m_context->FrameDriver || !m_context->FrameDriver->IsRenderPipelineActive() ||
+                         !m_context->FrameDriver->IsRenderPhaseEnabled(RenderPhase::TAA))
+                         return;
                      auto &ae = Renderer::AutoExposureManager::GetInstance();
                      if (!ae.IsInitialized() || !m_viewport)
                          return;
@@ -795,6 +853,13 @@ void Editor::RegisterEditorPipelineSystems() {
             {.name = "EditorBloomRenderSystem",
              .func =
                  [this](const MessageContext &) {
+                     // 相位守卫（2026-12-05）：Bloom 录在 RenderPhase::LdrProcess；
+                     //   但 Bloom 与 Tonemap 同相，相位掩码分不开 → 另用上下文画像 bloomEnabled
+                     //   （预览只要"延迟渲染 + LDR"，不需要泛光这类后处理）。
+                     if (!m_context->FrameDriver || !m_context->FrameDriver->IsRenderPipelineActive() ||
+                         !m_context->FrameDriver->IsRenderPhaseEnabled(RenderPhase::LdrProcess) ||
+                         !m_context->FrameDriver->IsBloomEnabled())
+                         return;
                      auto &bloom = Renderer::BloomManager::GetInstance();
                      if (!bloom.IsInitialized() || !m_viewport) {
                          // 系统已注册但管理器/资源未就绪：只报一次，避免每帧刷屏
@@ -807,10 +872,11 @@ void Editor::RegisterEditorPipelineSystems() {
                          }
                          return;
                      }
-                     // 源：TAA 已锁死 → Bloom 采样 **TAA 结果**（TAA 在平滑类后处理之前，避免模糊被累积进历史）
+                     // 源：TAA 相位**启用**时才采样 **TAA 结果**（TAA 在平滑类后处理之前，避免模糊被累积进历史）；
+                     //   相位被禁（如预览上下文）时 TAA 系统本帧不录制 → 历史图是陈旧的，必须退回 sceneColor。
                      ID3D12Resource *sceneColorRes = m_viewport->GetSceneColorResource();
                      D3D12_GPU_DESCRIPTOR_HANDLE hdrSRV = m_viewport->GetSceneColorSRV();
-                     {
+                     if (m_context->FrameDriver->IsRenderPhaseEnabled(RenderPhase::TAA)) {
                          auto &taaMgrForBloom = Renderer::TaaManager::GetInstance();
                          if (taaMgrForBloom.IsInitialized()) {
                              if (ID3D12Resource *taaRes = taaMgrForBloom.GetResultResource()) {
@@ -861,6 +927,10 @@ void Editor::RegisterEditorPipelineSystems() {
             {.name = "EditorTaaRenderSystem",
              .func =
                  [this](const MessageContext &) {
+                     // 相位守卫（2026-12-05）：TAA resolve 录在 RenderPhase::TAA → 预览上下文不录
+                     if (!m_context->FrameDriver || !m_context->FrameDriver->IsRenderPipelineActive() ||
+                         !m_context->FrameDriver->IsRenderPhaseEnabled(RenderPhase::TAA))
+                         return;
                      auto &taa = Renderer::TaaManager::GetInstance();
                      if (!taa.IsInitialized() || !m_viewport || !m_context->CameraMgr)
                          return;
@@ -966,6 +1036,10 @@ void Editor::RegisterEditorPipelineSystems() {
             {.name = "EditorTonemapRenderSystem",
              .func =
                  [this](const MessageContext &) {
+                     // 相位守卫（2026-12-05）：Tonemap 录在 RenderPhase::LdrProcess
+                     if (!m_context->FrameDriver || !m_context->FrameDriver->IsRenderPipelineActive() ||
+                         !m_context->FrameDriver->IsRenderPhaseEnabled(RenderPhase::LdrProcess))
+                         return;
                      if (!m_tonemapRenderer || !m_viewport)
                          return;
 
@@ -974,9 +1048,11 @@ void Editor::RegisterEditorPipelineSystems() {
                      const auto ldrRTV = m_viewport->GetLdrOutputRTV();
                      auto hdrSRV = m_viewport->GetSceneColorSRV();
 
-                     // TAA 已锁死：t0 采样的是 **TAA 结果**（历史 ping-pong 的当前块）而不是原始 sceneColor
+                     // t0 源：**TAA 相位启用**时采样 TAA 结果（历史 ping-pong 的当前块），否则采样原始 sceneColor。
+                     //   2026-12-05 修复：此前只判 TaaManager 是否初始化（Editor 里是无条件 Initialize）→ 相位被禁
+                     //   （预览上下文）时 TAA 系统本帧不录，t0 仍指向**陈旧的 TAA 历史图** → 画面停在旧帧。
                      auto &taaMgr = Renderer::TaaManager::GetInstance();
-                     if (taaMgr.IsInitialized()) {
+                     if (m_context->FrameDriver->IsRenderPhaseEnabled(RenderPhase::TAA) && taaMgr.IsInitialized()) {
                          if (ID3D12Resource *taaRes = taaMgr.GetResultResource()) {
                              const auto taaSRV = taaMgr.GetResultSRV();
                              if (taaSRV.ptr != 0) {

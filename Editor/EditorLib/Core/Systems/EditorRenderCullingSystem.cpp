@@ -44,6 +44,10 @@ void Editor::RegisterEditorCullingSystem() {    SystemRegistry::Register(
         {.name = "EditorInstanceCullingSystem",
          .func =
              [this](const MessageContext &) {
+                 // 相位守卫（2026-12-05）：GPU 剔除录在 RenderPhase::Dispatch → 预览上下文不录
+                 if (!m_context->FrameDriver || !m_context->FrameDriver->IsRenderPipelineActive() ||
+                     !m_context->FrameDriver->IsRenderPhaseEnabled(RenderPhase::Dispatch))
+                     return;
                  // 本文件同时有 using namespace DX12Engine 与 DX12Engine::CullingLayer，
                  // 短格式 `CullingLayer::GetInstance()` 会二义（命名空间 vs 类）——从根写全。
                  auto &culling = DX12Engine::CullingLayer::CullingLayer::GetInstance();
@@ -203,6 +207,12 @@ void Editor::RegisterEditorCullingSystem() {    SystemRegistry::Register(
             {.name = "EditorShadowRenderSystem",
              .func =
                  [this](const MessageContext &) {
+                     // 相位守卫（2026-12-05）：阴影图录在 RenderPhase::PrePass；
+                     //   上下文画像 shadowsEnabled=false（预览）时一律不录不提交
+                     if (!m_context->FrameDriver || !m_context->FrameDriver->IsRenderPipelineActive() ||
+                         !m_context->FrameDriver->IsRenderPhaseEnabled(RenderPhase::PrePass) ||
+                         !m_context->FrameDriver->IsShadowsEnabled())
+                         return;
                      if (!kShadowEnabled || !m_shadowRenderer || !m_context || !m_context->DeviceContext)
                          return;
                      auto &lightMgr = LightManager::GetInstance();
@@ -232,15 +242,6 @@ void Editor::RegisterEditorCullingSystem() {    SystemRegistry::Register(
                      //   （EditorRenderPipelineSystems 里按 `GetShadowDataSRV/GetShadowMapSRV` 是否有效判定），
                      //   此处不再强制置 false —— 否则会与可用性判定互相覆盖，导致"有时采样、有时不采样"。
                      //   本系统只负责让阴影图**生成**（下面 BeginOffscreen/ExecuteIndirect）。
-                     {
-                         static bool s_samplingLogged = false;
-                         if (!s_samplingLogged && m_context->Logging) {
-                             s_samplingLogged = true;
-                             m_context->Logging->Info(
-                                 "[Shadow] 光照侧阴影采样已开启（gHasShadow=1，lighting.hlsl 将采样 "
-                                 "gShadowMaps）；若画面仍无阴影，检查 light.CastShadow 与 gShadowParams 上传");
-                         }
-                     }
                      if (!m_context->SceneMgr || !m_context->LODSystem)
                          return;
                      auto *registry = m_context->SceneMgr->GetRegistry();
@@ -267,17 +268,6 @@ void Editor::RegisterEditorCullingSystem() {    SystemRegistry::Register(
                          lightMgr.ClearShadowCenter();
                          lightMgr.SetShadowFollowCamera(true);
                          lightMgr.SetShadowDistance(kEditorShadowHalfRange);
-
-                         static bool s_fitLogged = false;
-                         if (!s_fitLogged && m_context->Logging) {
-                             s_fitLogged = true;
-                             const float texel = (2.0f * kEditorShadowHalfRange) /
-                                                 static_cast<float>(shadowRes.resolution);
-                             m_context->Logging->Info(
-                                 "[ShadowFit] 阴影盒跟随相机: halfRange={:.1f} → texel={:.4f} 世界单位"
-                                 "（原 auto-fit 场景范围最大 300 → 0.29）",
-                                 kEditorShadowHalfRange, texel);
-                         }
                      }
 
                      // 5) DSV（规则 17：编辑器多堆模式必须显式 HeapTag）
@@ -321,7 +311,6 @@ void Editor::RegisterEditorCullingSystem() {    SystemRegistry::Register(
                          //   地址由 ViewRegistry 提供，段内偏移为 0。
                          // 2026-12-03 清理：阴影固定消费**光源视口(view1)** 自己的命令流与紧凑列表。
                          const uint32_t shadowViewIdx = 1u;
-                         const D3D12_GPU_VIRTUAL_ADDRESS compactAddr = cullCtx.compactInstanceDataAddr; // 诊断对照用
                          ID3D12Resource *shadowCmdRes = cullCtx.drawCommandsUAVRes;
                          D3D12_GPU_VIRTUAL_ADDRESS shadowCmdAddr = cullCtx.drawCommandsUAVAddr;
                          D3D12_GPU_VIRTUAL_ADDRESS compactViewAddr = cullCtx.compactInstanceDataAddr;
@@ -403,16 +392,6 @@ void Editor::RegisterEditorCullingSystem() {    SystemRegistry::Register(
                              bIArgsBack.Transition.StateBefore = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
                              bIArgsBack.Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
                              cmd.Get()->ResourceBarrier(1, &bIArgsBack);
-
-                             static bool s_indirectLogged = false;
-                             if (!s_indirectLogged && m_context->Logging) {
-                                 s_indirectLogged = true;
-                                 m_context->Logging->Info(
-                                     "[Shadow] 间接模式：ExecuteIndirect cmds={} segOff={} viewCmdOff={} "
-                                     "compact=0x{:X} | 命令流来源 view={}（{}）",
-                                     cmdCount, segOff, viewCmdOff,
-                                     static_cast<unsigned long long>(compactViewAddr), shadowViewIdx, "光源视口 V1");
-                             }
                          } else {
                              static bool s_indirectWarned = false;
                              if (!s_indirectWarned && m_context->Logging) {

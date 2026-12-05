@@ -63,6 +63,9 @@ void Editor::RegisterEditorCoreSystems() {
         {.name = "EditorMainClearSystem",
          .func =
              [this](const MessageContext &) {
+                 if (!m_context || !m_context->FrameDriver ||
+                     !m_context->FrameDriver->IsRenderPipelineActive())
+                     return;
                  if (!m_context || !m_context->DeviceContext)
                      return;
 
@@ -129,31 +132,10 @@ void Editor::RegisterEditorCoreSystems() {
     // 后续若引入 FrameViews/视口聚合器（见 Docs/todos/ViewportAggregator_Replan.md），
     // 每帧视图快照将由聚合器统一生成，届时在此处接回。
 
-    // ── PreviewRenderSystem：遍历预览上下文，直接调用渲染回调 ──
-    SystemRegistry::Register({.name = "PreviewRenderSystem",
-                              .func =
-                                  [this](const MessageContext &) {
-                                      if (!m_isInitialized)
-                                          return;
-                                      m_previewManager.RenderPreviews();
-                                  },
-                              .phase = TaskPhase::Render,
-                              .threadType = ThreadType::Render,
-                              .priority = TaskPriority::Low,
-                              .renderPhase = RenderPhase::PostProcess,
-                              .alwaysRun = true});
+    // [C5 停用 2026-12-04] PreviewRenderSystem —— 每帧遍历预览上下文直接调渲染回调。
+    //   随 PreviewManager / PreviewPBRRenderer 一并移除；缩略图与资产预览的呈现
+    //   待按"视口位置化"重新规划（Docs/architecture/editor/EditorAbstraction.md §四）。
 
-    // ── AnimationViewportRenderSystem：渲染动画视口静态帧（独立于预览池） ──
-    SystemRegistry::Register({.name = "AnimationViewportRenderSystem",
-                              .func =
-                                  [this](const MessageContext &) {
-                                      if (!m_isInitialized)
-                                          return;
-                                      m_animViewportPanel.RenderFrame();
-                                  },
-                              .phase = TaskPhase::Render,
-                              .threadType = ThreadType::Render,
-                              .priority = TaskPriority::Low,
-                              .renderPhase = RenderPhase::PostProcess,
-                              .alwaysRun = true});
+    // 2026-12-03 容器化 P3：AnimationViewportRenderSystem 已随面板一起删除
+    //   （动画面板退场，功能由 DocumentManager + 大纲/属性卡容器承担；帧渲染交给主视口）
 }

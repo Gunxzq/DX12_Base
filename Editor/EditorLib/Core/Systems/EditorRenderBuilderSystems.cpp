@@ -1,24 +1,22 @@
-#include "ECS/SceneTagComponent.h" // SceneTagComponent（分发过滤）
 #include "Editor.h"
-#include "EditorSceneManager.h"
+#include "Editors/SceneEditor/SceneEditor.h"
 #include "Event/MessageDispatcher.h"
 #include "Framework/SystemBuilder.h"
 #include "Framework/SystemRegistry.h"
-#include "Logger/Logger.h"                      // 2026-08-19：FrameSync 上传段诊断日志（显式 include，不依赖传递链）
-#include "Renderer/CullingLayer/CullData.h"     // CullData（FrameSyncAccumFlatten 产出 → FrameSync 回调消费）
-#include "Renderer/CullingLayer/CullingLayer.h" // 剔除层门面（SetCullData/SetDrawCommands/CreateCullingPipeline）
+#include "Logger/Logger.h"                         // 2026-08-19：FrameSync 上传段诊断日志（显式 include，不依赖传递链）
+#include "Renderer/CullingLayer/CullData.h"        // CullData（FrameSyncAccumFlatten 产出 → FrameSync 回调消费）
+#include "Renderer/CullingLayer/CullingLayer.h"    // 剔除层门面（SetCullData/SetDrawCommands/CreateCullingPipeline）
+#include "Renderer/Environment/EnvironmentLayer.h" // 大气环境层（统一入口：雾的最大可见距离）
+#include "Renderer/Environment/Fog/FogManager.h"   // 雾：完整类型（GetMaxViewDistance）
 #include "Renderer/FrameResources/FrameResourceManager.h"      // Allocate/GetBufferResource/AllocateTemporarySrvSlot
 #include "Renderer/FrameResources/Struct/FrameResourceTypes.h" // ObjectConstants（水队列每帧上传）
 #include "Renderer/PipelineLayer/RenderSlotCache.h"            // 缓存表 CRUD（IsDirty/Rebuild/Dispatch）
-#include "Renderer/ViewLayer/ViewRegistry.h"                   // M2-2：每视口独立缓冲登记（kPerViewResources）
 #include "Renderer/RHI/D3D12DeviceContext.h" // m_context->DeviceContext 完整类型（GetDevice/GetCommandManager）
 #include "Renderer/RenderItemBuilder/OpaqueRenderItemBuilder.h"
-#include "Renderer/Scene/LightManager/LightManager.h" // 阴影盒半宽（GetShadowDistance）传给阴影构建器
-#include "Renderer/Environment/EnvironmentLayer.h"          // 大气环境层（统一入口：雾的最大可见距离）
-#include "Renderer/Environment/Fog/FogManager.h"            // 雾：完整类型（GetMaxViewDistance）
 #include "Renderer/RenderItemBuilder/TRenderQueue.h"
 #include "Renderer/RenderItemBuilder/WaterRenderItemBuilder.h"
-#include "Scene/EditorSceneManager.h"
+#include "Renderer/Scene/LightManager/LightManager.h" // 阴影盒半宽（GetShadowDistance）传给阴影构建器
+#include "Renderer/ViewLayer/ViewRegistry.h"          // M2-2：每视口独立缓冲登记（kPerViewResources）
 #include "Scheduler/FrameDriver.h"
 
 using namespace DX12Engine;
@@ -39,14 +37,26 @@ void Editor::RegisterEditorBuilderSystems() {
     // ── BuilderUpload：设置相机/视锥到构建器 + 重建分桶缓存并分发（PreRender 阶段） ──
     REGISTER_SYSTEM(EditorBuilderUpload, PreRender, Worker)
         .Func([this](const MessageContext &) {
+            // 无文档（Idle）→ 主视口管线整体不运行（2026-12-03 用户定案）。
+            //   注意：这里不是简单 return —— 桶里可能残留上一帧/已销毁实体的 Entry*，
+            //   必须先清空**每帧派生产物**再返回，否则下游构建器会消费陈旧条目。
+            //   2026-12-05：改用 `ClearBuckets()`（只清桶 + 帧内条目容器）。此前借"全过滤 DispatchAll"
+            //   清桶，等于为了清个桶多维护一条分发旁路；**不能**用 `Clear()`——它会连缓存表一起清掉，
+            //   而缓存表只在 IsDirty 时重建 → 清掉后不会自动恢复。
+            if (m_context->FrameDriver &&
+                m_context->FrameDriver->GetRenderContext() == DX12Engine::Scheduler::RenderContext::Idle) {
+                if (m_context->RenderSlotCache)
+                    m_context->RenderSlotCache->ClearBuckets();
+                return;
+            }
             if (!m_context->CameraMgr)
                 return;
             // 2026-08-10 清理：执行体细分计时/日志已移除（CORE 开销已记录 EngineCoreFixedOverhead.md §一.3）
             // 2026-11-01：构建器视锥用预测相机即时生成（预测只服务剔除侧的保守化，不参与渲染）。
             // 此前是 `Frustum & frustum;`（未初始化引用）+ 旧成员式 BuildFromCamera + 未定义的 dt/预测因子。
             Frustum frustum;
-            FrustumUtils::BuildFromCamera(frustum, m_context->CameraMgr->GetPredictedCamera(
-                                                       m_context->MainTimer->GetDeltaTime()));
+            FrustumUtils::BuildFromCamera(
+                frustum, m_context->CameraMgr->GetPredictedCamera(m_context->MainTimer->GetDeltaTime()));
 
             auto camPos = m_context->CameraMgr->GetMainCamera().Position;
 
@@ -58,11 +68,12 @@ void Editor::RegisterEditorBuilderSystems() {
                 DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Fog().GetMaxViewDistance());
             m_opaqueBuilder->SetLODSystem(m_context->LODSystem);
 
-            // §4.1b/c/d：缓存表 CRUD 驱动（实体增删改时 MarkDirty，见 SceneConstructor/SceneManager/
+            // §4.1b/c/d：缓存表 CRUD 驱动（实体增删改时 MarkDirty，见 SceneTaskOrchestrator/SceneManager/
             // MeshEditor），BuilderUpload 每帧仅检查脏 → 脏才 Rebuild（缓存表驻留），随后把
             // 八叉树粗筛候选（m_octreeCoarse）分发到桶（桶内容 = 粗筛可见，每帧更新）。
-            // 场景过滤保留到分发前（按 SceneTagComponent，Q2 定案），Builder 保持无过滤状态。
-            auto *registry = m_editorSceneMgr.GetRegistry();
+            // 分发前**不**做任何场景过滤（历史"按 SceneTagComponent 过滤"的定案已随标签退役撤销），
+            // Builder 保持无过滤状态。
+            auto *registry = m_sceneEditor.GetRegistry();
             auto *cache = m_context->RenderSlotCache;
             if (!registry || !cache)
                 return;
@@ -70,12 +81,18 @@ void Editor::RegisterEditorBuilderSystems() {
             // 缓存表驻留仅在 CRUD 后重建——见 EngineCoreFixedOverhead.md §一.3）
             if (cache->IsDirty())
                 cache->Rebuild(*registry);
-            uint64_t activeSceneId = m_editorSceneMgr.GetActiveSceneId();
-            cache->Dispatch(*registry, m_octreeCoarse,
-                            [activeSceneId, registry](DX12Engine::ECS::Entity entity) -> bool {
-                                auto *tag = registry->TryGetComponent<SceneTagComponent>(entity);
-                                return tag && tag->sceneId == activeSceneId;
-                            });
+            // 每会话一个 World（W1/P2）：本 Registry 里的实体都属于当前会话，
+            //   **不再**在分发前按场景标签过滤（`SceneTagComponent` 已退役，2026-12-05）。
+            //   `Dispatch` / `DispatchAll` 仍接收谓词以保持 API 不变 —— 传恒真即可。
+            const auto sceneFilter = [](DX12Engine::ECS::Entity) -> bool { return true; };
+            // 2026-12-05 定案（对齐大型引擎 identity cull）：**只有一条分桶路径**。
+            //   剔除关闭时不再走旁路 —— 由 `EditorOctreeCulling` 产出**恒真可见集合**
+            //   （块父 + 普通实体，不建格不查询）写进 `m_octreeCoarse`，这里恒定 `Dispatch`。
+            //   旁路 `DispatchAll` 已从 Editor 退场：它与 `Dispatch` 不同构（曾漏 clear / reserve /
+            //   组件指针）→ 预览会话长跑内存线性增长 + `Entry*` 悬垂 → 实体逐个不再渲染。
+            //   Game 端仍用 `DispatchAll`（无八叉树收集器），见 RenderPipelineSpecification.md §3.2。
+            cache->Dispatch(*registry, m_octreeCoarse, sceneFilter);
+
             m_opaqueBuilder->SetRenderSlotCache(cache);
             m_opaqueBuilder->SetLODSystem(m_context->LODSystem);
 
@@ -92,6 +109,15 @@ void Editor::RegisterEditorBuilderSystems() {
                 m_billboardBuilder->SetFrustum(&frustum);
                 m_billboardBuilder->SetCameraPos(camPos);
                 m_billboardBuilder->SetRenderSlotCache(cache);
+            }
+
+            // 蒙皮构建器（2026-12-03，标准管线）：视锥/相机/LOD/桶缓存都要挂，否则 BuildTyped 直接早退
+            //   （消费 "skinned" 桶；骨骼段地址由 AnimationAdvancer 每帧写入 SkinnedComponent）
+            if (m_skinnedBuilder) {
+                m_skinnedBuilder->SetFrustum(&frustum);
+                m_skinnedBuilder->SetCameraPos(camPos);
+                m_skinnedBuilder->SetLODSystem(m_context->LODSystem);
+                m_skinnedBuilder->SetRenderSlotCache(cache);
             }
 
             // 阴影构建器（2026-12-03 恢复）：只消费 "opaque" 桶 + castsShadow 过滤；
@@ -118,11 +144,26 @@ void Editor::RegisterEditorBuilderSystems() {
         .DependsOn("EditorBuilderUpload")
         .Build();
 
+    // ── BuildSkinned：蒙皮渲染项（2026-12-03，标准管线：与不透明同阶段绘制） ──
+    //   输入来自 RenderSlotCache 的 "skinned" 桶 + 八叉树粗筛候选；骨骼段地址由 AnimationAdvancer 写好。
+    if (m_skinnedBuilder) {
+        REGISTER_SYSTEM(EditorBuildSkinned, PreRender, Worker)
+            .Func([this](const MessageContext &) {
+                auto *registry = m_sceneEditor.GetRegistry();
+                if (!registry)
+                    return;
+                m_skinnedBuilder->BuildTyped(*registry, m_skinnedQueue);
+            })
+            .AlwaysRun()
+            .DependsOn("EditorBuilderUpload")
+            .Build();
+    }
+
     // ── BuildWater：水构建器（桶模式，消费 "water" 桶，依赖 BuilderUpload）──
     if (m_waterBuilder) {
         REGISTER_SYSTEM(EditorBuildWater, PreRender, Worker)
             .Func([this](const MessageContext &) {
-                m_waterBuilder->BuildTyped(*m_editorSceneMgr.GetRegistry(), m_waterQueue);
+                m_waterBuilder->BuildTyped(*m_sceneEditor.GetRegistry(), m_waterQueue);
             })
             .AlwaysRun()
             .DependsOn("EditorBuilderUpload")
@@ -133,7 +174,7 @@ void Editor::RegisterEditorBuilderSystems() {
     if (m_billboardBuilder) {
         REGISTER_SYSTEM(EditorBuildBillboard, PreRender, Worker)
             .Func([this](const MessageContext &) {
-                auto *registry = m_editorSceneMgr.GetRegistry();
+                auto *registry = m_sceneEditor.GetRegistry();
                 if (!registry)
                     return;
                 m_billboardBuilder->BuildTyped(*registry, m_billboardQueue);
@@ -148,7 +189,12 @@ void Editor::RegisterEditorBuilderSystems() {
     // **追加段**进入全局 CullData/命令缓冲（段表随之加一项），阴影 pass 只消费本段。
     if (m_shadowBuilder) {
         REGISTER_SYSTEM(EditorBuildShadow, PreRender, Worker)
-            .Func([this](const MessageContext &) { m_shadowBuilder->BuildIndirect(); })
+            .Func([this](const MessageContext &) {
+                // 上下文门控（2026-12-03）：预览等上下文不产阴影（DerivedCollect 也已按 passMask 关闭）
+                if (m_context->FrameDriver && !m_context->FrameDriver->IsShadowsEnabled())
+                    return;
+                m_shadowBuilder->BuildIndirect();
+            })
             .AlwaysRun()
             .DependsOn("EditorBuilderUpload")
             .Build();
@@ -214,9 +260,8 @@ void Editor::RegisterEditorFrameSync() {
                 const auto &sdCull = m_shadowBuilder->GetCullData();
                 const auto &sdCmds = m_shadowBuilder->GetCommands();
                 if (!sdCull.empty() && !sdCmds.empty()) {
-                    const uint32_t bbInstanceTotal = m_billboardBuilder
-                                                         ? static_cast<uint32_t>(m_billboardBuilder->GetInstances().size())
-                                                         : 0u;
+                    const uint32_t bbInstanceTotal =
+                        m_billboardBuilder ? static_cast<uint32_t>(m_billboardBuilder->GetInstances().size()) : 0u;
                     const uint32_t shadowSrcPrefix = opaqueInstanceTotal + bbInstanceTotal;
                     for (const auto &cd : sdCull) {
                         auto shifted = cd;
@@ -258,10 +303,8 @@ void Editor::RegisterEditorFrameSync() {
                                                       sizeof(CullData));
                 }
 
-                // 2. DrawCommands（CPU 命令模板）/ DrawCommandsUAV（GPU 侧副本）
-                //    变量提升到 if 之外：诊断日志需要打印这两个段地址
+                // 2. DrawCommands（CPU 命令模板）
                 D3D12_GPU_VIRTUAL_ADDRESS drawCmdsAddr = 0;
-                D3D12_GPU_VIRTUAL_ADDRESS uavAddr = 0;
                 if (!m_frameDrawCommands.empty()) {
                     drawCmdsAddr = frameRes->Allocate(
                         "DrawCommands", m_frameDrawCommands.data(),
@@ -270,7 +313,6 @@ void Editor::RegisterEditorFrameSync() {
 
                     // 2026-12-02 清理：共享段 `DrawCommandsUAV`（按视口分段）**已废弃**——
                     //   每个视口改为在下方 M2-2 块里各自 Allocate `DrawCommandsUAV_V{v}`。
-                    //   `uavAddr` 保留为 0（仅诊断字段用，不再注入）。
                 }
 
                 // 注入本帧段地址（一帧有效，剔除层 Upload 消费后清零）。
@@ -286,7 +328,7 @@ void Editor::RegisterEditorFrameSync() {
                 //   每视口地址由 ViewRegistry 提供，剔除层按视口取用。
 
                 // 3. 段表（culldata 段表 / 批次段表）
-                //    变量提升到 if 之外：诊断与剔除层注入都要用
+                //    变量提升到 if 之外：剔除层注入要用
                 D3D12_GPU_VIRTUAL_ADDRESS cullSegAddr = 0;
                 D3D12_GPU_VIRTUAL_ADDRESS batchSegAddr = 0;
                 if (!m_frameCullSegTable.empty()) {
@@ -303,40 +345,6 @@ void Editor::RegisterEditorFrameSync() {
                     culling.SetCullSegTableAddr(cullSegAddr);
                 if (batchSegAddr != 0)
                     culling.SetBatchSegTableAddr(batchSegAddr);
-
-                // [Diag] 段地址 vs 资源基址（节流 120 帧）
-                // 2026-11-01 修：原诊断把 drawCmdsAddr 误打成 m_frameDrawCommands.empty()（bool → 0x0/0x1）。
-                // 「段地址 − 基址」= 本帧在该 ring buffer 段内的字节偏移；若消费侧用资源基址建描述符，
-                // 就会恒定读写段内第 0 个元素（陈旧数据）。这组 off= 是验证"段偏移是否接线"的直接依据。
-                {
-                    static uint32_t s_uploadDiagFrame = 0;
-                    if ((++s_uploadDiagFrame % 120) == 1 && m_context->Logging) {
-                        auto getBase = [&](const char *name) -> D3D12_GPU_VIRTUAL_ADDRESS {
-                            ID3D12Resource *r = frameRes->GetBufferResource(name);
-                            return r ? r->GetGPUVirtualAddress() : 0;
-                        };
-                        auto off = [](D3D12_GPU_VIRTUAL_ADDRESS seg, D3D12_GPU_VIRTUAL_ADDRESS base) -> uint64_t {
-                            return seg > base ? (seg - base) : 0ull;
-                        };
-                        const auto cullBase = getBase("CullData");
-                        const auto cmdBase = getBase("DrawCommands");
-                        const auto uavBase = getBase("DrawCommandsUAV");
-                        const auto cullSegBase = getBase("CullSegTable");
-                        const auto batchSegBase = getBase("BatchSegTable");
-                        // 2026-12-02 清理：逐帧段地址诊断已移除（cullData）
-                    }
-                }
-
-                // {
-                //     const auto &drawCmds = m_opaqueBuilder->GetIndirectDrawCommands();
-                //     const uint32_t needBytes =
-                //         static_cast<uint32_t>(drawCmds.size()) * sizeof(DX12Engine::Renderer::OpaqueIndirectCommand);
-                //     // 2026-08-25 ringbuffer 化：GetAppendCapacity 返回 DrawCommandsUAV ringbuffer 段容量
-                //     // （自带扩容，容量不足时重建为兜底）
-                //     if (!culling.IsCullingReady() || culling.GetAppendCapacity() < needBytes) {
-                //         culling.CreateCullingPipeline(&m_context->DeviceContext->GetCommandManager());
-                //     }
-                // }
 
                 // 水队列：ObjectConstants 每帧上传（§10.5 数据上传铁律——Builder 填 CPU 侧
                 // worldMatrix/materialIndex，FrameSync 统一从 RingBuffer 分配 + 上传 + 写回地址）
@@ -415,6 +423,42 @@ void Editor::RegisterEditorFrameSync() {
                         }
                         batches.clear();
 
+                        // ── 蒙皮实例数据上传 + 渲染项地址回填（2026-12-04 修设备移除）──
+                        //   此前 FrameSync 只消费 opaque 的 pendingBatches，蒙皮的批从未上传，
+                        //   SkinnedRenderItem.instanceBuffer 恒为 0 → SkinnedRenderer 把根 SRV 绑到
+                        //   地址 0 → 页错误 → 0x887A0005 设备移除。
+                        //   这里与不透明同口径：批内连续合并 → 一次 Allocate("Instance") →
+                        //   按批字节偏移回填每个渲染项的 instanceBuffer（直接绘制不再读 0 地址）。
+                        if (m_skinnedBuilder) {
+                            auto &skBatches = m_skinnedBuilder->GetPendingBatches();
+                            size_t skTotal = 0;
+                            for (const auto &b : skBatches)
+                                skTotal += b.instances.size();
+                            if (skTotal > 0) {
+                                std::vector<Renderer::InstanceData> skMerged;
+                                skMerged.reserve(skTotal);
+                                std::vector<uint64_t> batchByteOffset;
+                                batchByteOffset.reserve(skBatches.size());
+                                for (auto &b : skBatches) {
+                                    batchByteOffset.push_back(static_cast<uint64_t>(skMerged.size()) *
+                                                              sizeof(Renderer::InstanceData));
+                                    skMerged.insert(skMerged.end(), b.instances.begin(), b.instances.end());
+                                }
+                                const D3D12_GPU_VIRTUAL_ADDRESS skSegAddr = frameRes->Allocate(
+                                    "Instance", skMerged.data(),
+                                    static_cast<uint32_t>(skMerged.size() * sizeof(Renderer::InstanceData)),
+                                    sizeof(Renderer::InstanceData));
+                                auto &skItems = m_skinnedQueue.GetItems();
+                                for (size_t i = 0; i < skBatches.size(); ++i) {
+                                    const uint32_t qi = skBatches[i].queueIndex;
+                                    if (qi >= skItems.size())
+                                        continue;
+                                    skItems[qi].instanceBuffer = skSegAddr + batchByteOffset[i];
+                                }
+                                skBatches.clear();
+                            }
+                        }
+
                         if (instanceSegAddr != 0)
                             culling.SetInstanceSegmentAddr(instanceSegAddr);
                         // 2026-12-02 清理：不再注入共享 `CompactInstanceData` 段地址（共享段已废弃）
@@ -430,8 +474,8 @@ void Editor::RegisterEditorFrameSync() {
                                 DX12Engine::CullingLayer::CullingResourceManager::kMaxCullingViews;
                             // 本帧"输出已写入"标记清零：消费者（阴影）据此判断能否消费，避免读模板/旧数据
                             viewReg.ResetFrameWritten();
-                            const uint32_t cmdBytes = static_cast<uint32_t>(m_frameDrawCommands.size() *
-                                                                            sizeof(OpaqueIndirectCommand));
+                            const uint32_t cmdBytes =
+                                static_cast<uint32_t>(m_frameDrawCommands.size() * sizeof(OpaqueIndirectCommand));
                             const uint32_t cmpBytes =
                                 static_cast<uint32_t>(m_frameCullData.size() * sizeof(Renderer::InstanceData));
                             for (uint32_t v = 0; v < viewsToAlloc && cmdBytes > 0 && cmpBytes > 0; ++v) {
@@ -445,26 +489,6 @@ void Editor::RegisterEditorFrameSync() {
                                 res.batchCount = static_cast<uint32_t>(m_frameDrawCommands.size());
                                 res.instanceCount = static_cast<uint32_t>(m_frameCullData.size());
                                 viewReg.SetResources(v, res);
-                            }
-                        }
-
-                        // [Diag] 实例与紧凑列表的段偏移（与上面那条同为 120 帧节流口径）。
-                        // 若这两项 off 恒为 0，说明批数据没进来（Instance 从未 Allocate）→
-                        // 阶段三读的是段内未初始化内存，画面必然错乱。
-                        {
-                            static uint32_t s_instDiagFrame = 0;
-                            if ((++s_instDiagFrame % 120) == 1 && m_context->Logging) {
-                                auto getBase = [&](const char *name) -> D3D12_GPU_VIRTUAL_ADDRESS {
-                                    ID3D12Resource *r = frameRes->GetBufferResource(name);
-                                    return r ? r->GetGPUVirtualAddress() : 0;
-                                };
-                                auto off = [](D3D12_GPU_VIRTUAL_ADDRESS seg,
-                                              D3D12_GPU_VIRTUAL_ADDRESS base) -> uint64_t {
-                                    return seg > base ? (seg - base) : 0ull;
-                                };
-                                const auto instBase = getBase("Instance");
-                                const auto compactBase = getBase("CompactInstanceData");
-                                // 2026-12-02 清理：逐帧段地址诊断已移除（inst）
                             }
                         }
                     }

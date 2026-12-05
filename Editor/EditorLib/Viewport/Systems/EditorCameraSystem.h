@@ -49,8 +49,19 @@ public:
     /// 聚焦到指定实体
     void FocusOnEntity(DX12Engine::ECS::Entity entity, float defaultDistance = 10.0f);
 
+    // ── 预览轨道相机（2026-12-04 用户定案）──
+    //   预览（资产/角色文档）用"围绕目标点"的轨道相机（龙书风格）：distance + yaw/pitch，
+    //   与场景自由视角（WASD 位移 + 自由 look）区分；输入仍走现有 InputSystem action。
+    void SetOrbitMode(bool on) {
+        if (on && !m_orbitMode)
+            m_orbitUserZoomed = false; // 每次进入预览重新取景，之后尊重用户的缩放
+        m_orbitMode = on;
+    }
+    /// 设置轨道目标与初始距离（FocusOnEntity 会内部调用；外部也可显式重置机位）
+    void SetOrbitTarget(const DirectX::XMFLOAT3 &target, float distance);
+
     /// 设置场景管理器引用（用于 FocusOnEntity）
-    void SetEditorSceneManager(DX12Engine::Scene::SceneManager *mgr) { m_editorSceneMgr = mgr; }
+    void SetSceneEditor(DX12Engine::Scene::SceneManager *mgr) { m_sceneEditor = mgr; }
 
     /// 设置工具模式查询回调（用于判断当前是 View/Select 模式）
     void SetGetCurrentToolCallback(std::function<ViewportTool()> cb) { m_getCurrentTool = std::move(cb); }
@@ -82,7 +93,7 @@ private:
     void Walk(float d);
 
     DX12Engine::Boot::GameContext *m_context = nullptr;
-    DX12Engine::Scene::SceneManager *m_editorSceneMgr = nullptr;
+    DX12Engine::Scene::SceneManager *m_sceneEditor = nullptr;
     DX12Engine::Input::InputSystem *m_inputSystem = nullptr;
 
     // 工具模式查询回调（从 EditorViewportToolbar 获取当前模式）
@@ -110,6 +121,16 @@ private:
     uint32_t m_viewportWidth = 1280;
     uint32_t m_viewportHeight = 720;
     bool m_viewportHovered = false;
+
+    // ── 预览轨道相机状态（2026-12-04）──
+    bool m_orbitMode = false;
+    bool m_orbitUserZoomed = false; ///< 用户滚轮缩放过 → FocusOnEntity 不再覆盖轨道距离
+    DirectX::XMFLOAT3 m_orbitTarget = {0.0f, 0.0f, 0.0f};
+    float m_orbitDistance = 5.0f;
+    float m_orbitYaw = 0.0f;   ///< 弧度
+    float m_orbitPitch = 0.0f; ///< 弧度
+    /// 由 (yaw, pitch, distance, target) 计算相机位置并朝目标（调用后 UpdateMainCamera）
+    void ApplyOrbit();
     ImVec2 m_viewportMin = {}; // 视口图像左上角屏幕坐标（用于射线检测）
     ImVec2 m_viewportMax = {}; // 视口图像右下角屏幕坐标
     bool m_initialized = false;

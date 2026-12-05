@@ -1,5 +1,5 @@
 #include "Editor.h"
-#include "Asset/IO/Loader/SceneDescription.h" // SceneDescription（LoadSceneDescription 参数）
+#include "Asset/IO/Loader/SceneDescription.h" // SceneDescription（默认场景描述 GetDefaultSceneDescription 的参数类型）
 #include "DebugUI/DebugUIManager.h"
 #include "ECS/Core/Components/Name.h"
 #include "EditorLayout.h"
@@ -10,6 +10,10 @@
 #include "Platform/Input/InputManager.h"
 #include "Platform/Input/InputSystem.h"
 #include "Platform/Windows/Window.h"
+// 物理步进已移到 EditorPhysicsSystem.cpp（Update 同步点），Editor.cpp 不再直接调用 PhysicsWorld
+#include "Editors/EditorContentRouter.h" // EditorUI::SetEditorResolver（会话 → 编辑器）
+#include "Viewports/ViewportTabBar.h"    // T4：Tab 栏已搬到视口层（TabBarHost 注入 + Draw）
+#include "Editors/SceneEditor/SceneEditor.h"
 #include "Properties/ComponentEditorRegistrations.h"
 #include "Renderer/Core/BlankTextureProvider.h" // 空白纹理提供者（AO/Skybox/Water fallback，引擎 CORE 共用）
 #include "Renderer/CullingLayer/CullingLayer.h" // 剔除层门面（迁移后 Editor 调用点入口）
@@ -17,11 +21,12 @@
 #include "Renderer/Effects/AO/AmbientOcclusionManager.h"
 #include "Renderer/Effects/AutoExposure/AutoExposureManager.h" // 自动曝光（全 GPU 三段式，Tonemap 之前）
 #include "Renderer/Effects/Bloom/BloomManager.h"               // Bloom（HDR 泛光，Tonemap 之前）
-#include "Renderer/Effects/Hzb/HzbManager.h" // HZB 管理器（L3 深度遮挡，屏幕空间基础数据，对齐 AO 目录）
-#include "Renderer/Effects/SSR/SsrManager.h" // SSR 管理器（屏幕空间反射：半分辨率反射图，Lighting 后独立 PASS）
-#include "Renderer/Environment/Fog/FogManager.h" // 解析雾参数（降级档）+ 剔除截断距离来源
+#include "Renderer/Effects/Hzb/HzbManager.h"       // HZB 管理器（L3 深度遮挡，屏幕空间基础数据，对齐 AO 目录）
+#include "Renderer/Effects/SSR/SsrManager.h"       // SSR 管理器（屏幕空间反射：半分辨率反射图，Lighting 后独立 PASS）
+#include "Renderer/Effects/Taa/TaaManager.h"       // TAA（时域抗锯齿，Tonemap 之前）
 #include "Renderer/Environment/EnvironmentLayer.h" // 大气环境层（层负责初始化其内部模块：雾/天气/水）
-#include "Renderer/Effects/Taa/TaaManager.h" // TAA（时域抗锯齿，Tonemap 之前）
+#include "Renderer/Environment/Fog/FogManager.h"   // 解析雾参数（降级档）+ 剔除截断距离来源
+#include "Renderer/Environment/Water/WaterManager.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
 #include "Renderer/Material/MaterialManager.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
@@ -29,14 +34,12 @@
 #include "Renderer/Scene/GridManager.h"
 #include "Renderer/Scene/LightManager/LightManager.h"
 #include "Renderer/Scene/SkyboxManager.h"
-#include "Renderer/Environment/Water/WaterManager.h"
 #include "Resource/AssetManager/AssetManager.h"
 #include "Resource/GpuResourceManager.h"
 #include "Resource/Manager/SkeletonManager.h"
 #include "Resource/Pool/DepthStencilPool.h"
 #include "Resource/Pool/RenderTargetPool.h"
 #include "Resource/Texture/TextureManager.h"
-#include "Scene/EditorSceneManager.h"
 #include "Scheduler/FrameDriver.h"
 #include "ThirdParty/imgui/imgui.h"
 #include "Viewport/EditorViewportToolbar.h"
@@ -56,6 +59,7 @@ using namespace DX12Engine::Renderer;
 using namespace DX12Engine::Resource;
 using namespace DX12Engine::Scheduler;
 using namespace DX12Engine::ECS;
+using namespace EditorUI;
 
 // ========================================================================
 // 注（2026-08-19 拆分重构）：Editor 的 System 注册实现已迁出 Editor.cpp 到
@@ -86,11 +90,17 @@ bool Editor::Initialize() {
     RegisterLightEditor();
     RegisterCameraEditor();
     RegisterNameEditor();
-    RegisterMeshEditor(&m_editorSceneMgr, m_context);
+    RegisterMeshEditor(&m_sceneEditor, m_context);
+    // 渲染链路组件卡（2026-12-04）：角色的预览实体是普通 ECS 实体，属性卡要能摊开 skinned + 材质槽
+    RegisterSkinnedEditor();
+    RegisterRenderSlotEditor();
+    // 物理组件卡（2026-12-03）：碰撞体/刚体可调，改动置 dirty → PhysicsWorld 重建该实体刚体
+    RegisterColliderEditor();
+    RegisterRigidBodyEditor();
     m_context->Logging->Info("[Editor] Component editors registered");
 
     // 初始化相机配置（裁剪面、远平面），不设位置，后续由场景加载时恢复
-    m_editorSceneMgr.InitCameraConfig(m_context);
+    m_sceneEditor.InitCameraConfig(m_context);
 
     // 在 aoMgr/EditorViewport 使用 RTV/DSV 分区之前先添加分区
     m_context->DescriptorHeaps->AddPartition(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, PartitionType::Rtv, 0, 64,
@@ -116,7 +126,8 @@ bool Editor::Initialize() {
             // 环境贴图 fallback（黑色 Cubemap，无天空盒时反射为黑）
             DX12Engine::Renderer::SkyboxManager::GetInstance().SetFallbackCubeSRV(blankTex.GetBlackCubeSRV());
             // 水环境贴图 fallback（黑色 Cubemap，无环境贴图时水面反射为黑）
-            DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Water().SetEnvironmentMap(blankTex.GetBlackCubeSRV());
+            DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Water().SetEnvironmentMap(
+                blankTex.GetBlackCubeSRV());
             m_context->Logging->Info("[Editor] BlankTextureProvider initialized (white2D + blackCube)");
         } else {
             m_context->Logging->Warn("[Editor] BlankTextureProvider initialization failed");
@@ -199,16 +210,18 @@ bool Editor::Initialize() {
     m_context->Logging->Info("[Editor] InstanceCullingBuffer initialized");
 
     // 初始化编辑器场景管理器（组合包装 Bootstrap 的 SceneManager）
-    m_editorSceneMgr.Initialize(m_context->SceneMgr, m_context);
+    m_sceneEditor.Initialize(m_context->SceneMgr, m_context);
 
     // 注册场景构造完成回调 System
-    m_editorSceneMgr.RegisterSceneConstructSystem();
+    m_sceneEditor.RegisterSceneConstructSystem();
 
     // 初始化 OutlinerPanel 上下文（用于模板 JSON 路径解析等）
     m_outlinerPanel.InitializeContext(m_context);
 
     // 传场景管理器引用给 OutlinerPanel
-    m_outlinerPanel.SetEditorSceneManager(&m_editorSceneMgr);
+    m_outlinerPanel.SetSceneEditor(&m_sceneEditor);
+    // 容器化 P2（2026-12-03）：大纲是容器——Character 文档激活时展示骨骼层级（而非场景实体树）
+    m_outlinerPanel.SetDocumentManager(&m_documentManager);
 
     // 注册 OutlinerPanel 选中回调（统一走 EditorLayout）
     m_outlinerPanel.SetSelectEntityCallback([this](DX12Engine::ECS::Entity entity) {
@@ -219,12 +232,12 @@ bool Editor::Initialize() {
         return m_layout ? m_layout->GetSelectedEntity() : DX12Engine::ECS::INVALID_ENTITY;
     });
 
-    // 注册选中状态回调（Tab 切换时 EditorSceneManager 写入快照用）
-    m_editorSceneMgr.SetGetSelectionCallback([this]() -> uint64_t {
+    // 注册选中状态回调（Tab 切换时 SceneEditor 写入快照用）
+    m_sceneEditor.SetGetSelectionCallback([this]() -> uint64_t {
         auto selected = m_layout ? m_layout->GetSelectedEntity() : DX12Engine::ECS::INVALID_ENTITY;
         if (selected == DX12Engine::ECS::INVALID_ENTITY)
             return 0;
-        auto *registry = m_editorSceneMgr.GetRegistry();
+        auto *registry = m_sceneEditor.GetRegistry();
         if (!registry)
             return 0;
         auto *nameComp = registry->TryGetComponent<DX12Engine::ECS::NameComponent>(selected);
@@ -232,7 +245,7 @@ bool Editor::Initialize() {
     });
 
     // 注册恢复选中回调（Tab 切换时同步调用，不走事件驱动避免 1 帧延迟）
-    m_editorSceneMgr.SetRestoreSelectionCallback(
+    m_sceneEditor.SetRestoreSelectionCallback(
         [this](uint64_t persistentId) { m_outlinerPanel.RestoreSelection(persistentId); });
 
     // 初始化大气环境层（2026-12-03：层负责其内部模块的初始化 —— 雾/天气/水）
@@ -258,10 +271,8 @@ bool Editor::Initialize() {
     m_scratchAllocator.Initialize(m_context->DeviceContext->GetDevice(), 64 * 1024, L"EditorScratchAlloc");
     m_context->Logging->Info("[Editor] FrameScratchAllocator initialized");
 
-    // 初始化资产预览管理器
-    m_previewManager.Initialize(m_context->DeviceContext->GetDevice(), m_context->DeviceContext,
-                                &RenderTargetPool::GetInstance());
-    m_context->Logging->Info("[Editor] PreviewManager initialized");
+    // [C5 停用 2026-12-04] 旧离屏预览管理器（PreviewManager）已移除；
+    //   缩略图与资产预览的呈现方式按"视口位置化"重新规划（EditorAbstraction.md §四）。
 
     // 初始化缩略图纹理数组
     if (m_thumbnailArray.Initialize(m_context->DeviceContext->GetDevice(), m_context->DescriptorHeaps)) {
@@ -278,22 +289,32 @@ bool Editor::Initialize() {
         m_context->Logging->Info("[Editor] PreviewCache initialized: {}", cacheDir);
     }
 
-    // 创建预览 PBR 渲染器
-    m_previewRenderer.SetDeviceContext(m_context->DeviceContext);
-    m_previewRenderer.Initialize();
-    m_context->Logging->Info("[Editor] PreviewPBRRenderer initialized");
+    // [C5 停用 2026-12-04] 预览 PBR 渲染器（PreviewPBRRenderer）已移除。
 
     // ── 初始化场景渲染管线（Opaque + Lighting） ──
     m_opaqueRenderer = std::make_unique<Renderer::OpaqueRenderer>();
     m_opaqueRenderer->SetDeviceContext(m_context->DeviceContext);
-    // PSO 描述文件解析基准：项目根（运行时工作目录非项目根，Content 未复制到 exe 目录）
-    m_opaqueRenderer->SetContentRoot(m_context->GetProjectConfig().Root);
+
     m_opaqueRenderer->SetGeometryResourceManager(m_context->GeometryResourceManager);
     m_opaqueRenderer->SetMaterialManager(m_context->MaterialMgr);
     m_opaqueRenderer->Initialize();
     // 线框诊断模式已关闭（2026-08-09）：此前为错乱捕获临时开启（线框可见=材质问题；
     // 不可见=实体未绘制），现改用 Nsight Graphics 持续抓帧验证。需要时 SetWireframeMode(true) 重开。
     m_opaqueRenderer->SetWireframeMode(false);
+
+    // ── 蒙皮渲染链路（2026-12-03，标准管线接线）──
+    //   角色/蒙皮网格与不透明内容在**同一 Opaque 阶段**绘制，不再有专用预览渲染器：
+    //   AnimationAdvancer 采样 → Skinning 段 → 本构建器产出 SkinnedRenderItem → SkinnedRenderer 画进 G-buffer。
+    m_skinnedRenderer = std::make_unique<Renderer::SkinnedRenderer>();
+    m_skinnedRenderer->SetDeviceContext(m_context->DeviceContext);
+    m_skinnedRenderer->SetGeometryResourceManager(m_context->GeometryResourceManager);
+    m_skinnedRenderer->SetMaterialManager(m_context->MaterialMgr);
+    m_skinnedRenderer->Initialize();
+
+    m_skinnedBuilder = std::make_unique<Renderer::SkinnedRenderItemBuilder>(
+        m_context->FrameResourceManager, m_context->MaterialMgr, m_context->SkeletonMgr);
+    m_skinnedBuilder->SetGeometryManager(m_context->GeometryResourceManager);
+    m_context->Logging->Info("[Editor] Skinned renderer + builder initialized (standard pipeline)");
     m_context->Logging->Info("[Editor] OpaqueRenderer initialized (wireframe diagnostic mode OFF)");
 
     // ── 水渲染器（WaterManager 数据驱动——Sea 实体走水管理器 + 透明路线）──
@@ -339,8 +360,8 @@ bool Editor::Initialize() {
     // 产物 = 每几何一条**整索引区间**命令（阴影无材质语义，不按子网格切段）
     //      + 每实体一条实例数据 + 每实例一条 CullData；由 EditorBuildShadow 每帧构建，
     //      EditorFrameAccumFlatten 作为**独立段**追加（段表追加 → 阴影 pass 只消费本段命令）。
-    m_shadowBuilder = std::make_unique<Renderer::ShadowRenderItemBuilder>(
-        m_context->FrameResourceManager, m_context->GeometryResourceManager);
+    m_shadowBuilder = std::make_unique<Renderer::ShadowRenderItemBuilder>(m_context->FrameResourceManager,
+                                                                          m_context->GeometryResourceManager);
     m_shadowBuilder->SetLODSystem(m_context->LODSystem);
     m_context->Logging->Info("[Editor] ShadowRenderItemBuilder initialized");
 
@@ -436,18 +457,11 @@ bool Editor::Initialize() {
     RegisterEditorCullingSystem();
     RegisterEditorPostProcessSystems();
     RegisterEditorPipelineSystems();
+    RegisterEditorPhysicsSystem();   // 物理步进（2026-12-03：从 Immediate 回调移到 Update 同步点，修 1 帧有 1 帧无）
+    RegisterEditorAnimationSystem(); // AnimationAdvancer（2026-12-03：推进 timePos + 采样 + 上传 Skinning 段）
 
-    // 创建内置球体 mesh（纹理/材质预览用）
-    {
-        auto sphere = m_previewRenderer.CreatePreviewSphere(Resource::GpuResourceManager::GetInstance(),
-                                                            m_context->GeometryResourceManager);
-        if (sphere) {
-            m_context->Logging->Info("[Editor] Preview sphere created: {} verts, {} indices", sphere->vertexCount,
-                                     sphere->indexCount);
-        } else {
-            m_context->Logging->Warn("[Editor] Failed to create preview sphere (will fall back to loaded meshes)");
-        }
-    }
+    // [C5 停用 2026-12-04] 预览球体随 PreviewPBRRenderer 移除；
+    //   材质/纹理预览原走 AssetPreview 链路 —— 该链路已于 2026-12-05 整体拆除，待重新规划。
 
     // 注册引擎级系统（2026-08-19 拆分：核心系统 + 八叉树粗筛各独立文件）
     RegisterEditorCoreSystems();
@@ -465,12 +479,6 @@ bool Editor::Initialize() {
     // 初始化控制台面板（创建 spdlog sink 并注册）
     m_consolePanel.Initialize();
 
-    // 初始化动画视口面板（注入上下文，创建预览 RT）
-    m_animViewportPanel.InitializeContext(m_context);
-    m_animViewportPanel.SetPreviewRenderer(&m_previewRenderer);
-    m_animViewportPanel.SetScratchAllocator(&m_scratchAllocator);
-    m_animViewportPanel.Initialize();
-
     // 初始化文件浏览器（设置 Content 根目录）
     if (m_context->ProjectConfig) {
         m_assetBrowser.SetContentRoot(m_context->ProjectConfig->ContentRoot);
@@ -481,44 +489,164 @@ bool Editor::Initialize() {
         }
     }
 
-    // 设置预览渲染上下文（AssetBrowser 直接持有，不再通过 Layout 转发）
-    m_assetManager.SetPreviewContext(&m_previewManager, &m_previewRenderer, &m_thumbnailArray, &m_scratchAllocator,
-                                     m_context);
+    // 运行时上下文（C5：预览参数已移除，只留缩略图数组 / Scratch / GameContext）
+    m_assetManager.SetRuntimeContext(&m_thumbnailArray, &m_scratchAllocator, m_context);
 
     // 设置缩略图数组引用
     m_assetManager.SetThumbnailArray(&m_thumbnailArray);
 
+    // 文档模型（容器化 P1，2026-12-03）：Tab = 文档；双击 `.character` → DocumentManager.Open →
+    //   后续由 大纲/属性卡 容器按"当前文档"填充内容（P2）。场景文档仍走既有 SceneTab 流程。
+    m_documentManager.Initialize(m_context);
+    // ── W1（2026-12-04）：默认场景管理器 = Bootstrap 的那个实例 ──
+    //   会话拥有自己的 World + SceneManager；活跃会话关闭时必须回退到这里，
+    //   否则全局 `m_context->SceneMgr` 悬空（33 处消费者每帧都在读它）。
+    m_defaultSceneMgr = m_context->SceneMgr;
+    m_documentManager.SetDefaultSceneMgr(m_defaultSceneMgr);
+    m_sceneEditor.SetDefaultSceneManager(m_defaultSceneMgr);
+
+    // ── #4（2026-12-04）：会话 → 编辑器映射 ──
+    //   这是**唯一**按 `SessionKind` 分支的地方（原先散在大纲/属性卡两个容器里共 6 处）。
+    //   容器只问 `EditorUI::ResolveEditor(session)`：拿到编辑器就由它注入左右两区内容，
+    //   拿不到（返回 nullptr）就画自己的默认内容（实体树 / ECS 组件卡）。
+    EditorUI::SetEditorResolver([this](const EditorDocs::EditorSession *session) -> IEditor * {
+        if (!session)
+            return nullptr;
+        if (session->kind == EditorDocs::SessionKind::Text)
+            return &m_textEditor;
+        // 角色 / 资产预览：骨骼层级（左区）+ 资产卡（右区）已在 #5 迁入 CharacterEditor
+        if (session->kind == EditorDocs::SessionKind::CharacterPreview ||
+            session->kind == EditorDocs::SessionKind::AssetPreview)
+            return &m_characterEditor;
+        return nullptr;
+    });
+
+    // ── T1（2026-12-04）：Tab 数据源 = 会话表（视口层只读投影）──
+    //   三个视口共用这一份，"只叫 tab 而已"；顺序按会话 id 稳定（unordered_map 迭代序不稳定）。
+    //   本阶段零行为变化：暂无消费方，T2/T3 才把"活跃 Tab + 切换流程"搬上来。
+    EditorUI::SetTabSource([this]() {
+        std::vector<EditorTab> tabs;
+        tabs.reserve(m_documentManager.GetAll().size());
+        for (const auto &entry : m_documentManager.GetAll()) {
+            EditorTab tab;
+            tab.sessionId = entry.first;
+            tab.displayName = entry.second.displayName;
+            tab.kind = entry.second.kind;
+            tab.dirty = entry.second.dirty;
+            tabs.push_back(std::move(tab));
+        }
+        std::sort(tabs.begin(), tabs.end(),
+                  [](const EditorTab &a, const EditorTab &b) { return a.sessionId < b.sessionId; });
+        return tabs;
+    });
+
+    // ── T3（2026-12-04）：切换发起权归视口层 ──
+    //   视口只发"要激活哪个会话"的请求，由这里按会话类型分发：
+    //     场景 → `SceneEditor::ActivateSceneSession`（换 World 绑定 + 恢复环境/相机）
+    //     其它 → 会话宿主 `Activate`（角色/资产预览/文本）
+    EditorUI::SetSessionActivator([this](uint64_t sessionId) {
+        const EditorDocs::EditorSession *session = m_documentManager.Find(sessionId);
+        if (!session)
+            return;
+        if (session->kind == EditorDocs::SessionKind::Scene)
+            m_sceneEditor.ActivateSceneSession(sessionId);
+        else
+            m_documentManager.Activate(sessionId);
+    });
+    // 注：实体级场景标签已退役（2026-12-05）—— 每会话一个 World，
+    //     不再向会话层注入"活跃场景 ID"供实体过滤使用。
+    // 注：`SetWorldBuilder` 注入已随资产预览链路拆除（2026-12-05）—— 该成员仅预览装配判断使用。
+    // 相机聚焦（world 最低处理要求）：打开文档生成预览实体后，把主相机 Frame 到内容
+    m_documentManager.SetOnPreviewSpawned([this](uint64_t handle) {
+        if (m_cameraSystem)
+            m_cameraSystem->FocusOnEntity(static_cast<DX12Engine::ECS::Entity>(handle));
+    });
+    // 默认环境隔离（2026-12-03）：打开资产文档时补默认 ambient，避免"没有天空盒和基本环境"导致黑屏/不稳定
+    //   同时做**上下文化后处理**：资产预览临时关雾（水已在 Transparent 相位，Preview/Idle 掩码天然排除）；
+    //   回到场景文档时恢复原来的雾设置（非破坏性）。
+    m_documentManager.SetOnDocumentActivated([this](const EditorDocs::EditorSession *doc) {
+        // ── W1（2026-12-04 用户方案）：会话激活 = 切换 SceneManager 引用 ──
+        //   每个会话拥有自己的 World + SceneManager（会话创建时实例化）；
+        //   这里把"全局 SceneMgr 指针"与"场景编辑器持有的引用"一起换到活跃会话的那个，
+        //   于是所有 `m_context->SceneMgr->GetRegistry()` 消费者自动跟随，无需逐点改动。
+        //   `SetSceneManager` 内部会重置跨 World 的 entity 键派生缓存并置脏。
+        auto *activeMgr = (doc && doc->sceneMgr) ? doc->sceneMgr.get() : m_defaultSceneMgr;
+        if (activeMgr) {
+            m_context->SceneMgr = activeMgr;
+            m_sceneEditor.SetSceneManager(activeMgr);
+        }
+
+        const bool assetDoc = (doc && doc->kind == EditorDocs::SessionKind::CharacterPreview);
+        auto &fog = DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Fog();
+        if (assetDoc) {
+            if (!m_fogDisabledForPreview) {
+                m_savedFogEnabled = fog.GetParams().enabled;
+                m_fogDisabledForPreview = true;
+            }
+            fog.GetMutableParams().enabled = false;
+        } else if (m_fogDisabledForPreview) {
+            fog.GetMutableParams().enabled = m_savedFogEnabled;
+            m_fogDisabledForPreview = false;
+        }
+    });
+    m_assetManager.SetOnOpenDocument([this](const std::string &path) { m_documentManager.Open(path); });
+    // 容器化（2026-12-03）：Viewport 是容器 —— 有资产文档时即使没有场景 Tab 也要出画面
+    m_sceneEditor.SetDocumentManager(&m_documentManager);
+    // [2026-12-05 统一入口] 场景会话 id / desc 记账不再经 AssetBrowser 注入：
+    //   场景文件的 parse/build 已注册在 `SceneEditor`，会话归属由 `SessionRegistry` 路径索引给出。
+    // 会话级构建回报（S2c）：角色 / 资产预览的实体由 **CharacterEditor** 落地后交回会话层
+    //   （此前这段挂在 SceneEditor 的 ownerDocumentId 分支上，属概念偏离）。
+    m_characterEditor.Initialize(m_context);
+    m_characterEditor.SetDocumentManager(&m_documentManager); // #5：资产卡切换剪辑
+    m_characterEditor.SetOnEntitiesBuilt(
+        [this](uint64_t ownerSessionId, const std::vector<DX12Engine::ECS::Entity> &entities) {
+            // 会话层不依赖 ECS 类型：转成 uint64 句柄再回报
+            std::vector<uint64_t> handles;
+            handles.reserve(entities.size());
+            for (auto e : entities)
+                handles.push_back(static_cast<uint64_t>(e));
+            m_documentManager.OnEntitiesBuilt(ownerSessionId, handles);
+        });
+    // 2026-12-05（用户定案「谁请求谁处理」）：角色的三段全部归 CharacterEditor 自己 ——
+    //   ① `.character` 的 parse/build handler 注册进打开服务（不再经会话门面）
+    //   ② 构造完成事件由 `EditorCharacterConstructSystem` 自己订阅（不再经 SceneEditor 的 sink）
+    //   ③ 装配实现直接写在 `CharacterEditor::Construct`（消费者处），回报仍走上面的 `SetOnEntitiesBuilt`
+    m_characterEditor.RegisterDocumentHandlers(m_documentManager.OpenService());
+    m_characterEditor.RegisterConstructSystem();
+    // 场景文件同样走统一入口（R9）：`.scene` / `.json` 的 parse/build 注册在 SceneEditor。
+    m_sceneEditor.RegisterDocumentHandlers(m_documentManager.OpenService());
+
+    // 资产预览（genType=2）：链路已整体拆除（2026-12-05）—— 编排器 / handler / sink / 装配入口一并删除。
+    //   预览涉及原子资产描述与专用装配器，待重新规划后再接入。
+
+    // W1：会话 → 自己的 SceneManager（异步构建期间切会话也不会把实体建到别人的 World 里）
+    m_characterEditor.SetSceneManagerResolver([this](uint64_t ownerSessionId) -> DX12Engine::Scene::SceneManager * {
+        const EditorDocs::EditorSession *session = m_documentManager.Find(ownerSessionId);
+        return (session && session->sceneMgr) ? session->sceneMgr.get() : nullptr;
+    });
+
     // 加载默认场景（标准天空盒 + 空世界，此时 m_gameCtx 已就绪）
-    m_assetManager.LoadSceneDescription(m_editorSceneMgr.GetDefaultSceneDescription());
+    m_sceneEditor.LoadDefaultSceneDescription(m_sceneEditor.GetDefaultSceneDescription());
 
     // 加载磁盘缓存的缩略图
     m_assetManager.LoadThumbnailPack(m_context->DeviceContext);
 
     // 设置资产浏览器布局代理（预览 ID 同步、面板显示等）
-    // 这些回调通过 Layout 的预览状态和 Properties 面板交互
-    m_assetManager.SetLayoutProxy(
-        [this](PreviewId id) {
-            // 通过 Layout 设置预览 ID（Properties 面板读取）
-            // 当前 Layout 的 DrawProperties 直接读取 m_previewManager 和 m_previewId
-            // 后期当 Properties 独立为 Panel 后，改为直接通知 PropertiesPanel
-            m_layout->SetPreviewId(id);
-            m_layout->SetPreviewManager(&m_previewManager);
-        },
-        [this]() { m_layout->ShowPreviewPanel(); });
+    // 容器化 P2（2026-12-03）：属性卡是容器 —— Character 文档激活时展示资产卡（骨骼/剪辑/播放/材质槽）
+    //   [C5 2026-12-04] 原 SetLayoutProxy 的预览 ID / 预览面板回调随旧预览体系移除，只剩这两项注入。
+    m_layout->SetDocumentManager(&m_documentManager);
+    m_layout->SetBoneSelectionProvider([this]() { return m_characterEditor.GetSelectedBoneIndex(); });
 
-    // 设置场景切换回调（AssetBrowser 加载新场景前释放旧场景资源）
-    m_assetManager.SetSceneSwitcher(
-        [this](const std::string &sceneName, const std::filesystem::path &sceneFilePath) -> bool {
-            return m_editorSceneMgr.SwitchScene(sceneName.empty() ? sceneFilePath.stem().string() : sceneName,
-                                                sceneFilePath);
-        });
+    // [2026-12-05 统一入口] 原 `SetSceneSwitcher` 注入已删除：场景打开不再经 AssetBrowser，
+    //   改为 `.scene`/`.json` 的 handler → `SceneEditor::BuildSceneDocument`（本编辑器内部处理 Tab/快照）。
 
     // 注册面板到 Layout
     m_layout->RegisterPanel(&m_assetManager);
-    m_layout->RegisterPanel(&m_assetBrowser);
+    // 文件管理器（Content Browser）暂不注册（2026-12-03 用户定案）：与 Asset Manager 职责同质化，
+    //   只保留 Asset Manager 作为唯一资源浏览入口。代码与 Dock 枚举保留，需要时把下面这行放开即可。
+    // m_layout->RegisterPanel(&m_assetBrowser);
     m_layout->RegisterPanel(&m_consolePanel);
     m_layout->RegisterPanel(&m_outlinerPanel);
-    m_layout->RegisterPanel(&m_animViewportPanel);
     // 渲染参数面板（2026-12-02）：注入 DeviceContext 后注册；参数改动即时生效
     m_environmentPanel.SetDeviceContext(m_context->DeviceContext);
     m_layout->RegisterPanel(&m_environmentPanel);
@@ -547,7 +675,7 @@ bool Editor::Initialize() {
             DirectX::XMFLOAT3 worldCenter = {0.0f, 0.0f, 0.0f};
             float worldSize = 3000.0f; // 默认兜底（Build 阶段 1 会按实体范围覆盖）
             bool fromConfig = false;
-            if (auto wc = m_editorSceneMgr.GetWorldConfig(); wc && wc->worldSize > 0.0f) {
+            if (auto wc = m_sceneEditor.GetWorldConfig(); wc && wc->worldSize > 0.0f) {
                 worldCenter = {wc->center[0], wc->center[1], wc->center[2]};
                 worldSize = wc->worldSize;
                 fromConfig = true;
@@ -570,7 +698,7 @@ bool Editor::Initialize() {
     // 初始化声明式输入驱动的相机系统
     m_cameraSystem = std::make_unique<EditorCameraSystem>();
     m_cameraSystem->Initialize(m_context);
-    m_cameraSystem->SetEditorSceneManager(m_editorSceneMgr.GetSceneManager());
+    m_cameraSystem->SetSceneEditor(m_sceneEditor.GetSceneManager());
     m_cameraSystem->SetViewportSize(m_viewport->GetWidth(), m_viewport->GetHeight());
     m_cameraSystem->SetGetCurrentToolCallback(
         [this]() -> ViewportTool { return m_toolbar ? m_toolbar->GetCurrentTool() : ViewportTool::Cursor; });
@@ -608,7 +736,7 @@ bool Editor::Initialize() {
     if (m_layout) {
         m_layout->SetViewportToolbarCallback([this](ImVec2 viewportPos, ImVec2 viewportSize) {
             // 无 Tab 时不显示工具栏
-            if (m_toolbar && !m_editorSceneMgr.GetOpenTabs().empty()) {
+            if (m_toolbar && m_sceneEditor.HasSceneTabs()) {
                 m_toolbar->DrawToolbar(viewportPos, viewportSize);
             }
         });
@@ -625,7 +753,7 @@ bool Editor::Initialize() {
     // 注册视口叠加回调（Gizmo + ViewCube 在视口图像上叠加绘制）
     if (m_layout) {
         m_layout->SetViewportOverlayCallback([this](ImVec2 viewportMin, ImVec2 viewportMax) {
-            if (m_gizmoSystem && !m_editorSceneMgr.GetOpenTabs().empty()) {
+            if (m_gizmoSystem && m_sceneEditor.HasSceneTabs()) {
                 m_gizmoSystem->DrawGizmo(viewportMin, viewportMax);
                 m_gizmoSystem->DrawViewCube(viewportMin, viewportMax);
             }
@@ -636,6 +764,32 @@ bool Editor::Initialize() {
     if (m_context->FrameDriver) {
         m_context->FrameDriver->RegisterImmediateCallback(
             [this]() {
+                // 全局管线开关（2026-12-03 定案，替代"逐相位门控"）：
+                //   有文档 → 整条渲染管线照常运行；没有文档 → 整条不运行（各系统按开关提前 return）。
+                //   禁止按相位逐段关闸：只跑部分 PASS 会让资源状态与命令分配器生命周期不一致
+                //   （实测 #541 → #921 → 设备移除 → #907 噪声）。
+                // 文档打开在帧首同步点消费（2026-12-03 修设备移除）：
+                //   双击来自 ImGui（UI 相位），当场解析/建材质/建实体/建 GPU 资源会与在飞命令列表冲突
+                //   → 实测同一帧 HZB/Bloom/TAA 建链 + RegisterMaterial + 创建实体 → SkinnedDraw → 设备移除。
+                m_documentManager.ProcessPendingOpens();
+
+                if (m_context->FrameDriver) {
+                    const EditorDocs::EditorSession *activeDoc = m_documentManager.GetActive();
+                    const bool hasContent = m_sceneEditor.HasSceneTabs() || activeDoc != nullptr;
+                    m_context->FrameDriver->SetRenderPipelineActive(hasContent);
+                    // 上下文仍用于"剔除/阴影能力"画像：资产文档预览 = 无剔除无阴影，其余全开
+                    m_context->FrameDriver->SetRenderContext(activeDoc && activeDoc->kind ==
+                                                                              EditorDocs::SessionKind::CharacterPreview
+                                                                 ? DX12Engine::Scheduler::RenderContext::Preview
+                                                                 : DX12Engine::Scheduler::RenderContext::EditorScene);
+                    // 相机标准切换（2026-12-04）：预览 = 轨道相机（围绕目标点 distance+yaw/pitch），
+                    //   场景 = 自由视角（WASD+Look）。输入仍走现有 InputSystem action。
+                    if (m_cameraSystem)
+                        m_cameraSystem->SetOrbitMode(activeDoc &&
+                                                     activeDoc->kind == EditorDocs::SessionKind::CharacterPreview);
+                    // 实体级场景标签已退役（2026-12-05）：每会话一个 World，无需再对齐 sceneId
+                }
+
                 // 新系统：更新相机悬停状态
                 if (m_cameraSystem) {
                     m_cameraSystem->SetViewportHovered(m_layout->IsViewportHovered());
@@ -676,6 +830,10 @@ bool Editor::Initialize() {
 
                 auto *renderScene = m_context->SceneMgr->GetRenderScene();
 
+                // 物理已移到 `EditorPhysicsStep`（TaskPhase::Update，见 EditorPhysicsSystem.cpp，2026-12-03）。
+                //   原因：在 Immediate 回调里写 ECS 会比其它动态系统早一个阶段，
+                //   渲染/剔除数据与 Transform 的"年龄"出现奇偶差异 → RenderDoc 表现为 1 帧有 1 帧无。
+
                 // 从 ECS 收集光源数据并填充到 LightManager（按 sceneId 过滤）
                 auto *registry = m_context->SceneMgr->GetRegistry();
                 if (registry && renderScene) {
@@ -683,13 +841,9 @@ bool Editor::Initialize() {
                     if (lightMgr) {
                         lightMgr->ResetLightData();
 
-                        uint64_t activeSceneId = m_editorSceneMgr.GetActiveSceneId();
                         auto view = registry->view<ECS::LightComponent, ECS::TransformComponent>();
                         for (auto entity : view) {
-                            auto *tag = registry->TryGetComponent<SceneTagComponent>(entity);
-                            if (tag && tag->sceneId != activeSceneId)
-                                continue;
-
+                            // 每会话一个 World：本 Registry 的灯都属于当前会话，无需再按场景标签过滤
                             const auto &lc = view.get<ECS::LightComponent>(entity);
                             const auto &tc = view.get<ECS::TransformComponent>(entity);
 
@@ -732,7 +886,7 @@ bool Editor::Initialize() {
 
                         // 环境光（2026-12-03 单向数据流）：**不再**从场景描述回灌。
                         //   运行期唯一来源是 LightManager 自己的 m_ambientLight（ResetLightData 会自恢复）；
-                        //   场景描述只在场景加载时由 SceneConstructor 注入一次。
+                        //   场景描述只在场景加载时由 SceneTaskOrchestrator 注入一次。
                         //   （此前这里每帧回灌 → 面板/运行时改的环境光会被立即覆盖。）
 
                         uint64_t completedFence = m_context->GetFenceValue(D3D12_COMMAND_LIST_TYPE_DIRECT);
@@ -741,8 +895,8 @@ bool Editor::Initialize() {
                 }
 
                 DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Water().CollectFromECS(registry);
-                DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Water().UpdateAndUpload(m_context->GetNextFence(),
-                                                            m_context->GetCompletedFence());
+                DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Water().UpdateAndUpload(
+                    m_context->GetNextFence(), m_context->GetCompletedFence());
                 GridManager::GetInstance().UpdateAndUpload(m_context->GetNextFence(), camera.ViewProjMatrix,
                                                            camera.Position);
 
@@ -831,26 +985,33 @@ bool Editor::Initialize() {
     // 所有模块初始化完成后再注册绘制回调，确保第一帧时所有资源已就绪
     m_layout->Register();
 
-    // 注册场景 Tab 栏绘制回调（在视口窗口顶部，内容区域之前渲染，传入 SRV）
-    m_layout->SetViewportTabBarCallback([this](ImTextureID srv, ImVec2 *outImageMin, ImVec2 *outImageMax) {
-        m_editorSceneMgr.DrawTabBar(srv, outImageMin, outImageMax);
+    // 注册 Tab 栏渲染实现（在视口窗口顶部、内容区域之前渲染）
+    // [T4] 实现已搬到**视口层**（`Viewports/ViewportTabBar`）：容器只负责调 `EditorUI::DrawTabBar`；
+    //   这里把"视口不该知道的场景语义"以回调注入（脏/关闭/是否加载），视口只发请求。
+    EditorViewports::ViewportTabBar::Get().SetHost({
+        /*activeSessionId*/ [this]() -> uint64_t {
+            const EditorDocs::EditorSession *doc = m_documentManager.GetActive();
+            return doc ? doc->id : 0;
+        },
+        /*isSceneLoading*/ [this](uint64_t sessionId) { return m_sceneEditor.IsSceneLoadingEmpty(sessionId); },
+        /*requestClose*/ [this](uint64_t sessionId) { return m_sceneEditor.RequestTabClose(sessionId); },
+        /*isClosePending*/ [this]() { return m_sceneEditor.IsClosePending(); },
     });
-
-    // 注册场景加载回调（Tab 切换时触发，通过 SceneConstructor 异步加载场景）
-    m_editorSceneMgr.SetOnLoadSceneCallback(
-        [this](const std::string &sceneName, const std::filesystem::path &sceneFilePath) {
-            m_context->Logging->Info("[Editor] Tab switch triggered loading: '{}' (path: {})", sceneName,
-                                     sceneFilePath.string());
-            // 直接通过 AssetManager 加载场景文件，不触发 SwitchScene 回调
-            // （SwitchScene 已在 ProcessPendingTabSwitch 中完成）
-            m_assetManager.LoadSceneFromFile(sceneFilePath);
+    EditorUI::SetTabBarRenderer(
+        [](ImTextureID srv, ImVec2 *outImageMin, ImVec2 *outImageMax) {
+            EditorViewports::ViewportTabBar::Get().Draw(srv, outImageMin, outImageMax);
         });
+
+    // [2026-12-05 统一入口] 原 `SetOnLoadSceneCallback` → `AssetBrowser::LoadSceneFromFile` 的接线已删除：
+    //   Tab 切换只重绑会话自己的 World（`ApplyTabState`），不再重新解析/装载场景文件。
 
     // 注册退出确认弹窗绘制回调
     m_layout->RegisterDrawCallback([this]() { DrawExitConfirmPopup(); });
+    // 打开失败提示（延迟激活：加载失败 → 会话已销毁，只通知一次）
+    m_layout->RegisterDrawCallback([this]() { DrawOpenFailedPopup(); });
 
     // 注册 Tab 保存确认弹窗绘制回调（独立于 TabBar 上下文，避免弹窗不渲染）
-    m_layout->RegisterDrawCallback([this]() { m_editorSceneMgr.DrawSaveConfirmPopup(); });
+    m_layout->RegisterDrawCallback([this]() { m_sceneEditor.DrawSaveConfirmPopup(); });
 
     // 引擎监控（Engine Monitor）不在这里注册：按引擎 CORE 惯例由 Bootstrap 初始化并挂在 GameContext 上
     // （见 Docs/architecture/core/EngineMonitor.md）——Editor/Game 都自动获得，无需各自接线。
@@ -866,36 +1027,10 @@ void Editor::FinalizePreviewMesh() {
     // 具体逻辑在 AssetBrowser 的 OnFileDoubleClick 回调中处理
 }
 
-void Editor::CachePreviewThumbnail(PreviewId id) {
-    if (!m_thumbnailArray.IsInitialized() || !m_previewCache.IsInitialized())
-        return;
-
-    auto *ctx = m_previewManager.GetContext(id);
-    if (!ctx || ctx->arraySlice == UINT32_MAX)
-        return;
-
-    // 回读预览渲染结果
-    auto result = m_thumbnailArray.ReadbackSlice(ctx->arraySlice, m_context->DeviceContext);
-    if (!result.pixels)
-        return;
-
-    // 生成缓存键
-    std::string cacheKey = m_previewCache.MakeCacheKey(m_assetManager.GetPreviewFilePath());
-
-    // 写入 DDS 磁盘缓存
-    m_previewCache.WriteDDS(cacheKey, result.width, result.height, result.pixels);
-
-    // 更新缩略图映射
-    D3D12_CPU_DESCRIPTOR_HANDLE srvCpu = {};
-    D3D12_GPU_DESCRIPTOR_HANDLE srvGpu = {};
-    // 在 ImGui 堆中分配 SRV 描述符
-    auto &debugUI = DebugUI::DebugUIManager::Get();
-    debugUI.AllocateSrvDescriptor(&srvCpu, &srvGpu);
-    m_thumbnailArray.CreateSliceSRV(ctx->arraySlice, srvCpu);
-    m_assetManager.RegisterThumbnail(m_assetManager.GetPreviewFilePath(), srvGpu, ctx->arraySlice);
-
-    PreviewCacheManager::FreeDDSData(result.pixels);
-}
+// [C5 停用 2026-12-04] 缩略图**生成**曾依赖旧预览体系（PreviewManager 把预览渲染进
+//   ThumbnailArray 的 slice，再回读写 DDS 缓存），随 PreviewManager / PreviewPBRRenderer
+//   一并移除，旧实现已删除。当前缩略图只剩"读已缓存 DDS + 图标兜底"；
+//   重新规划的落点见 Docs/architecture/editor/EditorAbstraction.md §四（用 Scene3DViewport 单例渲染到 slice）。
 
 int Editor::Run() {
     if (!m_isInitialized) {
@@ -917,7 +1052,8 @@ int Editor::Run() {
         m_context->FrameDriver->Tick();
 
         // 处理待处理的 Tab 切换（ImGui 渲染完成后执行，避免在渲染中切换场景）
-        m_editorSceneMgr.ProcessPendingTabSwitch();
+        // [T3 清理] 原来这里每帧调 `SceneEditor::ProcessPendingTabSwitch()` 排空"待切换会话"；
+        //   切换已改为视口层直接调 `EditorUI::ActivateSession`，该排队层已无写入者，调用一并删除。
 
         // 4. 同步选中实体到 Layout（通过 Layout 的统一选中入口）
         if (m_layout) {
@@ -925,11 +1061,7 @@ int Editor::Run() {
             (void)sel; // 确保选中状态已从快照恢复，此处只需保留引用
         }
 
-        // 4. 检查是否需要缓存缩略图
-        if (m_assetManager.NeedsThumbnailCache()) {
-            CachePreviewThumbnail(m_assetManager.GetDetailPreviewId());
-            m_assetManager.ClearThumbnailCacheFlag();
-        }
+        // 4. [C5 停用 2026-12-04] 缩略图缓存随旧预览体系移除，待按视口位置化重新规划
 
         // ── 统一回收所有延迟释放的 GPU 资源（主线程，每帧） ──
         {
@@ -963,7 +1095,7 @@ int Editor::Run() {
         // 5. 检查窗口关闭标志
         if (m_context->Window->ShouldClose() && !m_pendingExit) {
             // 用 hash 对比检查是否有未保存修改
-            bool hasUnsaved = (m_editorSceneMgr.ComputeSceneHash() != m_editorSceneMgr.GetSceneHash());
+            bool hasUnsaved = (m_sceneEditor.ComputeSceneHash() != m_sceneEditor.GetSceneHash());
             if (hasUnsaved) {
                 m_pendingExit = true; // 暂停退出，弹确认对话框
             } else {
@@ -987,29 +1119,58 @@ void Editor::DrawExitConfirmPopup() {
         ImGui::Text("Do you want to save before exiting?");
 
         if (ImGui::Button("Save", ImVec2(120, 0))) {
-            auto &tabs = m_editorSceneMgr.GetOpenTabs();
-            if (!tabs.empty()) {
-                const auto &tab = tabs[m_editorSceneMgr.GetActiveTabIndex()];
-                std::filesystem::path savePath = tab.filePath;
-                if (savePath.empty()) {
-                    savePath = std::filesystem::path(m_context->GetProjectConfig().Root) / "Content" /
-                               (tab.name + ".scene.json");
-                }
-                m_editorSceneMgr.SaveSceneAs(savePath);
+            // [T2c] Tab 就是会话：路径与名字直接读活跃场景会话，不再投影 SceneTab 列表。
+            std::filesystem::path savePath = m_sceneEditor.GetActiveScenePath();
+            if (savePath.empty()) {
+                savePath = std::filesystem::path(m_context->GetProjectConfig().Root) / "Content" /
+                           (m_sceneEditor.GetActiveSceneName() + ".scene.json");
             }
-            m_pendingExit = false;
-            m_isRunning = false;
-            ImGui::CloseCurrentPopup();
+            m_sceneEditor.SaveSceneAs(savePath);
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Don't Save", ImVec2(120, 0))) {
-            m_pendingExit = false;
-            m_isRunning = false;
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(120, 0))) {
-            m_pendingExit = false; // 取消退出，恢复运行
+        m_pendingExit = false;
+        m_isRunning = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Don't Save", ImVec2(120, 0))) {
+        m_pendingExit = false;
+        m_isRunning = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(120, 0))) {
+        m_pendingExit = false; // 取消退出，恢复运行
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+// ========================================================================
+// 打开失败提示（2026-12-05 延迟激活）
+//   会话加载失败时 `SessionRegistry::NotifySessionFailed` 记一条提示，这里取走并弹窗一次：
+//   失败会话的数据已被销毁（Tab 一并消失），视口仍停留在原来的会话上。
+// ========================================================================
+void Editor::DrawOpenFailedPopup() {
+    // 轮询失败提示（取一次即清）：只有新的失败才重新开弹窗，避免每帧 OpenPopup 覆盖
+    uint64_t failedId = 0;
+    std::string failedName;
+    if (m_documentManager.ConsumeFailedOpenNotice(failedId, failedName)) {
+        m_failedOpenName = failedName;
+        m_pendingOpenFailedPopup = true;
+    }
+    if (!m_pendingOpenFailedPopup)
+        return;
+
+    ImGui::OpenPopup("OpenFailedPopup");
+    if (ImGui::BeginPopupModal("OpenFailedPopup", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted(EditorStrings::Get("open_failed_title", "Open failed"));
+        ImGui::Separator();
+        ImGui::TextUnformatted(m_failedOpenName.c_str());
+        ImGui::TextUnformatted(
+            EditorStrings::Get("open_failed_hint", "Loading failed — its tab has been closed."));
+        ImGui::Spacing();
+        if (ImGui::Button(EditorStrings::Get("ok", "OK"), ImVec2(120, 0))) {
+            m_pendingOpenFailedPopup = false;
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -1115,16 +1276,15 @@ void Editor::Shutdown() {
 
     SystemRegistry::Clear();
 
-    // 关闭资产预览系统
+    // 关闭缩略图与 Scratch（[C5] 预览管理器已移除）
     m_thumbnailArray.Shutdown();
-    m_previewManager.Shutdown();
     m_scratchAllocator.Shutdown();
 
     // 关闭全局单例
     GridManager::GetInstance().Shutdown();
 
     // 保存当前场景的快照到磁盘
-    m_editorSceneMgr.SaveCurrentSnapshotToDisk();
+    m_sceneEditor.SaveCurrentSnapshotToDisk();
 
     m_isInitialized = false;
     m_context->Logging->Info("[Editor] Editor shutdown complete");

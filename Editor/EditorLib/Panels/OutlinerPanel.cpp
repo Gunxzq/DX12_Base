@@ -1,4 +1,6 @@
 #include "OutlinerPanel.h"
+#include "UI/VirtualList.h" // O1：通用虚拟列表（滚动裁剪与行内容分离）
+#include "Editors/EditorContentRouter.h" // #4：会话 → 编辑器（大纲内容注入）
 #include "Asset/IO/Loader/SceneDescription.h"
 #include "Boot/GameContext.h"
 #include "ECS/Core/Components/Camera.h"
@@ -9,10 +11,11 @@
 #include "ECS/Core/Components/Transform.h"
 #include "ECS/Core/Components/Water.h"
 #include "ECS/Core/Registry.h"
-#include "ECS/SceneTagComponent.h"
 #include "ECS/World.h"
-#include "EditorSceneManager.h"
+#include "Editors/SceneEditor/SceneEditor.h"
 #include "EditorStrings.h"
+#include "Core/EditorDocumentManager.h"       // 文档模型（容器化 P2：资产文档 → 骨骼层级）
+#include "Resource/Manager/SkeletonManager.h" // 骨架层级（BoneHierarchy / BoneNames）
 #include "Scene/SceneManager.h"
 #include "ThirdParty/imgui/imgui.h"
 #include <algorithm>
@@ -151,6 +154,10 @@ void OutlinerPanel::InitializeContext(Boot::GameContext *context) { m_context = 
 // 每帧绘制
 // ========================================================================
 
+// [5 已迁出] 骨骼层级绘制（`DrawBoneNodeRecursive` + `OutlinerPanel::DrawBoneTree`）已归位到
+//   `CharacterEditor::FillOutline`（Editors/CharacterEditor/CharacterEditor.cpp）：
+//   选中状态 `m_selectedBoneIndex` 一并下移，容器不再按会话类型分支。
+
 void OutlinerPanel::Draw(float deltaTime) {
     if (!m_visible)
         return;
@@ -160,11 +167,30 @@ void OutlinerPanel::Draw(float deltaTime) {
     // 记录焦点状态（供 Editor 输入上下文切换）
     m_outlinerFocused = ImGui::IsWindowFocused();
 
+    // [5 已迁出] 原"Character 文档 → 骨骼层级"分支已删除：内容由 `CharacterEditor::FillOutline`
+    //   经 `EditorUI::ResolveEditor` 注入，容器不再判断会话类型。
+
+    // ── 编辑器注入（IEditor）：文本会话的"文档结构"由 TextEditor 提供，容器不再 switch 类型 ──
+    {
+        const EditorDocs::EditorSession *activeDoc = m_docMgr ? m_docMgr->GetActive() : nullptr;
+        if (IEditor *editor = EditorUI::ResolveEditor(activeDoc)) {
+            OutlineModel model;
+            model.session = activeDoc;
+            model.context = m_context;
+            model.registry = (m_context && m_context->SceneMgr) ? m_context->SceneMgr->GetRegistry() : nullptr;
+            editor->FillOutline(model);
+            if (model.handled) {
+                ImGui::End();
+                return;
+            }
+        }
+    }
+
     ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.8f, 1.0f), "Scene Hierarchy");
     ImGui::Separator();
 
-    if (m_editorSceneMgr) {
-        auto *sceneMgr = m_editorSceneMgr->GetSceneManager();
+    if (m_sceneEditor) {
+        auto *sceneMgr = m_sceneEditor->GetSceneManager();
         if (!sceneMgr) {
             ImGui::TextDisabled("(no scene manager)");
             ImGui::End();
@@ -197,12 +223,11 @@ void OutlinerPanel::Draw(float deltaTime) {
 
         uint32_t entityCount = 0;
         auto *registry = sceneMgr->GetRegistry();
-        uint64_t activeSceneId = m_editorSceneMgr->GetActiveSceneId();
+        uint64_t activeSceneId = m_sceneEditor->GetActiveSceneId();
         if (registry) {
             // ── 行缓存（变更驱动重建）：实体列表 7624 行不再每帧全量遍历
             //    虚拟列表：仅渲染可见行（ImGuiListClipper），参考 UE SListView
-            // 修复：组合 view<NameComponent, SceneTagComponent> 对 Editor 自定义组件
-            // （SceneTagComponent 定义于 Editor/EditorLib/ECS）可能返回空 → rows=0 大纲消失；
+            // 修复：组合 view（NameComponent + 其它组件）对 Editor 自定义组件可能返回空 → rows=0 大纲消失；
             // 对齐 Dispatch（OctreeCulling）已验证模式：单 view<NameComponent> + TryGetComponent
             // 轮询：每帧轻量计数有 NameComponent 的实体（任何路径的 CRUD 都改变总数 → 缓存自动失效）。
             // 注意：不用 Registry::AllEntities()——其实现为 view<entt::type_list<>>（空类型列表 = 恒空 view），
@@ -211,18 +236,12 @@ void OutlinerPanel::Draw(float deltaTime) {
             for (auto e : registry->view<ECS::NameComponent>())
                 ++aliveCount;
             if (m_rowsDirty || aliveCount != m_cacheAliveCount || activeSceneId != m_cacheSceneId) {
-                // 诊断计数（首个 Tab rows=0 排查：区分 view 空 / SceneTagComponent 缺失 / sceneId 不匹配）
-                uint32_t diagViewCount = 0, diagMatchedCount = 0;
                 m_rows.clear();
                 m_rows.reserve(8192);
                 auto view = registry->view<ECS::NameComponent>();
                 for (auto ent : view) {
-                    ++diagViewCount;
                     auto &nameComp = view.get<ECS::NameComponent>(ent);
-                    auto *tag = registry->TryGetComponent<SceneTagComponent>(ent);
-                    if (!tag || tag->sceneId != activeSceneId)
-                        continue;
-                    ++diagMatchedCount;
+                    // 每会话一个 World：Registry 里的实体都属于当前会话，不再按 sceneId 过滤（标签已退役）
                     auto ecsEntity = static_cast<DX12Engine::ECS::Entity>(ent);
                     OutlinerRow row;
                     row.entity = ecsEntity;
@@ -240,42 +259,23 @@ void OutlinerPanel::Draw(float deltaTime) {
             }
             entityCount = static_cast<uint32_t>(m_rows.size());
 
-            // ── 虚拟列表渲染（官方 ImGuiListClipper 用法，参考 imgui_demo/社区） ──
+            // ── 虚拟列表渲染（O1：clipper 裁剪已抽到 EditorUI::VirtualList） ──
+            // 本类只提供"行里画什么"（实体名 + 图标 + 唯一 ID），不再自己管可见范围。
             // 关键：Selectable label 必须含可见文本（图标+名称），纯 ID 空 label（##ol_）
             // 导致 ItemSize 高度异常 → clipper 计算错误 → 内容不渲染（社区 issue #6165 同因）
-            {
-                ImGuiListClipper clipper;
-                // 显式行高：clipper 依赖首个 item 测量行高，若测量异常（或窗口高度计算偏差）
-                // 会持续 displayEnd=1 只渲染 1 行（日志实证）；指定 GetTextLineHeightWithSpacing
-                // 后 clipper 直接用固定行高计算可见范围，确定性正确
-                clipper.Begin(static_cast<int>(m_rows.size()), ImGui::GetTextLineHeightWithSpacing());
-                while (clipper.Step()) {
-                    // 诊断：clipper 渲染范围（首个 Tab 不显示排查）
-                    {
-                        static uint32_t s_diagFrame2 = 0;
-                        if ((++s_diagFrame2 % 120) == 1) {
-                            if (m_context && m_context->Logging) {
-                                m_context->Logging->Info(
-                                    "[Outliner][Diag] clipper rows={} displayStart={} displayEnd={}", m_rows.size(),
-                                    clipper.DisplayStart, clipper.DisplayEnd);
-                            }
-                        }
-                    }
-                    for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
-                        const auto &row = m_rows[static_cast<size_t>(i)];
+            EditorUI::VirtualList::Draw(static_cast<int>(m_rows.size()), [&](int i) {
+                const auto &row = m_rows[static_cast<size_t>(i)];
 
-                        // 可见文本 + ##唯一ID（行高正常，官方风格一行一个 Selectable）
-                        std::string label = row.icon.empty() ? row.name : (row.icon + " " + row.name);
-                        label += row.idBuf; // "##ol_<persistentId>"
-                        bool isSelected = m_getSelectedEntity && m_getSelectedEntity() == row.entity;
-                        if (ImGui::Selectable(label.c_str(), &isSelected)) {
-                            if (m_selectEntity) {
-                                m_selectEntity(row.entity);
-                            }
-                        }
+                // 可见文本 + ##唯一ID（行高正常，官方风格一行一个 Selectable）
+                std::string label = row.icon.empty() ? row.name : (row.icon + " " + row.name);
+                label += row.idBuf; // "##ol_<persistentId>"
+                bool isSelected = m_getSelectedEntity && m_getSelectedEntity() == row.entity;
+                if (ImGui::Selectable(label.c_str(), &isSelected)) {
+                    if (m_selectEntity) {
+                        m_selectEntity(row.entity);
                     }
                 }
-            }
+            });
         }
         if (entityCount == 0) {
             ImGui::TextDisabled("(empty scene)");
@@ -455,7 +455,7 @@ void OutlinerPanel::Draw(float deltaTime) {
 // ========================================================================
 
 void OutlinerPanel::RestoreSelection(uint64_t persistentId) {
-    // 场景构造完成后由 EditorSceneManager 调用 → 行缓存失效（实体已加载，重建列表）
+    // 场景构造完成后由 SceneEditor 调用 → 行缓存失效（实体已加载，重建列表）
     // 根因修复：SwitchScene 先设 sceneId、实体后加载，缓存失效条件（sceneId 变化）无法
     // 感知加载完成 → m_rows 恒空 → 大纲内容消失
     m_rowsDirty = true;
@@ -465,15 +465,15 @@ void OutlinerPanel::RestoreSelection(uint64_t persistentId) {
         ClearSelectedEntity();
         return;
     }
-    if (!m_editorSceneMgr)
+    if (!m_sceneEditor)
         return;
 
-    auto *sceneMgr = m_editorSceneMgr->GetSceneManager();
+    auto *sceneMgr = m_sceneEditor->GetSceneManager();
     if (!sceneMgr)
         return;
 
     // 遍历实体，查找匹配 persistentId 的实体
-    for (auto handle : m_editorSceneMgr->GetActiveEntities()) {
+    for (auto handle : m_sceneEditor->GetActiveEntities()) {
         auto *nameComp = sceneMgr->GetComponent<ECS::NameComponent>(handle);
         if (!nameComp)
             continue;
@@ -639,14 +639,6 @@ void OutlinerPanel::CreateEntityFromTemplate(int templateIndex, DX12Engine::Scen
             eDesc.transparent = true;
         }
         // mesh 暂不实现（需要从 AssetBrowser 选择具体网格/材质）
-    }
-
-    // 4. 添加 SceneTagComponent（使 Outliner 的按 sceneId 过滤能查到）
-    if (m_editorSceneMgr) {
-        uint64_t sceneId = m_editorSceneMgr->GetActiveSceneId();
-        if (sceneId != 0) {
-            registry->AddComponent<SceneTagComponent>(entity, SceneTagComponent{sceneId});
-        }
     }
 
     if (m_context) {

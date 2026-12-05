@@ -1,13 +1,26 @@
 #include "EditorLayout.h"
+#include "Core/EditorDocumentManager.h" // 容器化 P2：属性卡按"当前文档"填充资产卡
+#include "Viewports/TextViewport.h"     // V2：中区文本内容（按内容介质分流）
+#include "UI/PropertyGrid.h"            // O2：通用组件属性网格（含可编辑性过滤）
+#include "Editors/EditorContentRouter.h" // #4：会话 → 编辑器（属性卡内容注入）
+#include <typeindex>
+
+namespace {
+// O2 前向声明：定义在文件下方的匿名命名空间里（此处先用、后定义）。
+//   内容见 §"可编辑性由当前会话所属编辑器声明"。
+EditorUI::CanEditFn MakeCanEditFilter(EditorDocs::EditorDocumentManager *docMgr);
+} // namespace
 #include "DebugUI/DebugUIManager.h"
 #include "ECS/Core/Components.h"
+#include "ECS/Core/Components/Animation.h" // SkinnedComponent（资产卡播放控制）
+#include "ECS/Core/Registry.h"             // 预览实体组件读写
 #include "EditorStrings.h"
 #include "Platform/Windows/Window.h"
-#include "Preview/PreviewManager.h"
 #include "Properties/ComponentEditorRegistry.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Scene/CameraManager.h"
 #include "Renderer/Scene/GridManager.h"
+#include "Resource/Manager/SkeletonManager.h" // 骨骼层级/名称（资产卡）
 #include "Scene/SceneManager.h"
 #include "ThirdParty/imgui/imgui.h"
 #include "ThirdParty/imgui/imgui_internal.h"
@@ -137,9 +150,8 @@ void EditorLayout::RegisterDrawCallback(std::function<void()> callback) {
     }
 }
 
-void EditorLayout::SetViewportTabBarCallback(std::function<void(ImTextureID, ImVec2 *, ImVec2 *)> callback) {
-    m_viewportTabBarCallback = std::move(callback);
-}
+// [T4 2026-12-04] `SetViewportTabBarCallback` 已删除：Tab 栏由视口层路由
+//   （`EditorUI::SetTabBarRenderer` / `DrawTabBar`）负责，容器不再持有编辑器回调。
 
 void EditorLayout::SetViewportOverlayCallback(std::function<void(ImVec2, ImVec2)> callback) {
     m_viewportOverlayCallback = std::move(callback);
@@ -258,7 +270,8 @@ void EditorLayout::DrawMenuBar() {
         }
         if (ImGui::BeginMenu(EditorStrings::Get("menu_view", "View"))) {
             // 内置面板的显隐
-            ImGui::MenuItem(EditorStrings::Get("viewport", "Viewport"), nullptr, &m_showViewport);
+            // [2026-12-04] 视口不再可关闭 → 菜单里不再提供显隐开关
+            //   （原先：ImGui::MenuItem(Viewport, nullptr, &m_showViewport)）
             ImGui::MenuItem(EditorStrings::Get("properties", "Properties"), nullptr, &m_showProperties);
             ImGui::MenuItem(EditorStrings::Get("status_bar", "Status Bar"), nullptr, &m_showStatusBar);
 
@@ -339,9 +352,11 @@ void EditorLayout::DrawDockSpace() {
 
 void EditorLayout::DrawViewport() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    // 视口是**容器位置**，不是可关闭的窗口：p_open 传 nullptr → 没有关闭 X、也无法被关掉
+    //   （2026-12-04 定案：避免"没有内容打开时还能关掉视口"）。
     ImGui::Begin(
         (std::string(EditorStrings::Get("viewport", "Viewport")) + DockWindowIdToStr(DockWindowId::Viewport)).c_str(),
-        &m_showViewport, ImGuiWindowFlags_NoScrollbar);
+        nullptr, ImGuiWindowFlags_NoScrollbar);
 
     m_viewportHovered = ImGui::IsWindowHovered();
 
@@ -356,11 +371,10 @@ void EditorLayout::DrawViewport() {
         }
     }
 
-    // Tab 栏回调负责渲染场景标签和视口图像
+    // Tab 栏交给**视口层路由**渲染（实现方由编辑器注册），容器不再持有任何编辑器回调
     // 同时获取图像位置（供工具栏/叠加回调定位使用）
     ImVec2 imageMin = {}, imageMax = {};
-    if (m_viewportTabBarCallback)
-        m_viewportTabBarCallback((ImTextureID)m_viewportSRV.ptr, &imageMin, &imageMax);
+    EditorUI::DrawTabBar((ImTextureID)m_viewportSRV.ptr, &imageMin, &imageMax);
 
     // 保存视口位置（供工具栏和叠加回调使用）
     // 使用 DrawTabBar 中显式记录的图像位置，避免 EndTabBar 后 GetItemRectMin 获取 TabBar 位置
@@ -375,6 +389,22 @@ void EditorLayout::DrawViewport() {
         m_viewportMax =
             hasImage ? imageMax
                      : ImVec2(xBase + ImGui::GetContentRegionAvail().x, yBase + ImGui::GetContentRegionAvail().y);
+    }
+
+    // ── V2：文本会话的中区内容由 TextViewport 提供 ──
+    //   原先把文本内容画在属性卡里（位置错位：内容是中区职责）；现在中区按"内容介质"呈现，
+    //   属性卡只留文件名/路径/截断提示。3D 会话不走这里（继续用 TabBar 内的视口图像）。
+    // ── 中区内容介质由编辑器决定（IEditor::Viewport）：容器不再判断会话类型 ──
+    if (m_docMgr) {
+        const EditorDocs::EditorSession *activeSession = m_docMgr->GetActive();
+        if (IEditor *editor = EditorUI::ResolveEditor(activeSession)) {
+            if (editor->Viewport() == ViewportKind::Text) {
+                TextViewport::Draw(activeSession->text.textContent, activeSession->text.textTruncated);
+                ImGui::End();
+                ImGui::PopStyleVar();
+                return;
+            }
+        }
     }
 
     // ── 视口叠加回调（Gizmo 等叠加绘制，在视口图像之上） ──
@@ -418,75 +448,25 @@ void EditorLayout::DrawProperties() {
             .c_str(),
         &m_showProperties);
 
-    // ── 顶部：资产预览（如有） ──
-    if (m_previewManager && m_previewId != 0) {
-        ImVec2 contentSize = ImGui::GetContentRegionAvail();
-        float previewHeight = std::min(contentSize.y * 0.45f, 300.0f);
-        ImVec2 previewSize(contentSize.x, previewHeight);
+    // ── 容器化 P2（2026-12-03）：属性卡是容器 —— Character 文档 → **资产卡**（替代 ECS 组件卡） ──
+    if (m_docMgr) {
+        const EditorDocs::EditorSession *doc = m_docMgr->GetActive();
 
-        D3D12_GPU_DESCRIPTOR_HANDLE srv = m_previewManager->GetOutputSRV(m_previewId);
-        if (srv.ptr != 0 && previewSize.x > 0 && previewSize.y > 0) {
-            auto *ctx = m_previewManager->GetContext(m_previewId);
-
-            // 约束宽高比
-            ImVec2 imageSize = previewSize;
-            if (ctx && ctx->width > 0 && ctx->height > 0) {
-                float rtAspect = (float)ctx->width / (float)ctx->height;
-                float windowAspect = previewSize.x / previewSize.y;
-                if (windowAspect > rtAspect) {
-                    imageSize.x = previewSize.y * rtAspect;
-                } else {
-                    imageSize.y = previewSize.x / rtAspect;
-                }
-            }
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (previewSize.x - imageSize.x) * 0.5f);
-            ImGui::Image((ImTextureID)srv.ptr, imageSize);
-            bool hovered = ImGui::IsItemHovered();
-
-            // Orbit 相机控制
-            ImGuiIO &io = ImGui::GetIO();
-            if (hovered && io.MouseDown[0]) {
-                m_previewCamTheta -= io.MouseDelta.x * 0.005f;
-                m_previewCamPhi = std::clamp(m_previewCamPhi - io.MouseDelta.y * 0.005f, 0.1f, 1.4f);
-            }
-            if (hovered) {
-                m_previewCamRadius = std::clamp(m_previewCamRadius - io.MouseWheel, 1.0f, 20.0f);
-            }
-
-            // 更新相机位置
-            if (ctx) {
-                ctx->position.x = ctx->target.x + m_previewCamRadius * cosf(m_previewCamTheta) * cosf(m_previewCamPhi);
-                ctx->position.y = ctx->target.y + m_previewCamRadius * sinf(m_previewCamPhi);
-                ctx->position.z = ctx->target.z + m_previewCamRadius * sinf(m_previewCamTheta) * cosf(m_previewCamPhi);
-            }
-
-            // 光照参数
-            if (ctx && ctx->renderMode == PreviewRenderMode::PBR) {
-                ImGui::Separator();
-                ImGui::Text("%s", EditorStrings::Get("preview_light", "Light"));
-                ImGui::SameLine();
-                ImGui::PushItemWidth(80);
-                ImGui::SliderFloat(EditorStrings::Get("preview_light_strength", "Strength"), &m_previewLightStrength,
-                                   0.0f, 10.0f, "%.1f");
-                ImGui::SameLine();
-                ImGui::SliderFloat(EditorStrings::Get("preview_light_x", "X"), &m_previewLightAngleX, 0.0f, 360.0f,
-                                   "%.0f");
-                ImGui::SameLine();
-                ImGui::SliderFloat(EditorStrings::Get("preview_light_y", "Y"), &m_previewLightAngleY, 0.0f, 90.0f,
-                                   "%.0f");
-                ImGui::PopItemWidth();
-
-                float radX = m_previewLightAngleX * 3.14159265f / 180.0f;
-                float radY = m_previewLightAngleY * 3.14159265f / 180.0f;
-                ctx->lightDirection.x = cosf(radY) * sinf(radX);
-                ctx->lightDirection.y = -sinf(radY);
-                ctx->lightDirection.z = cosf(radY) * cosf(radX);
-                ctx->lightStrength = m_previewLightStrength;
-                ctx->needsRender = true;
+        // ── 容器化 P4（2026-12-03）：Text 文档 → 属性卡展示只读内容（脚本/JSON 状态机等不产实体） ──
+        // ── 编辑器注入（IEditor）：内容来源交给当前会话的编辑器，容器不再 switch 类型 ──
+        if (IEditor *editor = EditorUI::ResolveEditor(doc)) {
+            PropertiesModel model;
+            model.session = doc;
+            model.context = m_context;
+            model.registry = (m_context && m_context->SceneMgr) ? m_context->SceneMgr->GetRegistry() : nullptr;
+            editor->FillProperties(model);
+            if (model.handled) {
+                ImGui::End();
+                return;
             }
         }
-
-        ImGui::Separator();
+    } else {
+        m_context->Logging->Warn("Preview entity not found");
     }
 
     // ── 下方：组件属性 ──
@@ -511,56 +491,41 @@ void EditorLayout::DrawProperties() {
         }
         ImGui::Separator();
 
-        // ── 遍历注册的组件编辑器 ──
-        // 只绘制实体上已存在的组件
-        for (const auto &[typeIndex, info] : ComponentEditorRegistry::GetAll()) {
-            if (!info.hasFn || !info.hasFn(registry, m_selectedEntity))
-                continue;
+        // ── 遍历注册的组件编辑器（只绘制实体上已存在的组件） ──
+        DrawEntityComponents(registry, m_selectedEntity);
 
-            ImGui::PushID(static_cast<int>(typeIndex.hash_code()));
-            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4, 2));
-
-            // 调用注册的编辑回调（由回调内部通过 TryGetComponent 检查组件存在性）
-            info.drawFn(registry, m_selectedEntity);
-
-            // 移除按钮：在折叠标题同行右侧显示小型 "X" 按钮
-            if (info.removeFn) {
-                ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - ImGui::GetFontSize() * 2.5f);
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.6f, 0.05f, 0.05f, 0.6f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.8f, 0.1f, 0.1f, 0.8f));
-                if (ImGui::SmallButton(" X ")) {
-                    info.removeFn(registry, m_selectedEntity);
-                    m_context->Logging->Info("[EditorLayout] Removed component '{}' from entity", info.typeName);
-                }
-                ImGui::PopStyleColor(2);
-            }
-
-            ImGui::PopStyleVar();
-            ImGui::PopID();
-        }
-
-        // ── "添加组件" 按钮 ──
+        // ── "添加组件" 按钮（O2：弹窗已抽到 EditorUI::PropertyGrid，同样受可编辑性过滤） ──
         ImGui::Separator();
-        if (ImGui::Button(EditorStrings::Get("properties_add_component", "+ Add Component"), ImVec2(-1, 0))) {
-            ImGui::OpenPopup("AddComponentPopup");
-        }
-        if (ImGui::BeginPopup("AddComponentPopup")) {
-            // 只显示实体上尚不存在的组件
-            for (const auto &[typeIndex, info] : ComponentEditorRegistry::GetAll()) {
-                if (info.hasFn && info.hasFn(registry, m_selectedEntity))
-                    continue; // 已存在，跳过
-                if (ImGui::MenuItem(info.typeName.c_str())) {
-                    if (info.addFn) {
-                        info.addFn(registry, m_selectedEntity);
-                        m_context->Logging->Info("[EditorLayout] Added component '{}' to entity", info.typeName);
-                    }
-                }
-            }
-            ImGui::EndPopup();
-        }
+        EditorUI::PropertyGrid::DrawAddComponent(registry, m_selectedEntity, MakeCanEditFilter(m_docMgr));
     }
 
     ImGui::End();
+}
+
+namespace {
+// O2：可编辑性由"当前会话所属编辑器"声明（过渡期按会话类型判定；最终形态是 `IEditor::CanEdit`）。
+//   规则：**场景会话**不提供角色的动画/蒙皮编辑 —— 场景编辑器管不到动画时间轴，那属于角色编辑器；
+//        角色预览会话允许全部组件。
+EditorUI::CanEditFn MakeCanEditFilter(EditorDocs::EditorDocumentManager *docMgr) {
+    return [docMgr](const std::type_index &ti) -> bool {
+        const EditorDocs::EditorSession *active = docMgr ? docMgr->GetActive() : nullptr;
+        const bool sceneEditor = (!active || active->kind == EditorDocs::SessionKind::Scene);
+        if (sceneEditor && ti == std::type_index(typeid(DX12Engine::ECS::SkinnedComponent)))
+            return false; // 动画/蒙皮编辑属于角色编辑器
+        return true;
+    };
+}
+} // namespace
+
+/**
+ * @brief 绘制实体组件卡（Properties 面板）
+ *   O2：绘制逻辑已抽到 `EditorUI::PropertyGrid`，这里只注入"可编辑性谓词"。
+ * @param registry ECS组件表
+ * @param entity 实体
+ * @date 2026-12-04
+ */
+void EditorLayout::DrawEntityComponents(DX12Engine::ECS::Registry *registry, DX12Engine::ECS::Entity entity) {
+    EditorUI::PropertyGrid::DrawComponents(registry, entity, MakeCanEditFilter(m_docMgr));
 }
 
 // ── 状态栏 ──

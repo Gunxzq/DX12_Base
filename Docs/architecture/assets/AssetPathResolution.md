@@ -42,7 +42,6 @@ API（`namespace DX12Engine::Core::Vfs`）：
 | `ResolveFromRoot(path)` | 以虚拟根为基准（等价旧的 "Root + 相对路径"） |
 | `ResolveToVirtual(ref, base)` | 解析后转虚拟绝对 —— **解析器归一化专用** |
 | `ToVirtual(physical)` | 物理 → 虚拟；不在任何挂载下时原样返回 |
-| `ResolveVirtual(vpath)` | 强制按虚拟路径解析（诊断用） |
 | `DescribeMounts()` | 挂载表快照（启动日志诊断） |
 
 ---

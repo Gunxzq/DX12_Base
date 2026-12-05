@@ -3,6 +3,7 @@
 #include "EditorViewportInputActions.h"
 #include "Platform/Input/InputManager.h"
 #include "Platform/Input/InputSystem.h"
+#include "Physics/PhysicsWorld.h" // 物理仿真开关（视口工具栏暂停/继续）
 #include "ThirdParty/imgui/imgui.h"
 #include "ThirdParty/imguizmo/ImGuizmo.h"
 
@@ -154,6 +155,51 @@ void EditorViewportToolbar::DrawToolbar(const ImVec2 &viewportPos, const ImVec2 
     {
         std::string tooltip = EditorStrings::Get("toolbar_rotate", "Rotate");
         DrawToolButton("\xee\x9e\x9a", tooltip.c_str(), ViewportTool::Rotate, m_currentTool == ViewportTool::Rotate);
+    }
+
+    // ── 物理仿真开关（2026-12-03）──
+    //   语义（对齐大型引擎的 Simulate 开关）：
+    //     · 运行中：图标 = 暂停，点击 → 暂停（物理不推进、不回写 Transform，可自由手拖摆位）；
+    //     · 已暂停（**默认**）：图标 = 播放（橙色），点击 → 继续（从当前 ECS 位置开始，不回补积压步）。
+    //   图标**自绘**（不依赖图标字体）：`Content/Fonts/iconfont.ttf` 只加载了 U+E600–U+EC17，
+    //   Material 的 pause(U+E034)/play(U+E037) 在范围外 → 用字形会显示成方块/空白。
+    ImGui::SameLine();
+    {
+        auto &physicsWorld = DX12Engine::Physics::PhysicsWorld::Get();
+        const bool simEnabled = physicsWorld.IsSimulationEnabled();
+        const std::string tooltip = EditorStrings::Get(simEnabled ? "toolbar_physics_pause" : "toolbar_physics_resume",
+                                                       simEnabled ? "Pause physics simulation"
+                                                                  : "Resume physics simulation");
+
+        ImGui::PushStyleColor(ImGuiCol_Button,
+                              simEnabled ? ImVec4(0.22f, 0.5f, 0.28f, 0.9f) : ImVec4(0.78f, 0.45f, 0.12f, 0.95f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.35f, 0.68f, 0.4f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.18f, 0.38f, 0.22f, 1.0f));
+        // 控件 ID 用硬编码 `##`（规则 22：不能取语言包文本，否则切语言会换 ID）
+        if (ImGui::Button("##physicsSimToggle", ImVec2(28, 28)))
+            physicsWorld.SetSimulationEnabled(!simEnabled);
+
+        // 在按钮矩形内自绘符号：运行中画"暂停"双竖条，已暂停画"播放"三角
+        {
+            const ImVec2 bmin = ImGui::GetItemRectMin();
+            const ImVec2 bmax = ImGui::GetItemRectMax();
+            const ImVec2 c = ImVec2((bmin.x + bmax.x) * 0.5f, (bmin.y + bmax.y) * 0.5f);
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            const ImU32 col = IM_COL32(245, 245, 245, 240);
+            if (simEnabled) {
+                const float h = 8.0f, w = 3.0f, gap = 2.5f;
+                dl->AddRectFilled(ImVec2(c.x - gap - w, c.y - h), ImVec2(c.x - gap, c.y + h), col);
+                dl->AddRectFilled(ImVec2(c.x + gap, c.y - h), ImVec2(c.x + gap + w, c.y + h), col);
+            } else {
+                const float s = 8.0f;
+                dl->AddTriangleFilled(ImVec2(c.x - s * 0.65f, c.y - s), ImVec2(c.x - s * 0.65f, c.y + s),
+                                      ImVec2(c.x + s * 0.85f, c.y), col);
+            }
+        }
+
+        ImGui::PopStyleColor(3);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tooltip.c_str());
     }
 
     ImGui::End();
