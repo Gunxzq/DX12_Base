@@ -345,9 +345,14 @@ enum class AssetType : uint8_t {
 - 纯场景 loader 装配角色，会把"素材加载"和"ECS 构造"绑在 `LoadScene` 上 → 职责错位、材质上传等副作用只存在于场景路径；
 - 现行路线：`AssetManager::Load(".character")` → `CharacterLoader`（骨架同步、mesh/clips 异步计数、内联材质同步注册）→ `CharacterData` → World Builder **只做 ECS 装配**。
 
-### 11.3 相对路径必须在 loader 内解析
+### 11.3 路径解析归属资产管线（2026-12-05 定案）
 
-`SkeletonManager::LoadFromJSON` / `ParseMaterialFile` 内部是 `ifstream`（相对进程 CWD = exe 目录），而 `.character` 里存的是相对 Content 根的路径。`LoadCharacterImpl` 若直接把 `dep.path` 传下去 → 骨架加载失败 → `CharacterData::IsValid()`（= mesh && skeleton）为 false → 调用侧只看到"装配跳过"，**原因被吞掉**。修法：统一 `Core::ResolveContentPath(dep.path, m_contentRoot)`，并在无效时打印 `mesh=? skeleton=?` 诊断。
+`SkeletonManager::LoadFromJSON` / `ParseMaterialFile` 内部是 `ifstream`（相对进程 CWD = exe 目录），必须收到可打开的物理路径。**解析不再由编排器/装配层承担**，而是分两层：
+
+1. **解析期（`ParseCharacterFile`）**：把 `.character` 内部引用（grid / skeleton / 内联材质纹理 / clips）归一化成**虚拟绝对路径**（`/Content/...`）写进 `CharacterParseResult.dependencies`。基准 = `.character` 文件自身目录（文件自描述，见 `Schemas/character.schema.json`）。
+2. **资产管线入口**：`AssetManager`、`SkeletonManager::LoadFromJSON`、`AnimationManager::LoadFromJSON`、`Async::ParseMaterialFile` 在各自入口用 `Core::Vfs::ResolveFromRoot` 把虚拟绝对路径转成物理路径。
+
+因此 `CharacterTaskOrchestrator::Compose` **不做任何目录处理**（不再持有 `contentRoot` / `.character` 路径），`CharacterComposeOptions` 也没有路径字段；装配层（`CharacterEditor`）同样直接透传。历史修法 "统一 `Core::ResolveContentPath(dep.path, m_contentRoot)`" 已随该函数一并删除。失效原因见 `Assets/AssetPathResolution.md`：`ContentRoot` 基准与场景 `baseURL` 基准分叉，无法同时成立。
 
 ### 11.4 绑定数据比模型新——`.bone` 可能是旧生成器的产物
 

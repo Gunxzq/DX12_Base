@@ -2,6 +2,7 @@
 #include "Common/Common.h"
 
 #include "Core/Config/ConfigManager.h"
+#include "Core/Vfs.h" // 路径统一解析（虚拟根 = 项目根）
 #include "Logger/Logger.h"
 #include "Platform/Input/InputSystem.h"
 #include "Platform/Windows/Window.h"
@@ -172,17 +173,21 @@ uint64_t GameContext::GetNextSequence() {
 }
 
 std::wstring GameContext::ResolvePath(const std::wstring &relativePath) const {
-    if (!ProjectConfig) return relativePath;
-    return (std::filesystem::path(ProjectConfig->Root) / relativePath.c_str()).wstring();
+    // 2026-12-05：统一走 Core::Vfs（虚拟根 = 项目根），不再各自拼 ProjectConfig->Root
+    const std::string narrow(relativePath.begin(), relativePath.end()); // 资产路径为 ASCII
+    const std::string resolved = Core::Vfs::ResolveFromRoot(narrow);
+    if (resolved.empty())
+        return relativePath;
+    return std::wstring(resolved.begin(), resolved.end());
 }
 
 // 显式实例化常用类型
 template typename Renderer::CommandAllocatorPool<D3D12_COMMAND_LIST_TYPE_DIRECT>::Handle
-    GameContext::GetAllocatorHandle<D3D12_COMMAND_LIST_TYPE_DIRECT>(uint64_t);
+GameContext::GetAllocatorHandle<D3D12_COMMAND_LIST_TYPE_DIRECT>(uint64_t);
 template typename Renderer::CommandAllocatorPool<D3D12_COMMAND_LIST_TYPE_COMPUTE>::Handle
-    GameContext::GetAllocatorHandle<D3D12_COMMAND_LIST_TYPE_COMPUTE>(uint64_t);
+GameContext::GetAllocatorHandle<D3D12_COMMAND_LIST_TYPE_COMPUTE>(uint64_t);
 template typename Renderer::CommandAllocatorPool<D3D12_COMMAND_LIST_TYPE_COPY>::Handle
-    GameContext::GetAllocatorHandle<D3D12_COMMAND_LIST_TYPE_COPY>(uint64_t);
+GameContext::GetAllocatorHandle<D3D12_COMMAND_LIST_TYPE_COPY>(uint64_t);
 
 template typename ID3D12CommandAllocator *GameContext::GetAllocator<D3D12_COMMAND_LIST_TYPE_DIRECT>(
     const typename Renderer::CommandAllocatorPool<D3D12_COMMAND_LIST_TYPE_DIRECT>::Handle &);

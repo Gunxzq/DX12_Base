@@ -3,6 +3,7 @@
 // 但该头自身不包含它们——须先于 TextureLoadTask.h 引入（原 AssetManager.cpp 由 MeshLoadTask.h 间接提供）
 #include "Background/TextureLoadTask.h"
 #include "Common/Common.h"
+#include "Core/Vfs.h" // 缓存身份 = 虚拟绝对路径
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Resource/GpuResourceManager.h"
 
@@ -64,7 +65,7 @@ uint32_t AssetManager::LoadTextureImpl(const std::string &path, AssetCallback on
             res.gpuHandle = result->texHandle; // 原始 GPU 资源句柄（供 Cubemap SRV 等二次使用）
             res.textureHandle = result->texRegHandle;
         }
-        m_cache[*sharedPath] = res;
+        m_cache[Core::Vfs::ToVirtual(*sharedPath)] = res; // 缓存身份 = 虚拟绝对路径（与描述文件一致）
         if (callback)
             callback(res);
     };

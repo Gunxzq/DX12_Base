@@ -275,7 +275,7 @@ void TerrainRenderer::CreatePSO() {
     psoDesc.SampleMask = UINT_MAX;
     psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH; // 关键：面片拓扑
     psoDesc.NumRenderTargets = 1;
-    psoDesc.RTVFormats[0] = m_context->GetBackBufferFormat();
+    psoDesc.RTVFormats[0] = m_context->GetSceneColorFormat(); // 跟随 HDR 开关（关闭时 == backBufferFormat）
     psoDesc.DSVFormat = m_context->GetDepthStencilFormat();
     psoDesc.SampleDesc.Count = m_context->Is4xMsaaEnabled() ? 4 : 1;
     psoDesc.SampleDesc.Quality = m_context->Is4xMsaaEnabled() ? (m_context->Get4xMsaaQuality() - 1) : 0;
@@ -328,11 +328,16 @@ void TerrainRenderer::CreateGBufferPSO() {
     psoDesc.BlendState = CD3DX12_BLEND_DESC(D3D12_DEFAULT);
     psoDesc.SampleMask = UINT_MAX;
     psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
-    psoDesc.NumRenderTargets = 4;
+    // G-buffer 6 靶：与 EditorViewport 的全局 RTV 顺序严格一致
+    //   [0]=Albedo [1]=Normal [2]=Material [3]=WorldPos [4]=Emissive [5]=Velocity
+    // 地形不写 Emissive（槽 4），但 PSO 必须声明其格式以匹配绑定顺序，否则槽 4/5 错位。
+    psoDesc.NumRenderTargets = 6;
     psoDesc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
     psoDesc.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
     psoDesc.RTVFormats[2] = DXGI_FORMAT_R8G8B8A8_UNORM;
     psoDesc.RTVFormats[3] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    psoDesc.RTVFormats[4] = DXGI_FORMAT_R11G11B10_FLOAT; // Emissive（地形不写，格式仍需声明）
+    psoDesc.RTVFormats[5] = DXGI_FORMAT_R16G16_FLOAT;    // Velocity（TAA P3，2026-12-02）
     psoDesc.DSVFormat = m_context->GetDepthStencilFormat();
     psoDesc.SampleDesc.Count = m_context->Is4xMsaaEnabled() ? 4 : 1;
     psoDesc.SampleDesc.Quality = m_context->Is4xMsaaEnabled() ? (m_context->Get4xMsaaQuality() - 1) : 0;

@@ -6,11 +6,12 @@
 #include "Core/Config/ConfigManager.h"
 #include "Core/Config/ConfigTypes/ResourceConfig.h"
 #include "Core/SharedDataStore/SharedDataStore.h"
+#include "Core/Vfs.h"
+#include "DebugUI/Monitor/MonitorHub.h" // 引擎监控（引擎级单例，Bootstrap 初始化并挂到 GameContext）
 #include "ECS/Core/Registry.h"
 #include "ECS/World.h"
 #include "Event/MessageDispatcher.h"
 #include "GameContext.h"
-#include "DebugUI/Monitor/MonitorHub.h" // 引擎监控（引擎级单例，Bootstrap 初始化并挂到 GameContext）
 #include "Logger/Logger.h"
 #include "Platform/Input/InputManager.h"
 #include "Platform/Windows/Window.h"
@@ -308,6 +309,13 @@ void Bootstrap::InitializeModules() {
         // 0. 项目路径（在所有模块之前初始化）
         EarlyLog("[Bootstrap] Project root: " + m_projectConfig.Root);
 
+        // 0b. 虚拟路径挂载（2026-12-05 阶段 1）：虚拟根 = 项目根。
+        //   于是存量 `Content/...` 一律是合法虚拟路径（场景/材质零迁移）；
+        //   后续调用点统一改走 `Core::Vfs::Resolve`，全局 contentRoot 不再参与解析。
+        //   必须在任何 PSO / 渲染器描述文件解析之前完成（PSOFactory 会拼 "Content/Renderers/*.renderer.json"）。
+        Core::Vfs::Mount("", m_projectConfig.Root);
+        EarlyLog("[Bootstrap] VFS mounts: " + Core::Vfs::DescribeMounts());
+
         // 设置着色器根目录（ShaderUtils 全局缓存）
         // 注意：传入项目根目录，因为渲染器的文件名包含 "Shaders/" 前缀
         Renderer::SetShaderRoot(m_projectConfig.Root);
@@ -321,6 +329,9 @@ void Bootstrap::InitializeModules() {
 
         // 日志就绪后挂载到 ErrorReporter
         ErrorReporter::SetLogger(EngineLogger::GetInstance());
+
+        // 虚拟路径挂载表（诊断用：路径解析异常时先看这行是否符合预期）
+        EngineLogger::GetInstance()->Info("[Bootstrap] VFS mounts: {}", Core::Vfs::DescribeMounts());
 
         EngineLogger::GetInstance()->Info("[Bootstrap] Initializing InputManager...");
         auto &inputMgr = DX12Engine::Input::InputManager::Get();
@@ -468,9 +479,7 @@ void Bootstrap::InitializeModules() {
         m_materialManager.Initialize(1024);
         EngineLogger::GetInstance()->Info("[Bootstrap] MaterialManager initialized.");
 
-        // 初始化 AssetLoader（注入项目根目录，传入的路径已含 Content/ 前缀）
-        Resource::AssetLoader::GetInstance().Initialize(m_projectConfig.Root);
-        EngineLogger::GetInstance()->Info("[Bootstrap] AssetLoader initialized (root: {})", m_projectConfig.Root);
+        // AssetLoader 不再注入根目录（2026-12-05）：路径统一经 Core::Vfs 解析（虚拟根 = 项目根，见步骤 0b）
 
         // ====================================================================
         // 初始化 TextureManager

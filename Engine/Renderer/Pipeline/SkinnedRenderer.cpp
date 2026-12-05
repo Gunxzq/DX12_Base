@@ -1,6 +1,7 @@
 #include "SkinnedRenderer.h"
 #include "Common/d3dUtil.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
+#include "Renderer/RHI/DepthConvention.h" // Depth::kDepthFuncEqual（反向 Z 单一事实来源）
 #include "Renderer/Utils/ShaderUtils.h"
 #include "Resource/Geometry/TriangleMesh.h"
 #include "Resource/GpuResourceManager.h"
@@ -116,6 +117,10 @@ void SkinnedRenderer::CreateGBufferPSO() {
     psoDesc.RasterizerState = CD3DX12_RASTERIZER_DESC(D3D12_DEFAULT);
     psoDesc.BlendState = CD3DX12_BLEND_DESC(D3D12_DEFAULT);
     psoDesc.DepthStencilState = CD3DX12_DEPTH_STENCIL_DESC(D3D12_DEFAULT);
+    // ── 反向 Z 约定
+    psoDesc.DepthStencilState.DepthEnable = TRUE;
+    psoDesc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    psoDesc.DepthStencilState.DepthFunc = Depth::kDepthFuncEqual; // 反向 Z：GREATER_EQUAL（引擎单一事实来源）
     psoDesc.SampleMask = UINT_MAX;
     psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     psoDesc.NumRenderTargets = 6;
@@ -182,6 +187,25 @@ void SkinnedRenderer::DrawItems(CommandList &cmdList, const TRenderQueue<Skinned
     for (const auto &item : queue) {
         if (!item.IsValid())
             continue;
+
+        // ────────────────────────────────────────────────────────────────
+        // 2026-12-04 设备移除根因防护：**绝对不能把根 SRV 绑到地址 0**
+        //   （GPU 从地址 0 读 → 页错误 → 0x887A0005 设备移除，本仓库已有同类教训：
+        //     t12/gCompactInstanceList、CullParams 描述符槽等都要求"空就跳过/写 null"）。
+        //   现状：SkinnedRenderItemBuilder 里 Create(..., instBuffer = **0**, boneBuffer, ...)，
+        //   即实例数据地址从未回填（缺"pending batch 上传 + 回填 item 地址"这一步），
+        //   于是这里绑 4/5 两个根 SRV 都会落在地址 0 上 → 设备移除。
+        //   在补齐上传链路前：跳过该 item 并告警一次（角色暂不绘制，但不再移除设备）。
+        // ────────────────────────────────────────────────────────────────
+        if (item.instanceBuffer == 0 || item.boneBufferAddress == 0) {
+            static bool s_warnedZeroAddr = false;
+            if (!s_warnedZeroAddr) {
+                s_warnedZeroAddr = true;
+                OutputDebugStringA("[SkinnedRenderer] 跳过绘制：item.instanceBuffer/boneBufferAddress 为 0 "
+                                   "（绑根 SRV 到地址 0 会导致设备移除；需补齐实例数据上传与地址回填）\n");
+            }
+            continue;
+        }
 
         const auto *base = m_geometryManager->GetGeometryBase(item.geometryHandle);
         if (!base || !base->isGpuReady)

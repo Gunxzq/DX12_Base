@@ -6,7 +6,7 @@ namespace DX12Engine::Renderer {
 // WeatherManager — 天气参数唯一来源（2026-12-03）
 //
 // 定位与 `FogManager` 对齐（但不需要常量上传）：**纯数据持有者**。
-//   · 场景加载：`SceneConstructor` 把 `sceneEnvironment.weather` 灌进来；
+//   · 场景加载：`SceneTaskOrchestrator` 把 `sceneEnvironment.weather` 灌进来；
 //   · 每帧消费：`EditorRainRenderSystem` 拉 `GetRainParams()` → `RainRenderer::SetParams`；
 //   · 保存场景：`EditorSceneManager::ExportToDescription` 从 `GetRainParams()` 回写 JSON。
 //
@@ -55,6 +55,25 @@ public:
     const LightningParams &GetLightningParams() const { return m_lightning; }
     LightningParams &GetMutableLightningParams() { return m_lightning; }
 
+    /// 镜头雨效（2026-12-03 P2-1）：镜头水滴 + 湿镜头暗角。
+    ///   **数据主权在本管理器**：`RainRenderer` 每帧从这里拉取（与 rain 参数同一模式），
+    ///   于是这些参数可进场景文件 `sceneEnvironment.weather.lens`，不再只能改代码常量。
+    struct LensParams {
+        bool enabled = true;
+        uint32_t count = 28;    // 水滴数量
+        float size = 0.055f;    // NDC 半径
+        float opacity = 0.55f;  // 不透明度
+        float vignette = 0.55f; // 湿镜头暗角/通光下降强度（0 = 关闭）
+    };
+    void SetLensParams(const LensParams &p) { m_lens = p; }
+    const LensParams &GetLensParams() const { return m_lens; }
+    LensParams &GetMutableLensParams() { return m_lens; }
+
+    /// 积水阈值（2026-12-03 P2-1）：湿地面噪声明暗交界，值越大积水越少。
+    ///   消费方：`FogManager` 写入雾常量 `SurfaceParams.z` → `lighting.hlsl` 的 smoothstep 下界。
+    void SetPuddleThreshold(float t) { m_puddleThreshold = t < 0.0f ? 0.0f : (t > 0.95f ? 0.95f : t); }
+    float GetPuddleThreshold() const { return m_puddleThreshold; }
+
     /// 每帧推进闪电状态机，返回**方向光强度倍率**（1.0 = 无闪光；峰值 = intensityMul）
     float TickLightning(float deltaTime);
     float GetLightningFactor() const { return m_lightningFactor; }
@@ -68,6 +87,8 @@ private:
     float m_wetness = 0.6f; // 地表湿润度 0..1（与雨开关独立：雨停后路面仍湿）
 
     LightningParams m_lightning;
+    LensParams m_lens;                   // 镜头雨效（水滴 + 湿镜头暗角）
+    float m_puddleThreshold = 0.52f;     // 积水阈值（写入雾常量 SurfaceParams.z）
     float m_lightningTimer = 0.0f;      // 距上次闪电的累计时间
     float m_nextStrike = 12.0f;         // 下次触发的时间点
     float m_flashRemaining = 0.0f;      // 当前闪光剩余时长

@@ -301,6 +301,18 @@ struct SkinnedDesc {
     std::string animationClip;
 };
 
+// ============================================================================
+// 角色复合资产引用（2026-12-03，原子化场景）
+//   `.character` 自身是"网格 + 骨架 + 材质槽 + 剪辑"的 JSON 打包；场景只放引用。
+//   构造期由 SceneTaskOrchestrator 展开成与普通实体**完全同构**的 ECS 组件
+//   （MeshComponent + RenderSlotComponent(skinned) + SkinnedComponent），
+//   于是渲染/剔除/属性卡/大纲都不需要特例——这就是"原子化场景"的落点。
+// ============================================================================
+struct CharacterRefDesc {
+    std::string asset;     ///< .character 文件路径（相对场景 baseURL）
+    std::string startClip; ///< 初始剪辑名（缺省用资产里的 defaultClip）
+};
+
 inline void from_json(const nlohmann::json &j, SkinnedDesc &s) {
     if (j.contains("skeleton"))
         s.skeleton = j["skeleton"].get<std::string>();
@@ -500,6 +512,92 @@ struct WaterBlockDesc {
     std::vector<float> tiling; // [tilingX, tilingZ]——纹理平铺（每 30 单位重复）
 };
 
+// ── 物理组件（2026-12-03 物理接入首段：最小序列化，只覆盖 Box/Sphere + 三种运动类型）──
+//   语义与 `Engine/ECS/Core/Components/Physics.h` 一一对应；Jolt 类型不出现在 Desc 里。
+
+struct PhysicsDesc {
+    std::string motion = "dynamic"; ///< static / kinematic / dynamic
+    float mass = 1.0f;
+    float friction = 0.4f;
+    float restitution = 0.0f;
+    float linearDamping = 0.05f;
+    float angularDamping = 0.05f;
+    bool allowSleeping = true;
+    bool useGravity = true;
+    int layer = 1; ///< 0 = 静态层，1 = 可动层
+};
+
+struct ColliderDesc {
+    std::string shape = "box";                           ///< box / sphere
+    std::vector<float> halfExtents = {0.5f, 0.5f, 0.5f}; ///< Box 半尺寸
+    float radius = 0.5f;                                 ///< Sphere 半径
+    std::vector<float> localOffset = {0.0f, 0.0f, 0.0f}; ///< 相对 Transform
+    int layer = 0;                                       ///< 0 = 静态层，1 = 可动层
+    bool isTrigger = false;
+    /// 尺寸来源（2026-12-03，**数据显式声明**，引擎不做任何猜测）：
+    ///   ""      = 用上面的 halfExtents/radius（缺省，向后兼容）；
+    ///   "mesh"  = 由该实体网格的 localBounds 推导半尺寸与局部中心（含 |scale| 与旋转补偿），
+    ///             适合批量给场景内容挂碰撞体而不必在 JSON 里写死数字。
+    std::string fit;
+    /// `fit == "mesh"` 时的世界 Y 微调（米，2026-12-03）：
+    ///   城市地面由多块芯片叠成、顶面高度不同（实测 mapChip03 顶面 0.047 / mapParts00 顶面 0），
+    ///   站在较低芯片的碰撞体上会视觉下陷 → 用此字段把该类芯片的盒顶抬到统一地面高度。
+    float fitBiasY = 0.0f;
+};
+
+inline void from_json(const nlohmann::json &j, PhysicsDesc &p) {
+    // 全部容错（规则 31：新增字段不得成为必填）
+    p.motion = j.value("motion", p.motion);
+    p.mass = j.value("mass", p.mass);
+    p.friction = j.value("friction", p.friction);
+    p.restitution = j.value("restitution", p.restitution);
+    p.linearDamping = j.value("linearDamping", p.linearDamping);
+    p.angularDamping = j.value("angularDamping", p.angularDamping);
+    p.allowSleeping = j.value("allowSleeping", p.allowSleeping);
+    p.useGravity = j.value("useGravity", p.useGravity);
+    p.layer = j.value("layer", p.layer);
+}
+
+inline void to_json(nlohmann::json &j, const PhysicsDesc &p) {
+    j = nlohmann::json::object();
+    j["motion"] = p.motion;
+    j["mass"] = p.mass;
+    j["friction"] = p.friction;
+    j["restitution"] = p.restitution;
+    j["linearDamping"] = p.linearDamping;
+    j["angularDamping"] = p.angularDamping;
+    j["allowSleeping"] = p.allowSleeping;
+    j["useGravity"] = p.useGravity;
+    j["layer"] = p.layer;
+}
+
+inline void from_json(const nlohmann::json &j, ColliderDesc &c) {
+    c.shape = j.value("shape", c.shape);
+    if (j.contains("halfExtents") && j["halfExtents"].is_array())
+        c.halfExtents = j["halfExtents"].get<std::vector<float>>();
+    c.radius = j.value("radius", c.radius);
+    if (j.contains("localOffset") && j["localOffset"].is_array())
+        c.localOffset = j["localOffset"].get<std::vector<float>>();
+    c.layer = j.value("layer", c.layer);
+    c.isTrigger = j.value("isTrigger", c.isTrigger);
+    c.fit = j.value("fit", c.fit);
+    c.fitBiasY = j.value("fitBiasY", c.fitBiasY);
+}
+
+inline void to_json(nlohmann::json &j, const ColliderDesc &c) {
+    j = nlohmann::json::object();
+    j["shape"] = c.shape;
+    j["halfExtents"] = c.halfExtents;
+    j["radius"] = c.radius;
+    j["localOffset"] = c.localOffset;
+    j["layer"] = c.layer;
+    j["isTrigger"] = c.isTrigger;
+    if (!c.fit.empty())
+        j["fit"] = c.fit;
+    if (c.fitBiasY != 0.0f)
+        j["fitBiasY"] = c.fitBiasY;
+}
+
 struct EntityDesc {
     std::string name;
     std::string persistentId; // fnv1a 64-bit 十六进制 hash 字符串
@@ -510,8 +608,14 @@ struct EntityDesc {
     std::optional<LightDesc> light;
     std::optional<CameraDesc> camera;
     std::optional<SkinnedDesc> skinned;
+    // 角色复合资产（2026-12-03，原子化场景）：`.character` = 网格 + 骨架 + 材质槽 + 剪辑
+    //   引擎只消费 FBX 转换后的完成品；展开后与普通实体完全同构（渲染/剔除/属性卡/大纲零特例）
+    std::optional<CharacterRefDesc> character;
     std::optional<ReflectionProbeDesc> reflectionProbe;
     std::optional<WaterDesc> water;
+    // 物理（2026-12-03 首段）：可选；两者都缺省 = 纯视觉实体（不参与物理）
+    std::optional<PhysicsDesc> physics;
+    std::optional<ColliderDesc> collider;
 
     bool opaque = false;
     bool transparent = false;
@@ -546,6 +650,10 @@ inline void to_json(nlohmann::json &j, const EntityDesc &e) {
         comps["reflection_probe"] = *e.reflectionProbe;
     if (e.water)
         comps["water"] = *e.water;
+    if (e.physics)
+        comps["physics"] = *e.physics;
+    if (e.collider)
+        comps["collider"] = *e.collider;
     if (e.opaque)
         comps["opaque"] = nullptr;
     if (e.transparent)
@@ -614,6 +722,17 @@ struct FogDesc {
     float sunScatter = 0.6f;                          // 太阳前向散射强度
     float anisotropy = 0.6f;                          // HG 各向异性 g
     float maxViewDistance = 260.0f;                   // 最大可见距离（= 剔除截断距离）
+
+    // ── 贴地水雾 / 第二层高度雾（2026-12-03 P2-1：从 FogManager 的代码常量并入场景文件）──
+    //   `FogManager::Params` 一直有这 8 个字段，但 Desc 没有对应项 → 面板能调、保存即丢。
+    bool mistEnabled = true;         // 贴地水雾开关
+    float mistHeight = 2.5f;         // 高度带厚度 m（地面往上）
+    float mistDensity = 1.4f;        // 强度（0 = 关闭）
+    float mistNoiseScale = 0.35f;    // 噪声世界尺度（越大越细碎）
+    bool mistLayerEnabled = true;    // 第二层高度雾开关
+    float mistLayerDensity = 0.05f;  // 层密度 1/m
+    float mistLayerFalloff = 0.30f;  // 层衰减 1/m（越大越贴地）
+    float mistLayerColorMix = 0.55f; // 层色偏移权重（0=同主雾色，1=偏冷灰蓝）
 };
 
 inline void from_json(const nlohmann::json &j, FogDesc &f) {
@@ -629,6 +748,15 @@ inline void from_json(const nlohmann::json &j, FogDesc &f) {
     f.sunScatter = j.value("sunScatter", f.sunScatter);
     f.anisotropy = j.value("anisotropy", f.anisotropy);
     f.maxViewDistance = j.value("maxViewDistance", f.maxViewDistance);
+    // 贴地水雾 / 第二层高度雾（P2-1）：旧场景缺这些键 → 必须用 j.value 兜默认值，不能 at()
+    f.mistEnabled = j.value("mistEnabled", f.mistEnabled);
+    f.mistHeight = j.value("mistHeight", f.mistHeight);
+    f.mistDensity = j.value("mistDensity", f.mistDensity);
+    f.mistNoiseScale = j.value("mistNoiseScale", f.mistNoiseScale);
+    f.mistLayerEnabled = j.value("mistLayerEnabled", f.mistLayerEnabled);
+    f.mistLayerDensity = j.value("mistLayerDensity", f.mistLayerDensity);
+    f.mistLayerFalloff = j.value("mistLayerFalloff", f.mistLayerFalloff);
+    f.mistLayerColorMix = j.value("mistLayerColorMix", f.mistLayerColorMix);
 }
 
 inline void to_json(nlohmann::json &j, const FogDesc &f) {
@@ -644,6 +772,14 @@ inline void to_json(nlohmann::json &j, const FogDesc &f) {
     j["sunScatter"] = f.sunScatter;
     j["anisotropy"] = f.anisotropy;
     j["maxViewDistance"] = f.maxViewDistance;
+    j["mistEnabled"] = f.mistEnabled;
+    j["mistHeight"] = f.mistHeight;
+    j["mistDensity"] = f.mistDensity;
+    j["mistNoiseScale"] = f.mistNoiseScale;
+    j["mistLayerEnabled"] = f.mistLayerEnabled;
+    j["mistLayerDensity"] = f.mistLayerDensity;
+    j["mistLayerFalloff"] = f.mistLayerFalloff;
+    j["mistLayerColorMix"] = f.mistLayerColorMix;
 }
 
 // ========================================================================
@@ -655,16 +791,16 @@ inline void to_json(nlohmann::json &j, const FogDesc &f) {
 // 约定：`rain.enabled` 默认 **true**（保持"当前已有雨"的行为），不想下雨的场景显式写 false。
 // ========================================================================
 struct RainDesc {
-    bool enabled = true;          // 是否下雨（天气开关）
-    float intensity = 0.6f;       // 0..1 实例比例（同时是性能开关）
-    float fallSpeed = 18.0f;      // 下落速度 m/s
-    float boxHeight = 24.0f;      // 竖直回绕范围 m
-    float boxHalfWidth = 22.0f;   // 水平半宽 m（覆盖相机周围）
-    float windAngle = 0.35f;      // 风倾角 rad（0 = 垂直下落）
-    float streakLength = 1.6f;    // 雨丝长度 m
-    float streakWidth = 0.035f;   // 雨丝宽度 m
-    float opacity = 0.35f;        // 不透明度
-    float fadeNDC = 0.02f;        // soft particle 深度淡出范围（NDC 深度差）
+    bool enabled = true;        // 是否下雨（天气开关）
+    float intensity = 0.6f;     // 0..1 实例比例（同时是性能开关）
+    float fallSpeed = 18.0f;    // 下落速度 m/s
+    float boxHeight = 24.0f;    // 竖直回绕范围 m
+    float boxHalfWidth = 22.0f; // 水平半宽 m（覆盖相机周围）
+    float windAngle = 0.35f;    // 风倾角 rad（0 = 垂直下落）
+    float streakLength = 1.6f;  // 雨丝长度 m
+    float streakWidth = 0.035f; // 雨丝宽度 m
+    float opacity = 0.35f;      // 不透明度
+    float fadeNDC = 0.02f;      // soft particle 深度淡出范围（NDC 深度差）
 };
 
 inline void from_json(const nlohmann::json &j, RainDesc &r) {
@@ -694,23 +830,92 @@ inline void to_json(nlohmann::json &j, const RainDesc &r) {
     j["fadeNDC"] = r.fadeNDC;
 }
 
+// ── 闪电参数（2026-12-03 P2-1：从 WeatherManager 的代码常量并入场景文件）──
+struct LightningDesc {
+    bool enabled = true;
+    float minInterval = 8.0f;    // 最短间隔 s
+    float maxInterval = 18.0f;   // 最长间隔 s
+    float flashDuration = 0.18f; // 单次闪光持续 s
+    float intensityMul = 2.2f;   // 方向光峰值倍率（1.0 = 不闪）
+    float coolTint = 1.1f;       // 蓝通道额外系数（>1 偏冷）
+};
+
+inline void from_json(const nlohmann::json &j, LightningDesc &l) {
+    l.enabled = j.value("enabled", l.enabled);
+    l.minInterval = j.value("minInterval", l.minInterval);
+    l.maxInterval = j.value("maxInterval", l.maxInterval);
+    l.flashDuration = j.value("flashDuration", l.flashDuration);
+    l.intensityMul = j.value("intensityMul", l.intensityMul);
+    l.coolTint = j.value("coolTint", l.coolTint);
+}
+
+inline void to_json(nlohmann::json &j, const LightningDesc &l) {
+    j = nlohmann::json::object();
+    j["enabled"] = l.enabled;
+    j["minInterval"] = l.minInterval;
+    j["maxInterval"] = l.maxInterval;
+    j["flashDuration"] = l.flashDuration;
+    j["intensityMul"] = l.intensityMul;
+    j["coolTint"] = l.coolTint;
+}
+
+// ── 镜头雨效（2026-12-03 P2-1：水滴贴片 + 湿镜头暗角；数据主权在 WeatherManager）──
+struct LensDesc {
+    bool enabled = true;
+    int count = 28;         // 水滴数量
+    float size = 0.055f;    // NDC 半径
+    float opacity = 0.55f;  // 不透明度
+    float vignette = 0.55f; // 湿镜头暗角/通光下降强度（0 = 关闭）
+};
+
+inline void from_json(const nlohmann::json &j, LensDesc &l) {
+    l.enabled = j.value("enabled", l.enabled);
+    l.count = j.value("count", l.count);
+    l.size = j.value("size", l.size);
+    l.opacity = j.value("opacity", l.opacity);
+    l.vignette = j.value("vignette", l.vignette);
+}
+
+inline void to_json(nlohmann::json &j, const LensDesc &l) {
+    j = nlohmann::json::object();
+    j["enabled"] = l.enabled;
+    j["count"] = l.count;
+    j["size"] = l.size;
+    j["opacity"] = l.opacity;
+    j["vignette"] = l.vignette;
+}
+
 struct WeatherDesc {
-    RainDesc rain;            // 雨（后续可扩 snow / dust）
+    RainDesc rain; // 雨（后续可扩 snow / dust）
     /// 地表湿润度 0..1（2026-12-03）：与 `rain.enabled` 独立——雨停了路面还会湿一会儿。
     /// 语义：只对"朝上"的表面生效（光照 PS 里按世界法线 Y 判），降低 roughness、压暗 albedo。
     float wetness = 0.6f;
+
+    // ── 进阶天气参数（2026-12-03 P2-1：原先只能改代码常量，现并入场景文件）──
+    LightningDesc lightning;       // 闪电（间隔/持续/倍率/冷色偏移）
+    LensDesc lens;                 // 镜头雨效（水滴数量/尺寸/不透明度/暗角）
+    float puddleThreshold = 0.52f; // 积水阈值（光照 PS 的 smoothstep 下界，越大积水越少）
 };
 
 inline void from_json(const nlohmann::json &j, WeatherDesc &w) {
     if (j.contains("rain") && j["rain"].is_object())
         w.rain = j["rain"].get<RainDesc>();
     w.wetness = j.value("wetness", w.wetness);
+    // 旧场景缺这些键 → 容错取默认（规则 31：新增字段不得成为必填）
+    if (j.contains("lightning") && j["lightning"].is_object())
+        w.lightning = j["lightning"].get<LightningDesc>();
+    if (j.contains("lens") && j["lens"].is_object())
+        w.lens = j["lens"].get<LensDesc>();
+    w.puddleThreshold = j.value("puddleThreshold", w.puddleThreshold);
 }
 
 inline void to_json(nlohmann::json &j, const WeatherDesc &w) {
     j = nlohmann::json::object();
     j["rain"] = w.rain;
     j["wetness"] = w.wetness;
+    j["lightning"] = w.lightning;
+    j["lens"] = w.lens;
+    j["puddleThreshold"] = w.puddleThreshold;
 }
 
 // ========================================================================
@@ -719,11 +924,11 @@ inline void to_json(nlohmann::json &j, const WeatherDesc &w) {
 // 语义：曝光/色调/泛光属**场景美术**（同一引擎下不同关卡该有不同亮度），从 renderer.json 的
 //       `hdr` 段迁移到 `sceneEnvironment.hdr`；TAA / SSR / 质量档仍留 renderer.json（引擎全局）。
 // 解析：全部 `j.value` **容错**（规则 31），缺键取默认。
-// 应用：`SceneConstructor` → `DeviceContext::SetHdr*` + `AutoExposureManager/BloomManager::SetParams`。
+// 应用：`SceneTaskOrchestrator` → `DeviceContext::SetHdr*` + `AutoExposureManager/BloomManager::SetParams`。
 // ========================================================================
 struct AutoExposureDesc {
     bool enabled = false;
-    float key = 0.18f;            // 目标中灰
+    float key = 0.18f; // 目标中灰
     float minScale = 0.5f;
     float maxScale = 2.0f;
     float speedBrighten = 1.0f;
@@ -885,7 +1090,7 @@ inline void to_json(nlohmann::json &j, const SceneEnvironment &e) {
     j["ambient"] = e.ambient;
     if (e.skybox)
         j["skybox"] = *e.skybox;
-    j["fog"] = e.fog; // 雾配置（总是写出，便于场景文件里直接调参）
+    j["fog"] = e.fog;         // 雾配置（总是写出，便于场景文件里直接调参）
     j["weather"] = e.weather; // 天气（雨等，总是写出）
     if (!e.entityMotionPolicy.empty())
         j["entityMotionPolicy"] = e.entityMotionPolicy;

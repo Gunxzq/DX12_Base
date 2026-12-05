@@ -39,6 +39,16 @@ void SceneManager::Initialize(ECS::World *world) {
     m_renderScene = std::make_unique<RenderScene>();
 }
 
+void SceneManager::SetWorld(ECS::World *world) {
+    // 2026-12-03：每场景独立 World/Registry —— 切换场景时重绑。
+    //   **不要重建 m_renderScene**：Bootstrap 已向其中注入 LightManager / ReflectionProbeManager /
+    //   AmbientOcclusionManager / DescriptorHeaps / DeviceContext（Bootstrap.cpp:655 起）。
+    //   重建会让这些指针变空 → 下一次 GetRenderScene()->GetLightManager() 等访问即
+    //   空指针成员访问闪退（实测 0xC0000005 @ 0x5128）。场景相关内容由各构建器每帧重建。
+    m_world = world;
+    m_state = SceneState::None;
+}
+
 void SceneManager::Shutdown() {
     if (!m_world)
         return;

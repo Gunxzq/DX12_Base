@@ -14,7 +14,7 @@
             "maximum": 1
         },
         "baseURL": {
-            "description": "所有依赖路径的前缀（相对项目根），如 \"Content/City\"。引擎加载时拼接为 root + baseURL + depPath",
+            "description": "场景内引用路径的前缀，作为**虚拟目录**解析（相对虚拟根，本项目虚拟根 = 项目根），如 \"Content/City\"。缺省时以**场景文件所在目录**为基准（文件自描述）。路径解析三规则：①盘符/UNC 绝对路径原样使用；②以 '/' 开头 = 虚拟绝对路径（相对虚拟根）；③其他 = 相对本字段（缺省为场景文件目录）。实现见 Engine/Core/Vfs.h",
             "type": "string"
         },
         "blockConfig": {

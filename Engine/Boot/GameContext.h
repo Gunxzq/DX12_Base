@@ -182,7 +182,7 @@ public:
     uint64_t GetNextSequence();
 
     // ── 路径解析 ──
-    /// 将相对路径（如 "Content/Textures/xxx.dds"）解析为基于项目根的绝对路径
+    /// 将虚拟路径（如 "Content/Textures/xxx.dds"）解析为物理绝对路径（虚拟根 = 项目根，见 Core/Vfs.h）
     std::wstring ResolvePath(const std::wstring &relativePath) const;
 };
 

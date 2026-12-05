@@ -11,6 +11,7 @@ constexpr float DOUBLE_TAP_INTERVAL = 0.3f;  // 双击最大间隔 (秒)
 constexpr float MOUSE_SENSITIVITY = 0.01f;   // 鼠标灵敏度
 constexpr float GAMEPAD_DEADZONE = 0.2f;     // 手柄死区
 constexpr float AXIS_DEADZONE = 0.1f;        // 轴死区
+constexpr float MOUSE_WHEEL_DELTA = 120.0f;  // Windows WHEEL_DELTA（一格滚轮原始增量），轴值归一用
 
 void InputSystem::SetGlobalBindings(std::unordered_map<ActionId, ActionBinding> &&bindings) {
     m_globalBindings = std::move(bindings);
@@ -142,7 +143,13 @@ void InputSystem::EvaluateActions(const RawInputBuffer &rawBuffer, const std::un
                     rawIntensity = static_cast<float>(rawBuffer.GetMouseDeltaY());
                     isValidInput = true;
                 } else if (source.KeyCode == EKeyCode::Axis_Wheel) {
-                    rawIntensity = static_cast<float>(rawBuffer.GetMouseWheelDelta());
+                    // 2026-12-05 修复：WM_MOUSEWHEEL 的原始增量**未归一**（Windows 每格 = WHEEL_DELTA = 120；
+                    //   `Window.cpp` 直接透传 `GET_WHEEL_DELTA_WPARAM`，ImGui 自己的后端也做了 /WHEEL_DELTA）。
+                    //   此前把它当轴值直传（一格 = ±120）→ 相机 `m_orbitDistance * (1 - y*0.1)`
+                    //   变成 1 - 12 = -11 → 被 clamp 到最近距离（"一格到底"）；
+                    //   非轨道模式 `m_moveSpeed *= (1 + y*0.1)` 一格 ×13，直接顶到上限。
+                    //   这里归一成「1 格 = 1.0」；精确滚轮/触控板的小 delta 仍按比例保留。
+                    rawIntensity = static_cast<float>(rawBuffer.GetMouseWheelDelta()) / MOUSE_WHEEL_DELTA;
                     isValidInput = true;
                 }
                 // 手柄轴
@@ -164,6 +171,13 @@ void InputSystem::EvaluateActions(const RawInputBuffer &rawBuffer, const std::un
                         if (source.Axis == BindingSource::AxisType::X) {
                             sumX += finalValue;
                         } else if (source.Axis == BindingSource::AxisType::Y) {
+                            sumY += finalValue;
+                        } else if (source.Axis == BindingSource::AxisType::Wheel) {
+                            // 2026-12-05 修复：滚轮此前**没有任何分支消费**。
+                            //   `InputConfigLoader` 与 `BindingSource::MouseWheel()` 都产出
+                            //   `AxisType::Wheel`，但这里只认 X / Y → 滚轮增量读进 rawIntensity 后被丢弃，
+                            //   `SetAxis2D` 恒为 (0,0) → "滚轮缩放 / 滚轮调移动速度"全部失效。
+                            //   1D 轴统一落到 Y：与所有 axis 消费者（EditorCameraSystem 的 Zoom 读 y）一致。
                             sumY += finalValue;
                         }
                     }

@@ -48,13 +48,9 @@ public:
     void SetTime(float seconds) { m_time = seconds; }
 
     /// 镜头水滴（screen-space 实例化贴片，2026-12-03）：与雨丝同一个 pass，不读场景色、不新增 pass。
-    struct LensParams {
-        bool enabled = true;
-        uint32_t count = 28;      // 水滴数量
-        float size = 0.055f;      // NDC 半径
-        float opacity = 0.55f;    // 不透明度
-        float vignette = 0.55f;   // 湿镜头暗角/通光下降强度（0 = 关闭，2026-12-03）
-    };
+    ///   **数据主权在 `WeatherManager`**（2026-12-03 P2-1，与 rain 参数同一模式）：
+    ///   这里只做类型别名 + 本地副本，Editor 每帧 `SetLensParams(weather.GetLensParams())` 注入。
+    using LensParams = WeatherManager::LensParams;
     void SetLensParams(const LensParams &params) { m_lens = params; }
     const LensParams &GetLensParams() const { return m_lens; }
     LensParams &GetMutableLensParams() { return m_lens; }

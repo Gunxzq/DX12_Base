@@ -16,7 +16,7 @@
 |:--|:--|:--|
 | **Loader**（解析） | 文件 JSON → 内存模型（纯 CPU，无 GPU 资源） | `Resource::SceneLoader`（`.scene` → `SceneDescription`）、`Resource::ParseCharacterFile`（`.character` → `CharacterParseResult`） |
 | **Orchestrator**（编排） | 描述 → 依赖批 → 句柄/材质就绪 → **产物入库 + 发事件** | `SceneTaskOrchestrator`（场景）、`CharacterTaskOrchestrator`（角色，含 `Compose`） |
-| **Assembler**（装配） | 产物 → ECS 实体与组件（编辑器侧） | `SceneAssembler`（场景，含静态烘焙/灯/相机/物理/关系/公告牌）、`CharacterAssembler`（角色，最小集） |
+| **Assembler**（装配） | 产物 → ECS 实体与组件（编辑器侧） | **实现直接写在消费者编辑器内**（2026-12-05 起不再有独立的 `xxxxAssembler`）：`SceneEditor::ConstructEntity`（场景，含静态烘焙/灯/相机/物理/关系/公告牌）、`CharacterEditor::Construct`（角色，最小集） |
 
 **编排器之间互不 include、互不调用**（用户定案：每种文件类型有自己的专用编排器）。
 共享的只有两类东西：
@@ -46,6 +46,23 @@ ParseCharacterFile ──CharacterParseResult──▶ CharacterTaskOrchestrator
 **不允许内部转换**：角色链路全程不出现 `Resource::SceneDescription`（那是场景描述，含天空盒/水系/
 雾/天气/块划分/worldConfig 等场景专属段）。两者只共用资产模型（`EntityDesc` / `MaterialDesc`）。
 
+### 二·补 编排器不处理路径（2026-12-05 定案，已实施）
+
+编排器（`SceneTaskOrchestrator` / `CharacterTaskOrchestrator`）**假定传入的引用已经是绝对路径**
+（虚拟绝对 `/Content/...` 或物理绝对），自身不做任何目录判断：
+
+| 环节 | 谁负责 |
+|:--|:--|
+| 容器内引用 → 虚拟绝对（`/Content/...`） | **解析器**：`SceneLoader::LoadFromFile` / `ParseCharacterFile`（`ResolveToVirtual`） |
+| 虚拟绝对 / 物理绝对 → 物理路径 | **资产管线入口**：`AssetManager::Load/LoadBatch`、`SkeletonManager::LoadFromJSON`、`AnimationManager::LoadFromJSON`、`Async::ParseMaterialFile`、`AssetLoader`（`ResolveFromRoot`） |
+| 依赖收集 / 提交批 / 组装 / 发事件 | 编排器（**无路径逻辑**） |
+| 建 ECS 组件 | 装配层（`SceneEditor::ConstructEntity` 等，**不调解析函数**） |
+
+已删除的历史实现：`SceneTaskOrchestrator::resolve`（`Root + baseURL` 自算）、`CharacterTaskOrchestrator` 的
+`containerDir` / `absPath` / `CharacterComposeOptions.characterFilePath`、`SceneEditor::ConstructEntity` 的
+`pathBase` 参数，以及"就地改写 `m_desc.dependencies` 为绝对路径"的对齐 hack。规则与理由见
+`Docs/architecture/assets/AssetPathResolution.md`。
+
 ## 三、产物与事件（分发契约）
 
 | 项 | 内容 |
@@ -71,7 +88,7 @@ ParseCharacterFile ──CharacterParseResult──▶ CharacterTaskOrchestrator
 
 | 环节 | 实现 |
 |:--|:--|
-| 打开文件 | `AssetBrowser 双击 → m_onOpenDocument → DocumentOpenService::Open`（排队）→ 帧同步点 `ProcessPendingOpens` → `OpenImmediate`（建会话 → handler.parse → handler.build） |
+| 打开文件 | `AssetBrowser 双击 → m_onOpenDocument → DocumentOpenService::Open`（排队）→ 帧同步点 `ProcessPendingOpens` → `OpenImmediate`（建会话 → handler.parse → handler.build）。handler 归属：`.scene`/`.json` → `SceneEditor`，`.character` → `CharacterEditor`；面板**不再解析任何文件**（R9） |
 | `.character` handler | 注册在 `CharacterEditor::RegisterDocumentHandlers`；build 用 **per-request** `shared_ptr<CharacterTaskOrchestrator>` + `m_pendingBuilds[会话id]` + `epoch`（FStreamableHandle 模式） |
 | 完成事件消费 | 各自注册 system（`interestedMessages = GeneratorTaskCompleteEvent`），按 genType 过滤后取产物 |
 | 装配 | 用**会话自己的** `SceneManager::GetRegistry()`（解析失败即丢弃，**不回退全局**） |
@@ -83,7 +100,7 @@ ParseCharacterFile ──CharacterParseResult──▶ CharacterTaskOrchestrator
 里的预览 handler、`SceneEditor` 的 `SetNonSceneConstructSink`、`CharacterEditor::OnPreviewConstructReady`
 全部删除。双击 `.dxmesh/.obj/.mat/.dds/.png/...` 现在只记一条"未注册的格式"日志、不产实体。
 重新规划时的落点：**预览涉及原子资产（网格/材质/纹理）自身的描述与装配口径**，按同一模式另立
-"预览自己的描述 + 编排器 + 装配器"，不要复用场景/角色的构建产物。
+"预览自己的描述 + 编排器 + 装配实现（写在预览编辑器内）"，不要复用场景/角色的构建产物。
 
 ---
 

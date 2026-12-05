@@ -31,12 +31,18 @@
 - [ ] **P2-5 点光/聚光阴影接入"段 + GPU 剔除"**：目前只有方向光走独立段机制
 - [ ] 清理残留：孤儿文件扫描（Engine 下未进 CMake 的 cpp）、`deprecated` 符号引用计数归零后成对删除
 - [ ] 二进制 `.scene` 路径退役（`LoadFromFileBinary` / `waterBlocks` 字段）—— 已知定案"格式退役"，删除需连带改解析路径
+- [ ] **P2-6 资产定义补全**：`Engine/Asset/Definitions` 缺 Animation / Character 等类型定义，按管线模式补全（JSON 表达的资产当前不做严格定义，后续按 `Schemas/` 配套 schema 的约定处理）
+- [ ] **P2-7 ECS 架构债**：①`Registry::AllEntities()` 实现为 `view<entt::type_list<>>`（空类型列表＝恒空 view，`aliveCount` 恒 0），需改为 enTT 正确 API（`view<entt::entity>` / `storage<entt::entity>`），公共 API 语义错误是隐患；②`SceneTagComponent` 是 Editor 端自定义组件（全局命名空间、非 `ECS::`），组合 view 恒空，现靠"单 view + `TryGetComponent`"绕过，应改 per-scene 实体容器
+- [ ] **P2-8 场景切换的非 ECS 驱动状态**：天空盒 / 环境光 / 雾 / 天气 / HDR 等全局管理器在切场景时靠 `ApplyTabState` 逐个 `Clear`+`Apply`，无统一重置方案（2026-12-05 用户记为待办）
 
 ## P3 — 功能储备（按需求取用，不做也不影响稳定性）
 
 动态天空 FBM 乌云 · 天气联动色调 · 平面反射（镜像相机 + 低分辨率 RT） · 景深 · T0 屏幕雨幕（雨的低端降级）·
 T2/T3 粒子系统（`.particle` + CS 模拟） · Froxel 体积雾（已定案暂缓，`CreateTexture3D` 已备） ·
 ViewportAggregator（设计储备，见"专项"） · AdaptiveFarPlane 第二层（定案不推进）
+
+- [ ] 头文件依赖分析小工具：CMake custom target + 脚本分析 `.d` 文件，输出头文件热度 Top 20，指导 PCH 与前向声明优化
+- [ ] 动画管线：`AnimLoader` / `CharacterLoader` / `AnimationManager` / `AnimationViewportPanel` **无限延期**（2026-08-10 定案，当前不使用）；恢复前先做 `AnimationViewportPanel` 拆分 + 蒙皮渲染统一 + Character 加载独立化（规划见 `../snapshots/AnimationSystem_Snapshot_20260801.md` §三）
 
 > 具体功能设计不写在这里 —— 一律放 `Docs/architecture/` 对应主题文档（本表只留"要做/不做"的指针）。
 

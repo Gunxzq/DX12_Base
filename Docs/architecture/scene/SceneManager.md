@@ -599,11 +599,13 @@ Game 端加载路径：
     → GameSceneManager::OnSceneConstructReady()
     → CreateEntity() + RegisterEntity()
 
-Editor 端加载路径：
-    EditorSceneManager::GetDefaultSceneDescription() → AssetBrowser::LoadSceneDescription()
-    → SceneConstructor::LoadScene → GeneratorTaskCompleteEvent
-    → EditorSceneManager::OnSceneConstructReady()
+Editor 端加载路径（2026-12-05 现状）：
+    SceneEditor::GetDefaultSceneDescription() → SceneEditor::LoadDefaultSceneDescription()
+    → SceneTaskOrchestrator::LoadScene → GeneratorTaskCompleteEvent
+    → SceneEditor::OnSceneConstructReady()
     → CreateEntity() + RegisterEntity()
+    （历史：此前为 EditorSceneManager::GetDefaultSceneDescription() → AssetBrowser::LoadSceneDescription()
+      → SceneConstructor::LoadScene；AssetBrowser 的编排职责已于 2026-12-05 迁到 SceneEditor）
 ```
 
 ---
@@ -639,7 +641,7 @@ EditorSceneManager
 | **EntityDesc 缓存** | 维护 `EntityDesc` 列表，支持 Outliner 编辑后同步 ECS 组件 |
 | **场景导出** | `ExportToDescription()` 遍历 ECS Registry 实时读取组件数据，`m_entityDescs` 作为路径查找表（geometry/material key）回退，变换等动态数据以 ECS 为准 |
 | **默认场景描述** | 提供 `GetDefaultSceneDescription()` 静态方法，返回标准天空盒场景 |
-| **场景文件管理** | 新建/保存场景文件（加载编排由 AssetBrowser 负责） |
+| **场景文件管理** | 新建/保存场景文件（**加载编排由 `SceneEditor` 负责**，2026-12-05；此前为 AssetBrowser） |
 
 ### 5.4 接口示例
 
@@ -745,7 +747,7 @@ EditorSceneManager::MergeScene("另一个场景.json", MergeMode::KeepExisting)
 | **GameSceneManager** | 不存在 | 组合包装 SceneManager*（新建） | 与 EditorSceneManager 同模式，提供 RegisterSceneConstructSystem/LoadSceneAsync |
 | **GameWorld** | 直接持有 SceneConstructor + Registry | 通过 GameSceneManager 访问场景 | 移除 m_sceneConstructor/m_asyncLoadDelay/m_asyncScenePath；m_registry 来自 GameSceneManager::GetRegistry() |
 | **SceneConstructSystem** | 响应事件构造 ECS 实体 | 保留，但改为调用 SceneManager::CreateEntity + RegisterEntity | 逻辑不变，落点从直接 m_registry 改为 SceneManager 的受控流程 |
-| **AssetBrowser** | 仅文件浏览 | 场景加载编排者 | 新增 LoadSceneDescription()，持有 SceneConstructor 生命周期 |
+| **AssetBrowser** | 仅文件浏览 | **仅文件浏览 + 双击只交路径** | 2026-12-05：不再编排场景 —— `LoadSceneDescription()` / `m_sceneCtor` / 场景切换注入已删除，场景 parse/build 归 `SceneEditor` |
 | **SharedDataStore** | 中转 SceneConstructData | 保留，但数据生命周期缩短 | 构造完成后不再保留，转入 SceneManager 的 EntityDesc 列表 |
 | **ECS::Registry** | 实体存储，外部直接访问 | SceneManager 内部私有成员，不对外暴露 | 外部通过 SceneManager 的 EntityHandle API 操作实体；内部 System 通过 `GetRegistryForInternalUse()` 访问完整 ECS 能力 |
 | **LightManager** | 全局单例，管理光源 | 保持单例，通过 RenderScene 上下文访问 | RenderScene 持有引用，场景切换时驱动 Clear()；消费者改为 `sceneMgr->GetRenderScene()->GetLightManager()` |
@@ -928,7 +930,7 @@ class ILoader {
 | 子场景模块通知机制 | 同步回调（ISceneModule）vs 事件驱动（MessageDispatcher） | **MessageDispatcher 事件驱动** | 实体增删改是低频操作，事件驱动足够；解耦、线程安全、复用已有事件系统，减少 SceneManager 耦合度 |
 | **EditorSceneManager 设计模式** | 继承 SceneManager vs 组合包装 | **组合包装 SceneManager*** | 基类设计不是为派生而生的；组合模式不违反 LSP；编辑器功能是横向扩展而非纵向特化 |
 | **GameSceneManager 设计模式** | 继承 SceneManager vs 组合包装 | **组合包装 SceneManager***（同 Editor） | 与 Editor 一致，统一模式 |
-| **场景加载职责归属** | SceneManager 负责 vs AssetBrowser 编排 | **AssetBrowser 编排** | 加载是业务流程，不是管理能力；SceneManager 只负责实体生命周期 |
+| **场景加载职责归属** | SceneManager 负责 vs 专用编辑器编排 | **`SceneEditor` 编排**（2026-12-05；此前为 AssetBrowser） | 加载是业务流程，不是管理能力；SceneManager 只负责实体生命周期。场景文件经统一入口（`DocumentOpenService`）由 `SceneEditor` 的 handler 提交 |
 
 ---
 
@@ -941,7 +943,7 @@ class ILoader {
 | **P0 ✅** | 实现 `EditorSceneManager` 组合包装（替代 `EditorScene`，支持导出） | P0 |
 | **P0 ✅** | 实现 `GameSceneManager` 组合包装（场景加载、系统注册） | P0 |
 | **P0 ✅** | 实现 `RenderScene` 渲染上下文容器（聚合管理器引用 + 共享基础设施指针） | P0 |
-| **P0 ✅** | 场景加载职责分离：AssetBrowser 编排，EditorSceneManager 仅管理 | P0 |
+| **P0 ✅** | 场景加载职责分离：**`SceneEditor` 编排**（2026-12-05 起；原为 AssetBrowser），SceneManager 仅管理 | P0 |
 | **P0 ✅** | 移除 ISceneModule/IListener，改为 MessageDispatcher 事件驱动 | P0 |
 | **P1** | 场景切换的资源释放（GPU 资源回收） | P0 |
 | **P2** | 实现 Undo/Redo 系统 | P1 EditorSceneManager |
@@ -1039,6 +1041,11 @@ Dock 区域布局（垂直方向）：
 ### 10.3 场景切换流程
 
 #### 首次加载（双击场景文件）
+
+> **现状（2026-12-05）**：双击不再由 AssetBrowser 触发 `SwitchScene` —— 统一走
+> `EditorAssetManager::OnFileDoubleClick → DocumentOpenService::Open → 帧同步点 →
+> SceneEditor::ParseSceneDocument / BuildSceneDocument`（`SwitchScene` 仅保留给默认场景等内部路径）。
+> 以下时序保留为原设计记录。
 
 ```
 AssetBrowser::OnFileDoubleClick("forest.json")

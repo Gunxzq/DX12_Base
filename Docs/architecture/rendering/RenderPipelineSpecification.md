@@ -134,6 +134,16 @@ void RenderSlotCache::DispatchAll() {
 }
 ```
 
+> **2026-12-05 定案（对齐大型引擎：identity cull + 单一路径）**
+>
+> - **"剔除关闭"不等于"换一条分桶路径"**。UE5 的 `FSceneRenderer::ComputeViewVisibility` 每视口必产出可见列表（全部通过 = 全部入列）；Unity 的 `BatchRendererGroup::OnPerformCulling` 必须返回 `BatchCullingOutput`（不做剔除 = 全量塞入）。
+>   因此本项目口径统一为：**剔除关闭 = 恒真可见集合（identity cull），由剔除层产出**；分桶层永远只认"这一帧要处理这些实体"，不认识任何开关。
+> - **Editor 侧（2026-12-05 已实施）**：`EditorOctreeCulling` 在 `!IsCullingEnabled()` 时产出恒真 `CulledSet` 写进 `m_octreeCoarse`（**R1 口径**：块父实体 + 普通实体，块成员由 `m_blockExpanded` 展开；不建格、不查询），`BuilderUpload` **恒定调用 `Dispatch`** —— `DispatchAll` 旁路已从 Editor 退场。
+>   副带修掉一个隐患：此前该分支直接 `return`，`m_octreeCoarse` 会保留**上一帧的陈旧候选集**。
+> - **Game 端暂留 `DispatchAll`**（无八叉树收集管线）；后续补上"可见集合生产者"后一并删除，届时 `RenderSlotCache` 全仓只剩一条路径。
+> - 恒真集合必须**照填 `worldBounds`**（`localBounds × worldMatrix`）：可见集合是剔除层公共产物，未来阴影/探针的二次裁剪会消费它（当前 `Dispatch` 只读 `entity`）。
+> - **口径互斥**：集合内只能是「块父 + 普通实体」或「成员 + 普通实体」，混放会让块成员被分发两次（一次经块展开、一次自身）→ 双绘制。
+
 **ForEachBucket**（Builder 查询）：
 
 ```

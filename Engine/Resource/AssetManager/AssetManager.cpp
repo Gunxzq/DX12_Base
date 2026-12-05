@@ -3,6 +3,7 @@
 #include "Background/AnimationLoadTask.h"
 #include "Background/GeometryProceduralTask.h"
 #include "Common/Common.h"
+#include "Core/Vfs.h" // 路径统一解析（虚拟根 = 项目根）
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include <algorithm>
 #include <cctype>
@@ -35,8 +36,6 @@ void AssetManager::Initialize(Renderer::D3D12DeviceContext *deviceContext, Async
     RegisterTextureLoader();
     RegisterMaterialLoader();
     RegisterSkeletonLoader();
-    RegisterCharacterLoader();
-    // .anim 不注册——anim 与 bone 以骨骼名紧密耦合，走 LoadAnimation 专用入口
 }
 
 void AssetManager::Shutdown() {
@@ -89,16 +88,26 @@ const LoaderEntry *AssetManager::FindLoader(const std::string &path) const {
 uint32_t AssetManager::Load(const std::string &path, AssetCallback onComplete, uint8_t priority) {
     uint32_t id = m_nextRequestId++;
 
-    // 检查缓存：同路径已加载过则直接回调解
-    if (TryCache(path, onComplete)) {
+    // 相对路径 → Content 根下的绝对路径（2026-12-03）：
+    // 路径与缓存身份（2026-12-05）：
+    //   resolvedPath = 物理绝对（loader / ifstream 用）
+    //   cacheKey     = **虚拟绝对**（/Content/...，资产身份）—— 描述文件里存的就是这个形态，
+    //                  消费者（BuildTextureSrvTable / BuildGeometryMap 等）按同一字符串查缓存才命中。
+    //   `procedural://` 这类 URI 两者都原样透传。
+    const bool isUri = path.find("://") != std::string::npos;
+    const std::string resolvedPath = isUri ? path : Core::Vfs::ResolveFromRoot(path);
+    const std::string cacheKey = isUri ? resolvedPath : Core::Vfs::ToVirtual(resolvedPath);
+
+    // 检查缓存：同资产已加载过则直接回调解
+    if (TryCache(cacheKey, onComplete)) {
         return id;
     }
 
     if (!m_deviceContext || !m_executor) {
         if (onComplete) {
             AssetResult result;
-            result.type = InferType(path);
-            result.path = path;
+            result.type = InferType(resolvedPath);
+            result.path = resolvedPath;
             result.success = false;
             onComplete(result);
         }
@@ -106,25 +115,25 @@ uint32_t AssetManager::Load(const std::string &path, AssetCallback onComplete, u
     }
 
     // 处理 procedural:// URI scheme（程序化几何体，不走文件后缀注册表）
-    if (path.find("procedural://") == 0) {
-        OutputDebugStringA(("[AssetManager] Load: procedural URI detected: " + path + "\n").c_str());
-        return LoadProceduralGeometry(path, std::move(onComplete), priority);
+    if (resolvedPath.find("procedural://") == 0) {
+        OutputDebugStringA(("[AssetManager] Load: procedural URI detected: " + resolvedPath + "\n").c_str());
+        return LoadProceduralGeometry(resolvedPath, std::move(onComplete), priority);
     }
 
     // 按后缀查加载器（剥 .json 再试）；无匹配加载器则失败
-    const LoaderEntry *entry = FindLoader(path);
+    const LoaderEntry *entry = FindLoader(resolvedPath);
     if (!entry) {
         if (onComplete) {
             AssetResult result;
-            result.type = InferType(path);
-            result.path = path;
+            result.type = InferType(resolvedPath);
+            result.path = resolvedPath;
             result.success = false;
             onComplete(result);
         }
         return id;
     }
 
-    return entry->func(path, std::move(onComplete), priority);
+    return entry->func(resolvedPath, std::move(onComplete), priority);
 }
 
 // ========================================================================
@@ -135,8 +144,12 @@ uint32_t AssetManager::LoadAnimation(const std::string &path, const std::vector<
                                      AssetCallback onComplete, uint8_t priority) {
     uint32_t id = m_nextRequestId++;
 
-    // 检查缓存：同路径已加载过则直接回调解
-    if (TryCache(path, onComplete)) {
+    // 路径与缓存身份（2026-12-05，同 Load 口径）：IO 用物理路径，缓存 key 用虚拟绝对
+    const std::string resolvedPath = Core::Vfs::ResolveFromRoot(path);
+    const std::string cacheKey = Core::Vfs::ToVirtual(resolvedPath);
+
+    // 检查缓存：同资产已加载过则直接回调解
+    if (TryCache(cacheKey, onComplete)) {
         return id;
     }
 
@@ -144,27 +157,28 @@ uint32_t AssetManager::LoadAnimation(const std::string &path, const std::vector<
         if (onComplete) {
             AssetResult result;
             result.type = AssetType::Animation;
-            result.path = path;
+            result.path = resolvedPath;
             result.success = false;
             onComplete(result);
         }
         return id;
     }
 
-    auto sharedPath = std::make_shared<std::string>(path);
+    auto sharedPath = std::make_shared<std::string>(resolvedPath);
+    auto sharedKey = std::make_shared<std::string>(cacheKey);
     auto callback = std::move(onComplete);
 
     {
         char buf[256];
-        sprintf_s(buf, "[AssetManager] Loading Animation: %s\n", path.c_str());
+        sprintf_s(buf, "[AssetManager] Loading Animation: %s\n", resolvedPath.c_str());
         OutputDebugStringA(buf);
     }
 
     // Delegate to AnimationLoadTask（纯 CPU：解析 .anim JSON → 注册到 AnimationManager）
     auto result = std::make_shared<Async::AnimationLoadResult>();
-    auto task = Async::AnimationLoadTask::Create(path, m_animMgr, boneNames, result);
+    auto task = Async::AnimationLoadTask::Create(resolvedPath, m_animMgr, boneNames, result);
     auto origOnComplete = std::move(task.onComplete);
-    task.onComplete = [this, sharedPath, callback, result,
+    task.onComplete = [this, sharedPath, sharedKey, callback, result,
                        origOnComplete = std::move(origOnComplete)](bool success) mutable {
         if (origOnComplete)
             origOnComplete(success);
@@ -174,7 +188,7 @@ uint32_t AssetManager::LoadAnimation(const std::string &path, const std::vector<
         res.success = result->handle.IsValid();
         if (result->handle.IsValid())
             res.clipHandle = result->handle;
-        m_cache[*sharedPath] = res;
+        m_cache[*sharedKey] = res; // 缓存身份 = 虚拟绝对路径（与描述文件一致）
         if (callback)
             callback(res);
     };
@@ -248,11 +262,8 @@ uint32_t AssetManager::LoadProceduralGeometry(const std::string &uri, AssetCallb
     // "cube" 无需额外参数
 
     auto result = std::make_shared<Async::GeometryProceduralOutput>();
-    auto task = Async::GeometryProceduralTask::Create(
-        type, pgd,
-        m_deviceContext->GetDevice(),
-        &m_deviceContext->GetCommandManager(),
-        m_geoMgr, result);
+    auto task = Async::GeometryProceduralTask::Create(type, pgd, m_deviceContext->GetDevice(),
+                                                      &m_deviceContext->GetCommandManager(), m_geoMgr, result);
 
     OutputDebugStringA(("[AssetManager] LoadProceduralGeometry: " + uri + " -> task created, submitting\n").c_str());
 

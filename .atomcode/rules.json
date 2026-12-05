@@ -1,0 +1,447 @@
+{
+  "version": 1,
+  "updated": "2026-12-05",
+  "scoring": {
+    "base": 10,
+    "violationStep": 15,
+    "hitBonus": 5,
+    "recentBonus": 10,
+    "recentDays": 7,
+    "maxWeight": 100,
+    "note": "weight = min(maxWeight, base + violations*violationStep + (最近一次违规在 recentDays 内 ? recentBonus : 0))；命中排序 = weight + hitBonus*命中关键词数"
+  },
+  "rules": [
+    {
+      "id": 0,
+      "title": "【P0·固定最高】任何代码/数据改动须先经用户确认具体行动",
+      "keywords": [
+        "确认",
+        "具体行动",
+        "代码更改",
+        "改代码",
+        "先问",
+        "不许直接改",
+        "禁止未确认"
+      ],
+      "weight": 0,
+      "fixed": true,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 2,
+      "title": "多线程安全：system 内不分配内存，渲染 system 只录制",
+      "keywords": [
+        "system",
+        "多线程",
+        "内存分配",
+        "录制命令"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 3,
+      "title": "system 调度：AlwaysRun 常驻 vs WithMessage 离散",
+      "keywords": [
+        "AlwaysRun",
+        "WithMessage",
+        "调度",
+        "消息驱动"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 4,
+      "title": "全屏 Quad/后处理必须在 Draw 前设视口+裁剪矩形",
+      "keywords": [
+        "全屏",
+        "Quad",
+        "视口",
+        "裁剪矩形",
+        "RSSetViewports"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 5,
+      "title": "全屏 Quad PSO 必须 CullMode=NONE（SV_VertexID 逆时针）",
+      "keywords": [
+        "CullMode",
+        "全屏",
+        "PSO",
+        "绕序"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 6,
+      "title": "根签名必须完整声明着色器使用的静态采样器",
+      "keywords": [
+        "根签名",
+        "静态采样器",
+        "PSO 创建失败"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 7,
+      "title": "PSO 输入布局必须与顶点数据实际格式/偏移一致",
+      "keywords": [
+        "输入布局",
+        "INPUT_ELEMENT_DESC",
+        "BLENDINDICES",
+        "AlignedByteOffset"
+      ],
+      "weight": 35,
+      "violations": 1,
+      "lastViolated": "2026-12-03"
+    },
+    {
+      "id": 8,
+      "title": "资源只负责生命周期；system 自己屏障；不得假设初始 COMMON",
+      "keywords": [
+        "COMMON",
+        "ResourceBarrier",
+        "资源状态",
+        "池"
+      ],
+      "weight": 25,
+      "violations": 1,
+      "lastViolated": "2026-12-03"
+    },
+    {
+      "id": 9,
+      "title": "OnResize/重建必须检查尺寸真实变化",
+      "keywords": [
+        "OnResize",
+        "尺寸",
+        "重建",
+        "池化资源"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 10,
+      "title": "屏障对称：初始→所需→渲染→初始",
+      "keywords": [
+        "对称屏障",
+        "屏障",
+        "恢复状态"
+      ],
+      "weight": 25,
+      "violations": 1,
+      "lastViolated": "2026-12-03"
+    },
+    {
+      "id": 11,
+      "title": "资源管理器与 GpuResourceManager 协作，禁止直接 Release",
+      "keywords": [
+        "GpuResourceManager",
+        "Release",
+        "引用计数",
+        "槽位"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 12,
+      "title": "CD3DX12_ROOT_SIGNATURE_DESC 用 Init()；ROOT_PARAMETER 设 ShaderVisibility",
+      "keywords": [
+        "ROOT_SIGNATURE_DESC",
+        "Init",
+        "bad_alloc",
+        "ShaderVisibility"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 13,
+      "title": "XMMATRIX 必须 row_major；cbuffer 四端同步（含 CreateBuffer size）",
+      "keywords": [
+        "row_major",
+        "cbuffer",
+        "CreateBuffer",
+        "四端同步",
+        "越界"
+      ],
+      "weight": 25,
+      "violations": 1,
+      "lastViolated": "2026-08-13"
+    },
+    {
+      "id": 14,
+      "title": "编辑器初始化顺序：非 Default 堆分区先注册",
+      "keywords": [
+        "初始化顺序",
+        "AddPartition",
+        "HeapTag",
+        "EditorViewport"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 15,
+      "title": "主循环必须驱动 BackgroundExecutor::Tick",
+      "keywords": [
+        "BackgroundExecutor",
+        "Tick",
+        "主循环",
+        "onAllComplete"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 16,
+      "title": "离屏 RT 深度格式必须与主交换链一致",
+      "keywords": [
+        "深度格式",
+        "DSVFormat",
+        "离屏 RT",
+        "615"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 17,
+      "title": "多堆模式 GetPartitionCpuHandle 必须显式传 HeapTag",
+      "keywords": [
+        "HeapTag",
+        "GetPartitionCpuHandle",
+        "多堆",
+        "描述符堆"
+      ],
+      "weight": 25,
+      "violations": 1,
+      "lastViolated": "2026-12-03"
+    },
+    {
+      "id": 18,
+      "title": "新增面板必须同步语言包 + Dock 名一致",
+      "keywords": [
+        "语言包",
+        "editor_strings",
+        "面板",
+        "DockBuilder"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 20,
+      "title": "命名空间：cpp 用 using，头文件禁止 using",
+      "keywords": [
+        "命名空间",
+        "using namespace",
+        "头文件"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 21,
+      "title": "Panel 体系与 EditorLayout 职责（不持面板成员）",
+      "keywords": [
+        "IEditorPanel",
+        "EditorLayout",
+        "面板注册"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 22,
+      "title": "ImGui 控件 ID 必须硬编码 ##，不得用语言包",
+      "keywords": [
+        "ImGui",
+        "##",
+        "控件 ID",
+        "ID 冲突"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 23,
+      "title": "ECS 组件四端一致性（Desc/Parse*/Export/Construct）",
+      "keywords": [
+        "四端",
+        "SceneLoader",
+        "ExportToDescription",
+        "属性卡",
+        "序列化"
+      ],
+      "weight": 25,
+      "violations": 1,
+      "lastViolated": "2026-12-03"
+    },
+    {
+      "id": 24,
+      "title": "渲染管线 5 层：材质槽 → 桶 → 构建器 → 队列 → 相位",
+      "keywords": [
+        "桶",
+        "RenderSlotCache",
+        "shaderType",
+        "ForEachBucket",
+        "材质槽"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 26,
+      "title": "命令池 Acquire→Release 配对；early-return 必须在 Acquire 之前",
+      "keywords": [
+        "AcquireAllocator",
+        "ReleaseAllocator",
+        "泄漏",
+        "early-return",
+        "命令池"
+      ],
+      "weight": 25,
+      "violations": 1,
+      "lastViolated": "2026-12-03"
+    },
+    {
+      "id": 27,
+      "title": "描述符表句柄必须属于当前 SetDescriptorHeaps 的堆",
+      "keywords": [
+        "描述符堆",
+        "SetDescriptorHeaps",
+        "708",
+        "根参数表"
+      ],
+      "weight": 25,
+      "violations": 1,
+      "lastViolated": "2026-12-03"
+    },
+    {
+      "id": 28,
+      "title": "CPU 写 / GPU 读时序：一帧多消费方必须独立副本 + 显式写 null",
+      "keywords": [
+        "CPU 写 GPU 读",
+        "UPLOAD",
+        "常量",
+        "多消费",
+        "写 null SRV"
+      ],
+      "weight": 25,
+      "violations": 1,
+      "lastViolated": "2026-12-03"
+    },
+    {
+      "id": 29,
+      "title": "GBV 报错判读三步（方向→错误码→设备是否移除）",
+      "keywords": [
+        "GBV",
+        "938",
+        "935",
+        "939",
+        "DeviceRemoved",
+        "0x887A"
+      ],
+      "weight": 25,
+      "violations": 1,
+      "lastViolated": "2026-12-04"
+    },
+    {
+      "id": 30,
+      "title": "多视口资源隔离：无 HZB 的视口必须写 null SRV",
+      "keywords": [
+        "多视口",
+        "每视口",
+        "隔离",
+        "null SRV",
+        "HZB"
+      ],
+      "weight": 25,
+      "violations": 1,
+      "lastViolated": "2026-12-03"
+    },
+    {
+      "id": 31,
+      "title": "JSON 解析容错：新增字段不得成为必填键",
+      "keywords": [
+        "JSON",
+        "from_json",
+        "NLOHMANN",
+        "容错",
+        "必填键"
+      ],
+      "weight": 25,
+      "violations": 1,
+      "lastViolated": "2026-12-03"
+    },
+    {
+      "id": 32,
+      "title": "root constant 目标必须显式 cbuffer : register(bN)",
+      "keywords": [
+        "root constant",
+        "InitAsConstants",
+        "cbuffer",
+        "register(b"
+      ],
+      "weight": 25,
+      "violations": 1,
+      "lastViolated": "2026-12-03"
+    },
+    {
+      "id": 33,
+      "title": "GPU 地址/句柄为 0 时禁止绑定（空数据跳过或写 null）",
+      "keywords": [
+        "地址 0",
+        "instanceBuffer",
+        "root SRV",
+        "空批",
+        "间址参数",
+        "BufferLocation",
+        "绑定"
+      ],
+      "weight": 50,
+      "violations": 2,
+      "lastViolated": "2026-12-04"
+    },
+    {
+      "id": 34,
+      "title": "反向 Z：手搓 PSO 必须用 Depth::kDepthFunc（D3D12_DEFAULT 是 LESS）",
+      "keywords": [
+        "反向 Z",
+        "DepthFunc",
+        "GREATER_EQUAL",
+        "D3D12_DEFAULT",
+        "深度测试",
+        "G-buffer 不写入",
+        "GBF"
+      ],
+      "weight": 25,
+      "violations": 1,
+      "lastViolated": "2026-12-04"
+    }
+  ]
+}

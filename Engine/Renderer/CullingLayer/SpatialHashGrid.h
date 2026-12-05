@@ -39,8 +39,8 @@ public:
     // ========================================================================
 
     /// 动态轨：运行时低频 spawn（扩容兜底；实体入其 worldBounds 覆盖的所有格子）
-    void AddEntity(ECS::Entity entity, const Math::BoundingAABB &worldBounds, uint64_t sceneId = 0,
-                   float cullDistance = 0.0f, bool forceVisible = false);
+    void AddEntity(ECS::Entity entity, const Math::BoundingAABB &worldBounds, float cullDistance = 0.0f,
+                   bool forceVisible = false);
 
     /// 移除实体（遍历格子桶删除）
     void RemoveEntity(ECS::Entity entity);

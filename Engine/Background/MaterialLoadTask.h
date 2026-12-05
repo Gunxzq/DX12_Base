@@ -2,6 +2,7 @@
 
 #include "Asset/Definitions/Material/MaterialDesc.h"
 #include "BackgroundExecutor.h"
+#include "Core/Vfs.h" // 路径统一解析（虚拟绝对 → 物理）
 #include "Renderer/Material/MaterialManager.h"
 #include "Renderer/Material/MaterialResource.h"
 #include <string>
@@ -27,7 +28,9 @@ struct ParsedMaterial {
 // ========================================================================
 inline bool ParseMaterialFile(const std::string &filePath, ParsedMaterial &out,
                               TypeHash defaultRendererHash = TYPE_HASH("OpaquePBR")) {
-    std::ifstream file(filePath);
+    // 路径解析归属资产管线（2026-12-05）：接受虚拟绝对（/Content/...）或物理绝对
+    const std::string resolvedPath = DX12Engine::Core::Vfs::ResolveFromRoot(filePath);
+    std::ifstream file(resolvedPath);
     if (!file.is_open())
         return false;
     nlohmann::json root;
@@ -74,8 +77,13 @@ inline bool ParseMaterialFile(const std::string &filePath, ParsedMaterial &out,
 
     // 填充 metadata
     std::string shader = root.contains("shader") ? root["shader"].get<std::string>() : "";
-    out.data.materialId = TYPE_HASH(shader.empty() ? filePath : shader);
-    out.data.name = shader.empty() ? filePath : shader;
+    // 材质身份必须按**文件路径**唯一（2026-12-03 修）：
+    //   原先 `TYPE_HASH(shader.empty() ? filePath : shader)` —— 只要 .mat 里写了同一个 shader 名
+    //   （如 "PBR/Standard"），所有材质就得到**同一个 materialId** → MaterialManager 按 id 去重
+    //   把它们合并成一个条目（KD-03 的 8 个材质全部变成 gpuIndex=0 → 表现为"材质丢失/只有一种材质"）。
+    //   改为按路径派生：同文件仍然去重（重复加载安全），不同文件必定不同 id。
+    out.data.materialId = TYPE_HASH(filePath);
+    out.data.name = shader.empty() ? filePath : shader; // name 只用于显示
     out.data.rendererTypeHash = defaultRendererHash;
 
     return true;
@@ -114,7 +122,7 @@ public:
         };
 
         // onComplete（主线程，通过 BackgroundExecutor::DeferToMainThread 延后执行）
-        // 注意：SceneConstructor 场景加载模式下，材质注册由 OnDependenciesLoaded 统一处理，
+        // 注意：SceneTaskOrchestrator 场景加载模式下，材质注册由 OnDependenciesLoaded 统一处理，
         // 此处不调 RegisterMaterial，只做数据解析。
         task.onComplete = [parsed, matMgr, result](bool success) {
             if (!success || !matMgr)

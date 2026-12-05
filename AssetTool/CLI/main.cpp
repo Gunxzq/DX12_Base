@@ -2200,6 +2200,47 @@ static int CommandImportRobot(const std::vector<std::string> &args) {
 }
 
 // ==========================================================================
+// 命令：importani — ANI 母版驱动合并（照搬 GUI 的 MergeFromANI 流程，2026-12-04）
+//
+// 文档 §2.5 定案的权威来源：解析 Script.ani 母版骨架（部件名 + 层级），
+// 绑定矩阵由 **ANI 首帧提取的 HOD** 提供（不依赖同目录 Robo.hod），
+// 随后复用 HOD 合并管线输出 .bone / .dxmesh / hod.json / scene.json。
+// 与 GUI（AssetToolGUI.cpp 的“导入 ANI”按钮）完全同一条代码路径。
+// ==========================================================================
+static int CommandImportANI(const std::vector<std::string> &args) {
+    if (args.size() < 2) {
+        std::cerr << "Usage: AssetTool importani <Script.ani> <output_dir> [--no-lrswap]\n";
+        return 1;
+    }
+
+    std::string aniPath = args[0];
+    std::string outDir = args[1];
+    bool lrSwap = true; // 与 GUI 一致：LR 交换固定开启（骨骼树正确性优先）
+
+    for (size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--no-lrswap")
+            lrSwap = false;
+    }
+
+    std::cout << "[importani] " << aniPath << " → " << outDir << "\n";
+
+    AssetTool::RobotMergeOptions opts;
+    opts.lrSwap = lrSwap;
+
+    auto result = AssetTool::RobotMerger::MergeFromANI(aniPath, outDir, opts);
+    if (!result.success) {
+        std::cerr << "[importani] FAILED: " << result.error << "\n";
+        return 1;
+    }
+
+    std::cout << "[importani] DONE: " << result.partCount << " parts, " << result.vertexCount << " verts, "
+              << result.indexCount << " indices\n";
+    for (const auto &f : result.outputFiles)
+        std::cout << "  → " << f << "\n";
+    return 0;
+}
+
+// ==========================================================================
 // 命令：fbxs2dxmesh — 最终 FBX（Blender 优化后）→ 引擎资产
 //
 // 路线定案（2026-08-01）：引擎资产唯一来源 = Blender 优化后的最终 FBX。
@@ -2360,6 +2401,7 @@ static void PrintUsage(const char *progName) {
     std::cout << "  " << progName << " batch <input_dir> <output_dir>\n";
     std::cout << "      Batch convert all assets in a directory\n\n";
     std::cout << "  " << progName << " importrobot <Robo.hod> <output_dir> [--no-lrswap]\n";
+    std::cout << "  " << progName << " importani <Script.ani> <output_dir> [--no-lrswap]   (ANI 母版驱动，含首帧 HOD 绑定)\n";
     std::cout << "      Import robot: merge .x parts + skeleton → .dxmesh + .bone + hod.json + scene.json\n";
     std::cout << "        --no-lrswap  disable LR bone swap\n\n";
     std::cout << "  " << progName << " fbxs2dxmesh <model.fbx> <output_dir>\n";
@@ -2431,6 +2473,8 @@ int main(int argc, char *argv[]) {
         return CommandBatch(args);
     } else if (command == "importrobot") {
         return CommandImportRobot(args);
+    } else if (command == "importani") {
+        return CommandImportANI(args);
     } else if (command == "fbxs2dxmesh") {
         return CommandFbx2DxMesh(args);
     } else if (command == "anim2clip") {

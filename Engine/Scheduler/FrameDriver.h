@@ -1,5 +1,6 @@
 #pragma once
 #include "RenderPhase.h"
+#include "RenderContext.h" // 渲染上下文（上下文决定剔除 + 各 PASS 开关，2026-12-03）
 #include "Renderer/RHI/Command/CommandList/CommandListPool.h"
 
 #include "TaskExecutor.h"
@@ -101,6 +102,29 @@ public:
     void SetDeviceContext(Renderer::D3D12DeviceContext *deviceContext) { m_deviceContext = deviceContext; }
     void SetGameContext(Boot::GameContext *context) { m_gameContext = context; }
 
+    // ========================================================================
+    // 渲染上下文（2026-12-03 定案）
+    //   上下文决定「剔除」与「各类 PASS」是否开启（不是开关 system 本身）：
+    //     预览 = 只 Opaque(G-buffer) + Lighting + LdrProcess + UI，无剔除、无阴影
+    //     编辑器主场景 / 游戏 = 全开（与改造前行为一致）
+    // ========================================================================
+    void SetRenderContext(RenderContext ctx);
+    RenderContext GetRenderContext() const { return m_renderContext; }
+    bool IsRenderPhaseEnabled(RenderPhase phase) const { return m_contextProfile.Allows(phase); }
+    bool IsCullingEnabled() const { return m_contextProfile.cullingEnabled; }
+    bool IsShadowsEnabled() const { return m_contextProfile.shadowsEnabled; }
+    bool IsBloomEnabled() const { return m_contextProfile.bloomEnabled; }
+
+    // ── 全局管线开关（2026-12-03 定案）──
+    //   有文档 = 整条渲染管线照常运行；没有文档 = 整条不运行。
+    //   **不要**按相位逐段关闸：只跑部分 PASS 会让资源状态/命令分配器生命周期不一致
+    //   （实测 #541 COMMAND_ALLOCATOR_RESET → #921 → 设备移除 → #907 噪声）。
+    //   系统侧守卫方式：模块照常执行，开头 `if (!FrameDriver->IsRenderPipelineActive()) return;`
+    bool IsRenderPipelineActive() const { return m_pipelineActive; }
+    void SetRenderPipelineActive(bool active) { m_pipelineActive = active; }
+    // 注意：这里**不能**叫 GetRenderContextProfile —— 会遮蔽 RenderContext.h 里的同名自由函数
+    const RenderContextProfile &GetActiveContextProfile() const { return m_contextProfile; }
+
     Boot::GameContext *GetGameContext() const { return m_gameContext; }
     Renderer::D3D12DeviceContext *GetDeviceContext() const { return m_deviceContext; }
     Renderer::CommandManager *GetCommandManager() const;
@@ -149,6 +173,12 @@ private:
     // 渲染阶段命令列表收集器（使用 Handle 避免生命周期问题）
     using CmdListHandle = typename Renderer::CommandListPool<D3D12_COMMAND_LIST_TYPE_DIRECT>::Handle;
     std::array<std::vector<CmdListHandle>, static_cast<size_t>(RenderPhase::Count)> m_renderBuckets;
+
+    // 渲染上下文（2026-12-03）：决定剔除与各 PASS 开关；默认 EditorScene = 全开
+    RenderContext m_renderContext = RenderContext::EditorScene;
+    RenderContextProfile m_contextProfile = DX12Engine::Scheduler::GetRenderContextProfile(RenderContext::EditorScene);
+    // 全局管线开关：默认 true（零回归）；Editor 每帧按"是否有文档"设置
+    bool m_pipelineActive = true;
 
     // 帧同步回调
     struct CallbackEntry {

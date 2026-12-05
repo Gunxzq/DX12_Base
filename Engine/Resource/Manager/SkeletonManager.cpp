@@ -1,6 +1,7 @@
 #include "SkeletonManager.h"
 #include "Asset/IO/Loader/SkeletonLoader.h"
 #include "Common/Common.h"
+#include "Core/Vfs.h" // 路径统一解析（虚拟绝对 → 物理）
 #include <algorithm>
 #include <cassert>
 #include <fstream>
@@ -274,8 +275,11 @@ SkeletonHandle SkeletonManager::LoadFromJSON(const std::string &bonePath) {
         return SkeletonHandle::Invalid();
     }
 
+    // 路径解析归属资产管线（2026-12-05）：接受虚拟绝对（/Content/...）或物理绝对，统一转物理
+    const std::string resolvedPath = DX12Engine::Core::Vfs::ResolveFromRoot(bonePath);
+
     SkeletonData data;
-    if (!ParseBoneFile(bonePath, data)) {
+    if (!ParseBoneFile(resolvedPath, data)) {
         return SkeletonHandle::Invalid();
     }
 

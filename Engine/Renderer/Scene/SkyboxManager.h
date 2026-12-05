@@ -18,7 +18,7 @@ namespace DX12Engine::Renderer {
 //   - 渲染系统直接读取 GetXXX() 接口获取数据
 //
 // 使用场景：
-//   运行时：SceneConstructor 完成资源加载后调用 SetSkybox
+//   运行时：SceneTaskOrchestrator 完成资源加载后调用 SetSkybox
 //   开放世界：昼夜/天气系统切换时再次调用 SetSkybox
 //   编辑器：运行时替换天空盒
 // ============================================================================

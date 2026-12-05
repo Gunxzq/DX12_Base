@@ -57,6 +57,9 @@ uint32_t OpaqueRenderItemBuilder::Count(ECS::Registry &registry) {
     // Builder 内部仍做粗筛基础上的精确视锥筛选
     m_cache->ForEachBucket("opaque", [&](Renderer::ShaderType, const RenderSlotCache::Bucket &bucket) {
         for (const RenderSlotCache::Entry *entryPtr : bucket) {
+            // 2026-12-03 崩溃修复：跳过已销毁实体的残留条目（预览文档切换/关闭）
+            if (!entryPtr || !registry.IsValid(entryPtr->entity))
+                continue;
             const auto &entry = *entryPtr;
             // [CullDiag] Builder 消费条目 shaderType/子网格区间必须合法（堆损坏/越界写 → 越界枚举或数量异常）
             assert(static_cast<size_t>(entry.slot.shaderType) < static_cast<size_t>(ShaderType::Count) &&
@@ -82,7 +85,7 @@ uint32_t OpaqueRenderItemBuilder::Count(ECS::Registry &registry) {
 // BuildOpaqueRenderItemIndirect — 间接绘制路径（GPU 驱动剔除 + 阶段二合批）
 //
 // 2026-08-17：产出 CullData[]（剔除输入），不产 InstanceData/RenderItemIndirect——
-// 实例数据由场景级 InstanceDataPool 集中管理（SceneConstructor 创建实体时分配，
+// 实例数据由场景级 InstanceDataPool 集中管理（SceneTaskOrchestrator 创建实体时分配，
 // MeshComponent.instanceDataIndex 查询）；每帧简单上传。暂时不构建 Meshlet。
 // 剔除层（CullingDataStore）只持地址，CS 阶段一剔除 → 阶段二合批构建绘制命令。
 // ========================================================================

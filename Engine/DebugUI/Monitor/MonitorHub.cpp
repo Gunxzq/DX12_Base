@@ -8,9 +8,9 @@
 #include "Renderer/RHI/Command/CommandManager.h"          // 命令池计数（Modules / Resources 页）
 #include "Renderer/RHI/D3D12DeviceContext.h"              // GetCommandManager()
 #include "Resource/GpuResourceManager.h"
-#include "Resource/Manager/AnimationManager.h"            // 活跃动画数（Modules 页）
-#include "Resource/Manager/GeometryResourceManager.h"     // 活跃几何数（Modules 页）
-#include "Resource/Manager/SkeletonManager.h"             // 活跃骨架数（Modules 页）
+#include "Resource/Manager/AnimationManager.h"        // 活跃动画数（Modules 页）
+#include "Resource/Manager/GeometryResourceManager.h" // 活跃几何数（Modules 页）
+#include "Resource/Manager/SkeletonManager.h"         // 活跃骨架数（Modules 页）
 #include "Scheduler/FrameDriver.h"
 
 #include "imgui.h"
@@ -67,31 +67,23 @@ void MonitorHub::Initialize(Boot::GameContext *context) {
     });
 
     // 内置内存源：每个 ring buffer 各自一条曲线（name 来自 frame_resource.json 的键名）
-    if (m_context && m_context->FrameResourceManager) {        auto *frameRes = m_context->FrameResourceManager;
-        std::vector<Renderer::FrameResourceManager::RingBufferStat> bufferStats;
-        frameRes->CollectRingBufferStats(bufferStats);
-        for (const auto &stat : bufferStats) {
-            RegisterMemorySource("RingBuffer:" + stat.name, [frameRes, name = stat.name]() {
-                return frameRes->GetRingBufferUsageBytes(name);
-            });
-        }
-    }
+    //   2026-12-05：改为**幂等懒注册**（`EnsureRingBufferSources`）—— 此前只在 Initialize 里注册一次，
+    //   一旦此刻 FrameResourceManager / 配置尚未就绪，ring buffer 条目就**永远不会**出现在 Memory 页。
+    EnsureRingBufferSources();
 
     // ── 模块统计（Modules 页，2026-12-03：按"尽可能接入模块内容"尽量铺开）──
     //   全部是只读 getter / 计数器；模块想加自己的指标，调 RegisterModuleStat 即可，无需改本文件。
-    RegisterModuleStat("GPU", "Active resources", []() {
-        return static_cast<double>(GpuResourceManager::GetInstance().GetActiveCount());
-    });
-    RegisterModuleStat("GPU", "Tracked MB", []() {
-        return static_cast<double>(GpuResourceManager::GetInstance().GetTotalGpuMemoryUsage()) / (1024.0 * 1024.0);
+    RegisterModuleStat("GPU", "Active resources",
+                       []() { return static_cast<double>(GpuResourceManager::GetInstance().GetActiveCount()); });
+    RegisterModuleStat("GPU", "Tracked KB", []() {
+        return static_cast<double>(GpuResourceManager::GetInstance().GetTotalGpuMemoryUsage()) / 1024.0;
     });
 
     if (m_context) {
         if (m_context->BackgroundExecutor) {
             auto *executor = m_context->BackgroundExecutor;
-            RegisterModuleStat("Async", "Pending tasks", [executor]() {
-                return static_cast<double>(executor->GetPendingCount());
-            });
+            RegisterModuleStat("Async", "Pending tasks",
+                               [executor]() { return static_cast<double>(executor->GetPendingCount()); });
         }
         if (m_context->DeviceContext) {
             auto *deviceContext = m_context->DeviceContext;
@@ -116,21 +108,18 @@ void MonitorHub::Initialize(Boot::GameContext *context) {
         }
         if (m_context->GeometryResourceManager) {
             auto *geometry = m_context->GeometryResourceManager;
-            RegisterModuleStat("Resource", "Geometry active", [geometry]() {
-                return static_cast<double>(geometry->GetActiveCount());
-            });
+            RegisterModuleStat("Resource", "Geometry active",
+                               [geometry]() { return static_cast<double>(geometry->GetActiveCount()); });
         }
         if (m_context->SkeletonMgr) {
             auto *skeleton = m_context->SkeletonMgr;
-            RegisterModuleStat("Resource", "Skeletons active", [skeleton]() {
-                return static_cast<double>(skeleton->GetActiveCount());
-            });
+            RegisterModuleStat("Resource", "Skeletons active",
+                               [skeleton]() { return static_cast<double>(skeleton->GetActiveCount()); });
         }
         if (m_context->AnimationMgr) {
             auto *animation = m_context->AnimationMgr;
-            RegisterModuleStat("Resource", "Animations active", [animation]() {
-                return static_cast<double>(animation->GetActiveCount());
-            });
+            RegisterModuleStat("Resource", "Animations active",
+                               [animation]() { return static_cast<double>(animation->GetActiveCount()); });
         }
     }
 
@@ -160,12 +149,12 @@ void MonitorHub::RegisterPanel() {
         return;
     // 单一窗口 + TabBar 聚合所有 section（容器只排版，不采集数据）
     DebugUIManager::Get().RegisterPanel({.name = "Engine Monitor",
-                                        .group = "Performance",
-                                        .drawFunc = [this](float, uint32_t) { DrawTabs(); },
-                                        .visibleByDefault = true,
-                                        .closable = true,
-                                        .movable = true,
-                                        .collapsible = true});
+                                         .group = "Performance",
+                                         .drawFunc = [this](float, uint32_t) { DrawTabs(); },
+                                         .visibleByDefault = true,
+                                         .closable = true,
+                                         .movable = true,
+                                         .collapsible = true});
     m_panelRegistered = true;
 }
 
@@ -207,10 +196,14 @@ void MonitorHub::OnFrameEnd(float deltaTime) {
     }
 
     // 内存曲线采样（每个分配器各自一条；**不累加总和**——总和口径不可靠，用户定案）
+    //   2026-12-05：单位 MB → **KB**（单条 ring buffer 占用常只有几十~几百 KB，MB 两位小数看不出变化）；
+    //   并在采样前兜底补齐 ring buffer 内存源的注册（见 EnsureRingBufferSources）。
+    if (!m_ringSourcesRegistered)
+        EnsureRingBufferSources();
     for (auto &source : m_memorySources) {
         source.currentBytes = source.query ? source.query() : 0u;
-        const float mb = static_cast<float>(source.currentBytes) / (1024.0f * 1024.0f);
-        source.curve.push_back(mb);
+        const float kb = static_cast<float>(source.currentBytes) / 1024.0f;
+        source.curve.push_back(kb);
         if (source.curve.size() > kMemoryCurveLength)
             source.curve.erase(source.curve.begin());
     }
@@ -260,8 +253,8 @@ void MonitorHub::DrawFrameSection() {
     ImGui::TextUnformatted("Frame time (ms, last 240)");
     if (!m_frameHistory.empty()) {
         const float budget = m_frameMsEma > 0.0f ? 1000.0f / 60.0f : 16.67f;
-        ImGui::PlotLines("##FrameMs", m_frameHistory.data(), static_cast<int>(m_frameHistory.size()), 0,
-                         nullptr, 0.0f, (std::max)(budget * 3.0f, 33.4f), ImVec2(0, 90));
+        ImGui::PlotLines("##FrameMs", m_frameHistory.data(), static_cast<int>(m_frameHistory.size()), 0, nullptr, 0.0f,
+                         (std::max)(budget * 3.0f, 33.4f), ImVec2(0, 90));
         const auto minmax = std::minmax_element(m_frameHistory.begin(), m_frameHistory.end());
         ImGui::Text("min %.2f ms   max %.2f ms   60FPS budget %.2f ms", *minmax.first, *minmax.second, budget);
     }
@@ -315,8 +308,8 @@ void MonitorHub::DrawSystemsSection() {
 
 void MonitorHub::DrawResourcesSection() {
     auto &gpuMgr = GpuResourceManager::GetInstance();
-    const float memMb = static_cast<float>(gpuMgr.GetTotalGpuMemoryUsage()) / (1024.0f * 1024.0f);
-    ImGui::Text("GPU memory (tracked): %.2f MB", memMb);
+    const float memKb = static_cast<float>(gpuMgr.GetTotalGpuMemoryUsage()) / 1024.0f;
+    ImGui::Text("GPU memory (tracked): %.1f KB", memKb);
     ImGui::Text("Active GPU resources: %u", gpuMgr.GetActiveCount());
 
     if (m_context && m_context->BackgroundExecutor) {
@@ -378,6 +371,33 @@ void MonitorHub::RegisterMemorySource(const std::string &name, std::function<uin
     source.query = std::move(queryBytes);
     source.curve.reserve(kMemoryCurveLength);
     m_memorySources.push_back(std::move(source));
+}
+
+// ========================================================================
+// 环形缓冲内存源懒注册（2026-12-05）
+//   `RegisterMemorySource` 本身按名去重（同名只覆盖 query），因此本函数可以反复调用：
+//     · `Initialize()` 里调一次（正常路径，此时 FrameResourceManager 已就绪）；
+//     · 帧末采样时若标志未置位再调（兜底：Bootstrap 顺序变化 / 配置后加载 / 新段创建）。
+//   每个 ring buffer 一条独立曲线，仍旧遵守"各分配器自身占用，**不计算总和**"的定案。
+// ========================================================================
+void MonitorHub::EnsureRingBufferSources() {
+    if (m_ringSourcesRegistered)
+        return;
+    if (!m_context || !m_context->FrameResourceManager)
+        return; // 帧资源未就绪：保留标志，下次再试
+
+    auto *frameRes = m_context->FrameResourceManager;
+    std::vector<Renderer::FrameResourceManager::RingBufferStat> bufferStats;
+    frameRes->CollectRingBufferStats(bufferStats);
+    if (bufferStats.empty())
+        return; // 还没有条目（配置未加载）：下次再试
+
+    for (const auto &stat : bufferStats) {
+        const std::string sourceName = "RingBuffer:" + stat.name;
+        RegisterMemorySource(sourceName,
+                             [frameRes, name = stat.name]() { return frameRes->GetRingBufferUsageBytes(name); });
+    }
+    m_ringSourcesRegistered = true;
 }
 
 void MonitorHub::MergePhaseArray(std::array<std::atomic<uint64_t>, kMaxTickStages> &nanos,
@@ -453,7 +473,8 @@ void MonitorHub::DrawPhasesSection() {
     drawTable("##TickStageTable", m_tickStageStats, m_tickStageNames, kMaxTickStages,
               "Tick 分段（FrameDriver::Tick 内部划分 —— 主口径）");
     drawTable("##TaskPhaseTable", m_taskPhaseStats, m_taskPhaseNames, kMaxTaskPhases, "帧驱动器阶段（TaskPhase）");
-    drawTable("##RenderPhaseTable", m_renderPhaseStats, m_renderPhaseNames, kMaxRenderPhases, "渲染阶段（RenderPhase）");
+    drawTable("##RenderPhaseTable", m_renderPhaseStats, m_renderPhaseNames, kMaxRenderPhases,
+              "渲染阶段（RenderPhase）");
 }
 
 void MonitorHub::DrawMemorySection() {
@@ -461,23 +482,43 @@ void MonitorHub::DrawMemorySection() {
         ImGui::TextUnformatted("(没有注册任何内存分配器)");
         return;
     }
-    ImGui::TextUnformatted("各分配器自身占用（MB）——按定案**不计算总和**");
+    ImGui::TextUnformatted("各分配器自身占用（KB）——按定案**不计算总和**");
+
+    // 环形缓冲容量：与"当前占用"并列显示，用于区分"是分配过大还是回收滞后"
+    //   （2026-12-05 用户要求：Memory 页要能看到 ring buffer 的内存情况）
+    std::vector<Renderer::FrameResourceManager::RingBufferStat> ringStats;
+    if (m_context && m_context->FrameResourceManager)
+        m_context->FrameResourceManager->CollectRingBufferStats(ringStats);
+
     for (auto &source : m_memorySources) {
-        const float currentMb = static_cast<float>(source.currentBytes) / (1024.0f * 1024.0f);
+        const float currentKb = static_cast<float>(source.currentBytes) / 1024.0f;
         ImGui::SeparatorText(source.name.c_str());
-        ImGui::Text("当前: %.2f MB", currentMb);
+        ImGui::Text("当前: %.1f KB", currentKb);
+
+        for (const auto &rs : ringStats) {
+            if (source.name != ("RingBuffer:" + rs.name))
+                continue;
+            const float capKb = static_cast<float>(rs.capacity) / 1024.0f;
+            const float allocKb = static_cast<float>(rs.allocated) / 1024.0f;
+            ImGui::Text("容量: %.1f KB   已分配: %.1f KB%s", capKb, allocKb,
+                        (capKb > 0.0f && allocKb > capKb) ? "（已扩容多段）" : "");
+            break;
+        }
+
         if (source.curve.size() >= 2) {
             const auto minmax = std::minmax_element(source.curve.begin(), source.curve.end());
             const float hi = (std::max)(*minmax.second, 1e-3f);
-            ImGui::PlotLines("##MemCurve", source.curve.data(), static_cast<int>(source.curve.size()), 0, nullptr,
-                             0.0f, hi * 1.15f, ImVec2(0, 60));
-            ImGui::Text("min %.2f   max %.2f MB", *minmax.first, *minmax.second);
+            // 每条曲线独立 ID（源名是代码常量，非语言包文本 → 符合控件 ID 规则）
+            ImGui::PushID(source.name.c_str());
+            ImGui::PlotLines("##MemCurve", source.curve.data(), static_cast<int>(source.curve.size()), 0, nullptr, 0.0f,
+                             hi * 1.15f, ImVec2(0, 60));
+            ImGui::PopID();
+            ImGui::Text("min %.1f   max %.1f KB", *minmax.first, *minmax.second);
         }
     }
 }
 
-void MonitorHub::RegisterModuleStat(const std::string &group, const std::string &name,
-                                    std::function<double()> query) {
+void MonitorHub::RegisterModuleStat(const std::string &group, const std::string &name, std::function<double()> query) {
     for (auto &stat : m_moduleStats) {
         if (stat.group == group && stat.name == name) {
             stat.query = std::move(query);

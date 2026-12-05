@@ -1,5 +1,11 @@
 # 场景文件与资产加载管线
 
+> **状态（2026-12-05，以代码为准）**：
+> ① 本文中的 `SceneConstructor` 即现在的 **`SceneTaskOrchestrator`**（历史更名，后文不再逐个改）；
+> ② 装配（原 `ConstructEntities`）已不在编排器内，现由消费者 **`SceneEditor::ConstructEntity`** 实现；
+> ③ 场景文件的双击打开已统一走 `DocumentOpenService`（`SceneEditor` 注册 `.scene` / `.json` handler），
+>    不再由 `AssetBrowser` 解析/编排 —— 见 `../editor/FileOpenAndSessionRouting.md` R9。
+
 ## 概述
 
 将硬编码的场景创建（`GameWorld::CreateTerrain()` 等）替换为统一的场景文件 + 通用加载管线。场景文件定义"需要哪些资产"和"如何构建 ECS"，**场景编辑器**在此基础上得以存在。
@@ -100,7 +106,7 @@ JSON 格式，扁平化存储，实体间的关系通过 ID 引用表达（`rela
 |:-----|:------|:------|
 | `version` | uint32 | 场景格式版本 |
 | `metadata` | object | 场景元数据（名称、描述） |
-| `baseURL` | string | 依赖路径前缀 |
+| `baseURL` | string | 场景内引用的前缀，按**虚拟目录**解析（相对虚拟根 = 项目根），如 `Content/City`。缺省时以场景文件所在目录为基准（文件自描述）。解析三规则见 `Docs/architecture/assets/AssetPathResolution.md` |
 | `sceneEnvironment` | object | **管理器全局数据**（环境光、天空盒等，不进入 ECS Registry）。区别于 `entities`（ECS 实体数据），见下方 §1.1.1 |
 | `dependencies` | object | 外部资产依赖 |
 | `materials` | object | 内联材质定义 |
@@ -540,6 +546,10 @@ JSON 文件（$schema + 键顺序 + hash）
 
 **校验方法**：`Schemas/scene.schema.json`（顶层 required = `version` / `entities`）+ JSON 合法性 +
 按各文件自己的 `baseURL` 解析 `dependencies`/`materials` 里的 `*.dxmesh` / `*.dds` 引用是否存在。
+
+> **2026-12-05 路径标准**：引用统一写成**虚拟绝对路径**（`/Content/...`）后，校验不再需要 baseURL 参与
+> ——`/Content/x` 直接对应 `{项目根}/Content/x`。相对写法仍然有效（相对 `baseURL`，缺省相对场景文件目录），
+> 加载时由 `SceneLoader` 归一化为虚拟绝对。工具脚本可用 `scripts/migrate_paths_to_vfs.mjs` 检查/迁移。
 
 | 文件 | 结构 | 引用 | 处置 |
 |:--|:--|:--|:--|

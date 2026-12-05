@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Renderer/FrameResources/Struct/FrameResourceTypes.h"
-#include "Resource/Struct/GeometryHandle.h"
+#include "Renderer/RenderItemBuilder/RenderItemCommon.h"
 #include <DirectXMath.h>
 #include <d3d12.h>
 
@@ -9,22 +9,13 @@ namespace DX12Engine::Renderer {
 
 // ============================================================================
 // 蒙皮渲染项 — 走独立 SkinnedRenderer，带骨骼缓冲区地址
+// §4.2a 组合约束：公共字段在 RenderItemCommon，差异字段（boneBufferAddress）留在本类型
 // ============================================================================
-struct SkinnedRenderItem {
+struct SkinnedRenderItem : RenderItemCommon {
 
-    Resource::GeometryHandle geometryHandle;
-    uint32_t materialIndex;
-    D3D12_GPU_VIRTUAL_ADDRESS instanceBuffer;    // InstanceData 数组 GPU 地址
-    D3D12_GPU_VIRTUAL_ADDRESS boneBufferAddress; // 骨骼矩阵 GPU 地址
-    uint32_t instanceCount;                      // 实例数量（单物体=1）
-    uint32_t indexCount = 0;                     // 子集索引数量（非完整 mesh 的索引数）
-    uint32_t startIndex = 0;                     // 索引起始偏移（子网格）
-    int32_t startVertex = 0;                     // 顶点起始偏移（子网格）
-    uint32_t tempSlot = UINT32_MAX;              // 临时 InstanceData 槽位索引（FrameSync 解析）
+    D3D12_GPU_VIRTUAL_ADDRESS boneBufferAddress = 0; // 骨骼矩阵 GPU 地址（差异字段）
 
-    bool IsValid() const {
-        return geometryHandle.IsValid() && instanceCount > 0;
-    }
+    bool IsValid() const { return geometryHandle.IsValid() && instanceCount > 0; }
 
     static SkinnedRenderItem Create(Resource::GeometryHandle geometry, uint32_t materialIdx,
                                     D3D12_GPU_VIRTUAL_ADDRESS instBuffer, D3D12_GPU_VIRTUAL_ADDRESS boneBufferAddr,

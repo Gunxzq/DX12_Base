@@ -1,6 +1,6 @@
 #include "AssetLoader.h"
+#include "Core/Vfs.h" // 路径统一解析（虚拟根 = 项目根）
 #include "Logger/Logger.h"
-#include <filesystem>
 #include <fstream>
 
 namespace DX12Engine::Resource {
@@ -10,21 +10,20 @@ AssetLoader &AssetLoader::GetInstance() {
     return instance;
 }
 
-void AssetLoader::Initialize(const std::string &contentRoot) {
-    m_contentRoot = contentRoot;
-}
-
-// 将相对路径解析为基于 ContentRoot 的完整路径
-// 调用方传入的是相对 Content 的路径，如 "Textures/bricks.dds"
-static std::wstring ResolveAssetPath(const std::wstring &path, const std::string &contentRoot) {
-    if (std::filesystem::path(path).is_absolute())
+// 将调用方路径解析为物理绝对路径（2026-12-05：改走 Core::Vfs，虚拟根 = 项目根）
+//   调用方传入的是"相对虚拟根"的路径，如 "Content/Textures/bricks.dds"；绝对路径原样归一化。
+static std::wstring ResolveAssetPath(const std::wstring &path) {
+    const std::string narrow(path.begin(), path.end()); // 资产路径为 ASCII
+    const std::string resolved = DX12Engine::Core::Vfs::ResolveFromRoot(narrow);
+    if (resolved.empty())
         return path;
-    return (std::filesystem::path(contentRoot) / path.c_str()).wstring();
+    return std::wstring(resolved.begin(), resolved.end());
 }
 
 bool AssetLoader::LoadTextureFromFile(const std::wstring &path, DDSTextureInfo &outInfo) {
-    std::wstring fullPath = ResolveAssetPath(path, m_contentRoot);
-    Logger::Logger::GetInstance()->Info("[AssetLoader] Loading texture: {}", std::string(fullPath.begin(), fullPath.end()));
+    std::wstring fullPath = ResolveAssetPath(path);
+    Logger::Logger::GetInstance()->Info("[AssetLoader] Loading texture: {}",
+                                        std::string(fullPath.begin(), fullPath.end()));
     // 1. 打开文件
     std::ifstream file(fullPath, std::ios::binary | std::ios::ate);
     if (!file.is_open()) {
@@ -57,7 +56,7 @@ bool AssetLoader::LoadTextureFromMemory(const uint8_t *data, size_t dataSize, DD
 
 bool AssetLoader::LoadTerrainFromFile(const std::wstring &path, float width, float depth, float maxHeight,
                                       uint32_t segments, TerrainMeshData &outMesh) {
-    std::wstring fullPath = ResolveAssetPath(path, m_contentRoot);
+    std::wstring fullPath = ResolveAssetPath(path);
     std::ifstream file(fullPath, std::ios::binary | std::ios::ate);
     if (!file.is_open()) {
         ErrorReporter::Report("AssetLoader: Failed to open terrain file");

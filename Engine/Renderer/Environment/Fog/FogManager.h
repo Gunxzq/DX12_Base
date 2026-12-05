@@ -100,6 +100,14 @@ public:
     }
     float GetSurfaceWetness() const { return m_surfaceWetness; }
 
+    /// 积水阈值（2026-12-03 P2-1）：写入雾常量 `SurfaceParams.z`，供 `lighting.hlsl` 的
+    ///   `smoothstep(gFog.SurfaceParams.z, gFog.SurfaceParams.z + 0.12, noise)` 使用（越大积水越少）。
+    ///   数据主权在 `WeatherManager`（随场景 `sceneEnvironment.weather.puddleThreshold` 保存）。
+    void SetPuddleThreshold(float t) {
+        m_puddleThreshold = t < 0.0f ? 0.0f : (t > 0.95f ? 0.95f : t);
+    }
+    float GetPuddleThreshold() const { return m_puddleThreshold; }
+
     /// 闪电闪光倍率（2026-12-03）：写入 `SurfaceParams.y`（>1 时雾色/太阳散射短暂提亮）。
     ///   由 `WeatherManager::TickLightning` 提供。
     void SetLightningFlash(float factor) {
@@ -122,7 +130,8 @@ private:
     DirectX::XMFLOAT3 m_sunDir = {0.0f, -1.0f, 0.0f};
     DirectX::XMFLOAT3 m_sunColor = {1.0f, 0.98f, 0.95f};
     DirectX::XMFLOAT3 m_cameraPos = {0.0f, 0.0f, 0.0f};
-    float m_surfaceWetness = 0.0f; // 地表湿润度（写入 FogConstants.CameraPos.w，供 lighting.hlsl 用）
+    float m_surfaceWetness = 0.0f; // 地表湿润度（SurfaceParams.x，供 lighting.hlsl 用）
+    float m_puddleThreshold = 0.52f; // 积水阈值（SurfaceParams.z）
     float m_lightningFlash = 1.0f; // 闪电闪光倍率（写入 SunDirection.w，供雾色/散射提亮）
     float m_time = 0.0f;           // 贴地水雾的噪声滚动时间（秒）
     float m_lastDeltaTime = 0.0f;  // 上一帧 dt（时间平滑用）

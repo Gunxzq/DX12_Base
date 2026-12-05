@@ -89,8 +89,8 @@ void SpatialHashGrid::CellRangeForBounds(const Math::BoundingAABB &b, int &minX,
 // 构建与更新（双轨制）
 // ========================================================================
 
-void SpatialHashGrid::AddEntity(ECS::Entity entity, const Math::BoundingAABB &worldBounds, uint64_t sceneId,
-                                float cullDistance, bool forceVisible) {
+void SpatialHashGrid::AddEntity(ECS::Entity entity, const Math::BoundingAABB &worldBounds, float cullDistance,
+                                bool forceVisible) {
     if (!m_initialized)
         return;
     // 动态范围扩展（2026-08-09 修复绘制错乱根因）：实体超出当前 worldSize 覆盖（±worldSize/2）→
@@ -113,7 +113,7 @@ void SpatialHashGrid::AddEntity(ECS::Entity entity, const Math::BoundingAABB &wo
             if (seen.insert(static_cast<uint64_t>(fe.entity)).second)
                 all.push_back(fe);
         // 中心化：按全部实体包围盒范围计算世界中心（含本实体——先并入 all 再算中心）
-        all.push_back({entity, worldBounds, sceneId});
+        all.push_back({entity, worldBounds});
         seen.insert(static_cast<uint64_t>(entity));
         float cMinX = 1e30f, cMaxX = -1e30f, cMinY = 1e30f, cMaxY = -1e30f, cMinZ = 1e30f, cMaxZ = -1e30f;
         for (const auto &e : all) {
@@ -154,7 +154,6 @@ void SpatialHashGrid::AddEntity(ECS::Entity entity, const Math::BoundingAABB &wo
             Renderer::CulledSet::Entry fe;
             fe.entity = entity;
             fe.worldBounds = worldBounds;
-            fe.sceneId = sceneId;
             m_forceVisibleEntities.push_back(std::move(fe));
         }
         return;
@@ -177,13 +176,11 @@ void SpatialHashGrid::AddEntity(ECS::Entity entity, const Math::BoundingAABB &wo
         Renderer::CulledSet::Entry fe;
         fe.entity = entity;
         fe.worldBounds = worldBounds;
-        fe.sceneId = sceneId;
         m_forceVisibleEntities.push_back(std::move(fe));
     }
     Renderer::CulledSet::Entry entry;
     entry.entity = entity;
     entry.worldBounds = worldBounds;
-    entry.sceneId = sceneId;
     // 实体入其 worldBounds 覆盖的所有格子（保守，防误删——吸取八叉树节点 AABB 误剪教训）
     InsertEntry(entry);
 }
@@ -201,6 +198,12 @@ void SpatialHashGrid::RemoveEntity(ECS::Entity entity) {
 void SpatialHashGrid::Clear() {
     m_cells.clear();
     m_cullDistances.clear();
+    // 2026-12-03（每场景独立 World/Registry 的防护）：entity ID 在不同 Registry 间**会重复**，
+    //   下面两张表都以 ECS::Entity 为键，若沿用到新场景，旧实体留下的 stamp 会与新实体撞号
+    //   （uint32 stamp 回绕时 == 当前 m_frustumStamp → 被误判"本帧已查询"而永久跳过；
+    //    m_boundsStamps 同理影响包围盒 dedup）。换场景/重建索引时必须一并清空。
+    m_queryStamps.clear();
+    m_boundsStamps.clear();
 }
 
 void SpatialHashGrid::Build(const std::vector<Renderer::CulledSet::Entry> &entities) {
@@ -275,7 +278,7 @@ void SpatialHashGrid::Build(const std::vector<Renderer::CulledSet::Entry> &entit
 
 void SpatialHashGrid::SetEntityCullData(const Renderer::CulledSet::Entry &entry, float cullDistance,
                                         bool forceVisible) {
-    // 双轨制（2026-08-10）：Build 批量入格只承载空间位置（Entry = entity/bounds/sceneId），
+    // 双轨制（2026-08-10）：Build 批量入格只承载空间位置（Entry = entity/bounds），
     // cullDistance（@CullFar 拒远）与 forceVisible（绕过剔除）由 Build 后补录，语义与 AddEntity 一致。
     m_cullDistances[entry.entity] = cullDistance;
     if (forceVisible)
@@ -442,7 +445,7 @@ void SpatialHashGrid::QueryFrustum(const Renderer::Frustum &frustum, Renderer::C
             if (stamp == m_frustumStamp)
                 continue; // 跨块已处理（实体入多格）
             stamp = m_frustumStamp;
-            outSet.Add(entry.entity, entry.worldBounds, entry.sceneId);
+            outSet.Add(entry.entity, entry.worldBounds);
         }
     }
     // 强制可见实体（BlockComponent.forceVisible——绕过剔除系统，始终进入候选集）
@@ -451,7 +454,7 @@ void SpatialHashGrid::QueryFrustum(const Renderer::Frustum &frustum, Renderer::C
         if (stamp == m_frustumStamp)
             continue;
         stamp = m_frustumStamp;
-        outSet.Add(fe.entity, fe.worldBounds, fe.sceneId);
+        outSet.Add(fe.entity, fe.worldBounds);
     }
 }
 
@@ -599,7 +602,7 @@ void SpatialHashGrid::QueryFrustumInternal(const Renderer::Frustum &frustum, Ren
                             if (stamp == m_frustumStamp)
                                 continue; // 已被其他视锥并入（跨视锥去重）
                             stamp = m_frustumStamp;
-                            outSet.Add(entry.entity, entry.worldBounds, entry.sceneId);
+                            outSet.Add(entry.entity, entry.worldBounds);
                         } else {
                         }
                     }
@@ -630,7 +633,7 @@ void SpatialHashGrid::QueryAllFrustums(Renderer::CulledSet &outSet, const Direct
         if (stamp == m_frustumStamp)
             continue;
         stamp = m_frustumStamp;
-        outSet.Add(fe.entity, fe.worldBounds, fe.sceneId);
+        outSet.Add(fe.entity, fe.worldBounds);
     }
 }
 
@@ -730,14 +733,14 @@ void SpatialHashGrid::QueryAllFrustumsChunk(Renderer::CulledSet &outSet, const D
                         }
                         const Math::BoundingSphere s{entry.worldBounds.GetCenter(), entry.worldBounds.GetRadius()};
                         if (FrustumCullSphere(s, frustum))
-                            outSet.Add(entry.entity, entry.worldBounds, entry.sceneId);
+                            outSet.Add(entry.entity, entry.worldBounds);
                     }
                 }
     }
     // 强制可见实体（BlockComponent.forceVisible——仅 chunk 0 附加避免重复，合并去重兜底）
     if (chunkIndex == 0) {
         for (const auto &fe : m_forceVisibleEntities)
-            outSet.Add(fe.entity, fe.worldBounds, fe.sceneId);
+            outSet.Add(fe.entity, fe.worldBounds);
     }
 }
 
@@ -841,14 +844,14 @@ void SpatialHashGrid::QueryFrustumChunk(const Renderer::Frustum &frustum, Render
                     {
                         const Math::BoundingSphere s{entry.worldBounds.GetCenter(), entry.worldBounds.GetRadius()};
                         if (FrustumCullSphere(s, frustum))
-                            outSet.Add(entry.entity, entry.worldBounds, entry.sceneId);
+                            outSet.Add(entry.entity, entry.worldBounds);
                     }
                 }
             }
     // 强制可见实体（BlockComponent.forceVisible——绕过剔除系统，仅 chunk 0 附加避免重复，合并去重兜底）
     if (chunkIndex == 0) {
         for (const auto &fe : m_forceVisibleEntities)
-            outSet.Add(fe.entity, fe.worldBounds, fe.sceneId);
+            outSet.Add(fe.entity, fe.worldBounds);
     }
 }
 

@@ -335,6 +335,10 @@ void RainRenderer::Draw(CommandList &cmdList) {
     if (count == 0)
         return;
     // 4 顶点 → TRIANGLESTRIP 四边形；顶点位置由 SV_VertexID 生成，无 VB/IB
+    // 2026-12-03 修复（#219 COMMAND_LIST_DRAW_INVALID_PRIMITIVETOPOLOGY）：拓扑是**命令列表状态**，
+    //   本渲染器此前依赖"上一条命令遗留的拓扑"（常被 SSR/Lighting 设为 TRIANGLESTRIP），
+    //   一旦新命令列表/前置阶段没设过就报 D3D_PRIMITIVE_TOPOLOGY_UNDEFINED → 必须显式设置。
+    cmdList.Get()->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     cmdList.Get()->DrawInstanced(4, count, 0, 0);
 }
 
@@ -344,6 +348,8 @@ void RainRenderer::DrawLensDrops(CommandList &cmdList) {
     if (!IsReady() || !m_lensPso || !m_params.enabled || !m_lens.enabled || m_lens.count == 0)
         return;
     cmdList.Get()->SetPipelineState(m_lensPso.Get());
+    // 拓扑是命令列表状态：4 顶点四边形（SV_VertexID 生成）必须显式设 TRIANGLESTRIP
+    cmdList.Get()->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     cmdList.Get()->DrawInstanced(4, m_lens.count, 0, 0);
 }
 
@@ -354,6 +360,8 @@ void RainRenderer::DrawWetLensOverlay(CommandList &cmdList) {
     if (m_lens.vignette <= 0.001f)
         return;
     cmdList.Get()->SetPipelineState(m_vignettePso.Get());
+    // 同上：全屏 quad 的 4 顶点 → TRIANGLESTRIP（不依赖上一条命令遗留的拓扑）
+    cmdList.Get()->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     cmdList.Get()->DrawInstanced(4, 1, 0, 0);
 }
 

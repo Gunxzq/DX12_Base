@@ -1,5 +1,6 @@
 #include "Background/MeshLoadTask.h"
 #include "Common/Common.h"
+#include "Core/Vfs.h" // 缓存身份 = 虚拟绝对路径
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Resource/AssetManager/AssetManager.h"
 
@@ -47,7 +48,7 @@ uint32_t AssetManager::LoadMeshImpl(const std::string &path, AssetCallback onCom
         res.success = result->success;
         if (result->success)
             res.geometryHandle = result->geometryHandle;
-        m_cache[*sharedPath] = res;
+        m_cache[Core::Vfs::ToVirtual(*sharedPath)] = res; // 缓存身份 = 虚拟绝对路径（与描述文件一致）
         if (callback)
             callback(res);
     };

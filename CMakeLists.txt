@@ -110,6 +110,7 @@ file(GLOB_RECURSE CORE_SOURCES
     "${ENGINE_DIR}/Framework/*.cpp" "${ENGINE_DIR}/Framework/*.h"
     "${ENGINE_DIR}/Logger/*.cpp"    "${ENGINE_DIR}/Logger/*.h"
     "${ENGINE_DIR}/Math/*.cpp"      "${ENGINE_DIR}/Math/*.h"
+    "${ENGINE_DIR}/Physics/*.cpp"   "${ENGINE_DIR}/Physics/*.h"
     "${ENGINE_DIR}/Platform/*.cpp"  "${ENGINE_DIR}/Platform/*.h"
     "${ENGINE_DIR}/Scene/*.cpp"     "${ENGINE_DIR}/Scene/*.h"
     "${ENGINE_DIR}/Scheduler/*.cpp" "${ENGINE_DIR}/Scheduler/*.h"
@@ -386,8 +387,12 @@ file(GLOB_RECURSE EDITORLIB_SOURCES
 
 # 显式添加新文件（GLOB_RECURSE 在 configure 时求值，新增文件需手动加入直到下次 reconfigure）
 list(APPEND EDITORLIB_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Core/SessionRegistry.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Core/DocumentOpenService.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Properties/Editors/TransformEditor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Properties/Editors/LightEditor.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Properties/Editors/SkinnedEditor.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Properties/Editors/RenderSlotEditor.cpp"
 )
 
 add_library(DX12EditorLib STATIC ${EDITORLIB_SOURCES})

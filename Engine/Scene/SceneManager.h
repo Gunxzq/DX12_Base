@@ -86,6 +86,11 @@ public:
     /// 初始化（绑定 World 实例；同时创建 RenderScene 渲染上下文）
     virtual void Initialize(ECS::World *world);
 
+    /// 重新绑定 World（2026-12-03 每场景独立 World/Registry 的接口）。
+    ///   **当前暂未启用**：该改造在现场暴露回归（多出默认场景 Tab / 切换后渲染不出内容 / 多次切换闪退），
+    ///   已回到"单 World + SceneId 过滤"基线。保留实现供后续分阶段重试，**不要在未验证前重新接入**。
+    void SetWorld(ECS::World *world);
+
     /// 销毁，清理所有实体
     virtual void Shutdown();
 

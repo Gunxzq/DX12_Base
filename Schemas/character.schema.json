@@ -1,0 +1,157 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "$id": "https://dx12engine.dev/schemas/character.schema.json",
+    "title": "Character File",
+    "description": "角色复合资产（.character）格式定义。一个角色 = 网格 + 骨架 + 材质槽 + 可选动画剪辑，解析后由 CharacterTaskOrchestrator 合成为单个实体（Mesh + RenderSlot(skinned) + Skinned）。\n\n【路径解析·文件自描述】本文件内部的全部路径（mesh.geometry / skeleton / materials[].textures / materialPaths / clips）一律**相对本 .character 文件自身所在目录**解析；以 '/' 开头则表示虚拟绝对路径（相对虚拟根，本项目虚拟根 = 项目根）。实现见 Engine/Core/Vfs.h。",
+    "type": "object",
+    "required": ["mesh", "skeleton"],
+
+    "properties": {
+        "version": {
+            "description": "角色资产格式版本号",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2
+        },
+        "name": {
+            "description": "角色显示名（可选；缺省用网格名）",
+            "type": "string"
+        },
+        "mesh": {
+            "description": "网格引用。字符串形式 = 只给几何路径；对象形式可额外带材质槽顺序与阴影开关。路径相对本文件所在目录。",
+            "oneOf": [
+                {
+                    "type": "string",
+                    "description": "几何路径，如 \"kd-03.dxmesh\""
+                },
+                { "$ref": "#/definitions/MeshRef" }
+            ]
+        },
+        "skeleton": {
+            "description": "骨架文件路径（必填），如 \"kd-03.bone\"。相对本文件所在目录。",
+            "type": "string",
+            "minLength": 1
+        },
+        "materials": {
+            "description": "材质定义。两种写法：A) 对象 map（推荐）——键与 mesh.materials 的名字对应，值为内联材质定义，不产生 .mat 文件 IO；B) 数组（旧写法）——元素为 .mat 路径，按 slot 顺序加载。",
+            "oneOf": [
+                {
+                    "type": "array",
+                    "description": "旧写法：[ \"*.mat\", ... ]，与子网格按序对应",
+                    "items": { "type": "string" }
+                },
+                {
+                    "type": "object",
+                    "description": "内联写法：材质键 → 内联材质定义",
+                    "additionalProperties": { "$ref": "#/definitions/InlineMaterial" }
+                }
+            ]
+        },
+        "materialPaths": {
+            "description": "旧写法兼容字段：当 materials 为对象但实际写的是材质路径列表时使用",
+            "type": "array",
+            "items": { "type": "string" }
+        },
+        "clips": {
+            "description": "动画剪辑表（可选）：剪辑名 → .anim 路径，相对本文件所在目录",
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+        },
+        "defaultClip": {
+            "description": "默认剪辑名（可选；必须是 clips 的键）",
+            "type": "string"
+        }
+    },
+
+    "definitions": {
+        "MeshRef": {
+            "type": "object",
+            "required": ["geometry"],
+            "properties": {
+                "geometry": {
+                    "description": "几何路径，如 \"kd-03.dxmesh\"。相对本文件所在目录。",
+                    "type": "string",
+                    "minLength": 1
+                },
+                "materials": {
+                    "description": "材质槽名字数组，顺序与子网格一一对应（槽位 i ↔ 子网格 i）",
+                    "type": "array",
+                    "items": { "type": "string" }
+                },
+                "receivesShadow": {
+                    "description": "是否接收阴影（缺省 true）",
+                    "type": "boolean"
+                },
+                "castsShadow": {
+                    "description": "是否投射阴影（缺省 true）",
+                    "type": "boolean"
+                }
+            },
+            "additionalProperties": false
+        },
+        "InlineMaterial": {
+            "description": "内联材质定义（与 .mat / scene.json 的 MaterialDesc 同构）",
+            "type": "object",
+            "required": ["shader"],
+            "properties": {
+                "shader": {
+                    "description": "着色器路由标识，如 \"PBR/Standard\"",
+                    "type": "string"
+                },
+                "params": { "$ref": "#/definitions/MaterialParams" },
+                "textures": { "$ref": "#/definitions/MaterialTextures" },
+                "extraParams": {
+                    "description": "自定义扩展参数（原样透传到着色器）",
+                    "type": "object"
+                },
+                "hash": {
+                    "description": "材质内容 hash（工具链填充，加载时可为空）",
+                    "type": "string"
+                }
+            },
+            "additionalProperties": false
+        },
+        "MaterialParams": {
+            "description": "PBR 值类型参数（缺省值见 Engine/Asset/Definitions/Material/MaterialDesc.h）",
+            "type": "object",
+            "properties": {
+                "baseColor": {
+                    "description": "基础色 RGBA，4 个分量",
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 4,
+                    "maxItems": 4
+                },
+                "emissive": {
+                    "description": "自发光 RGBA，4 个分量",
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 4,
+                    "maxItems": 4
+                },
+                "metallic": { "type": "number", "minimum": 0, "maximum": 1 },
+                "roughness": { "type": "number", "minimum": 0, "maximum": 1 },
+                "ao": { "type": "number", "minimum": 0, "maximum": 1 },
+                "alphaCutoff": {
+                    "description": "Alpha 裁剪阈值（0 = 不裁剪）",
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                }
+            },
+            "additionalProperties": false
+        },
+        "MaterialTextures": {
+            "description": "纹理槽引用（路径相对本 .character 文件所在目录；以 '/' 开头 = 虚拟绝对路径）",
+            "type": "object",
+            "properties": {
+                "baseColor": { "type": "string" },
+                "normal": { "type": "string" },
+                "metallicRoughness": { "type": "string" },
+                "ao": { "type": "string" },
+                "emissive": { "type": "string" }
+            },
+            "additionalProperties": false
+        }
+    }
+}

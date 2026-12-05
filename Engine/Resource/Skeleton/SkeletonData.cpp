@@ -129,4 +129,37 @@ void SkeletonData::GetFinalTransforms(const std::string &clipName, float timePos
     }
 }
 
+// ============================================================================
+// 用独立剪辑资产（ClipHandle → AnimationClip）采样最终骨骼矩阵
+//   与 SkeletonData::GetFinalTransforms 同一套数学，只是剪辑来源改为 .anim 资产
+// ============================================================================
+void ComputeFinalTransformsWithClip(const SkeletonData &skeleton, const AnimationClip &clip, float timePos,
+                                    std::vector<DirectX::XMFLOAT4X4> &outFinalTransforms) {
+    const uint32_t numBones = skeleton.BoneCount();
+    outFinalTransforms.resize(numBones);
+    if (numBones == 0)
+        return;
+
+    // 1) 每骨骼局部变换（clip 插值；缺通道回退恒等）
+    std::vector<DirectX::XMFLOAT4X4> toParent(numBones);
+    clip.Interpolate(timePos, toParent);
+
+    // 2) 到根空间（toRoot = toParent × parentToRoot）
+    std::vector<DirectX::XMFLOAT4X4> toRoot(numBones);
+    toRoot[0] = toParent[0];
+    for (uint32_t i = 1; i < numBones; ++i) {
+        XMMATRIX local = XMLoadFloat4x4(&toParent[i]);
+        const int parent = skeleton.BoneHierarchy[i];
+        XMMATRIX parentToRoot = XMLoadFloat4x4(&toRoot[(parent >= 0) ? static_cast<size_t>(parent) : 0]);
+        XMStoreFloat4x4(&toRoot[i], XMMatrixMultiply(local, parentToRoot));
+    }
+
+    // 3) 偏移 × toRoot，转置后供 GPU
+    for (uint32_t i = 0; i < numBones; ++i) {
+        XMMATRIX offset = XMLoadFloat4x4(&skeleton.BoneOffsets[i]);
+        XMMATRIX root = XMLoadFloat4x4(&toRoot[i]);
+        XMStoreFloat4x4(&outFinalTransforms[i], XMMatrixTranspose(XMMatrixMultiply(offset, root)));
+    }
+}
+
 } // namespace DX12Engine::Resource

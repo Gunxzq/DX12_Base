@@ -133,13 +133,15 @@ float4 PS(QuadOut pin) : SV_Target
             // ── 积水遮罩（Puddles，2026-12-03）──
             //   程序化：世界 XZ 两层噪声混合 → smoothstep 阈值化成"成片水洼"（不是均匀湿润）。
             //   水洼区：roughness 压到镜面级、去金属感、albedo 更暗更青（水色）；涟漪幅度随后放大。
-            //   无需纹理资产；尺度/阈值用常量（后续若需要可升到 FogParams 空闲字段或 weather 配置）。
+            //   无需纹理资产；斑块尺度用常量，**阈值来自雾常量 `SurfaceParams.z`**
+            //   （2026-12-03 P2-1：由 `sceneEnvironment.weather.puddleThreshold` 驱动，越大积水越少）。
             float puddle = 0.0f;
             {
                 const float2 pp = worldPos.xz * 0.11f; // 斑块尺度：约 9 米一片
                 const float pn =
                     FogValueNoise(pp) * 0.65f + FogValueNoise(pp * 2.7f + float2(13.7f, 7.3f)) * 0.35f;
-                puddle = smoothstep(0.52f, 0.64f, pn) * w;
+                const float lo = gFog.SurfaceParams.z; // 积水阈值（WeatherManager → FogManager）
+                puddle = smoothstep(lo, lo + 0.12f, pn) * w;
                 if (puddle > 0.001f)
                 {
                     roughness = lerp(roughness, 0.015f, puddle);

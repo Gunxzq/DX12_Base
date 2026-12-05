@@ -68,7 +68,7 @@ void FogManager::Update(uint64_t submitFence, uint64_t completedFence) {
     m_constants.CameraPos = {m_cameraPos.x, m_cameraPos.y, m_cameraPos.z, 0.0f};
     m_constants.SunDirection = {m_sunDir.x, m_sunDir.y, m_sunDir.z, 0.0f};
     // 大气表面参数（2026-12-03 显式字段，取代此前把湿润度/闪电倍率塞进 CameraPos.w / SunDirection.w 的借通道）
-    m_constants.SurfaceParams = {m_surfaceWetness, m_lightningFlash, 0.0f, 0.0f};
+    m_constants.SurfaceParams = {m_surfaceWetness, m_lightningFlash, m_puddleThreshold, 0.0f};
     // 贴地水雾：y = 0 表示关闭（着色器据此早退）；w = 噪声滚动时间
     m_constants.MistParams = {m_params.mistHeight, m_params.mistEnabled ? m_params.mistDensity : 0.0f,
                               m_params.mistNoiseScale, m_time};

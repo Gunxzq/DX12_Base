@@ -356,6 +356,7 @@ FrameDriver 已有 `ExecutePhase(TaskPhase::PreCulling)`，且剔除结果天然
 > - ❌ 禁止场景加载/重建路径逐实体 `AddEntity`（O(N²) 扩容卡死，2026-08-09 事故）；
 > - ✅ 场景加载必须收集全部 `CulledSet::Entry` → 一次 `Build()`；剔除元数据（`cullDistance` @CullFar / `forceVisible`）由 `SetEntityCullData` 在 Build 后补录（语义与 AddEntity 一致）；
 > - ✅ Game 端无空间索引管线时用 `RenderSlotCache::DispatchAll` 全量兜底（粗筛=全量，Builder 内部精筛），不依赖 Octree；
+>   - **2026-12-05 状态更新**：Editor 侧已收敛为"剔除关闭 = **恒真可见集合（identity cull）**"——`EditorOctreeCulling` 在 `!IsCullingEnabled()` 时直接产出恒真 `CulledSet`（R1 口径：块父 + 普通实体，成员由 `m_blockExpanded` 展开；**不建格不查询**），`BuilderUpload` 恒走 `Dispatch`，`DispatchAll` 旁路已从 Editor 退场（含"关闭剔除时 `m_octreeCoarse` 残留陈旧候选集"的隐患一并修掉）。上面这条 Game 端兜底口径**仍然成立**（Game 暂留，待其自身可见集合生产者落地后删除）。详见 `../rendering/RenderPipelineSpecification.md §3.2` 的 2026-12-05 注记。
 > - ✅ `AddEntity` 仅限运行时动态添加，扩容带 worldSize 上限 + NaN/Inf 防御 + 相对 worldCenter 基准。
 >
 > **实现**（2026-08-10 落地）：`OctreeSystem::Build` 两阶段化 + `SetEntityCullData`；`Editor.cpp` `EditorOctreeCulling` 重建改收集后一次 `Build()`（块实体 clusterBounds + 散实体 worldBounds 均收进 Entry 列表）。

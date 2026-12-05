@@ -1,11 +1,57 @@
 #include "SceneLoader.h"
 #include "Asset/Definitions/Scene/DxSceneFormat.h" // DxScene 二进制格式（.scene——DXSCENE 魔数 + Header + SOA）
 #include "Common/Common.h"
+#include "Core/Vfs.h" // 容器内引用展开（虚拟路径 + 挂载表）
 #include "Resource/Utils/HashUtils.h"
 #include <cstring> // std::memcmp（DxScene 魔数检查）
 #include <fstream>
 
 namespace DX12Engine::Resource {
+
+namespace {
+
+/// 把场景容器内的引用展开成绝对路径（2026-12-05 解析下沉）。
+///   解析基准（与 Core/Vfs.h 三规则一致）：`baseURL` 优先，当作**虚拟目录**（相对虚拟根 = 项目根）；
+///   缺省 = **场景文件所在目录**（文件自描述）；以 '/' 开头 = 虚拟绝对。
+///   只展开**路径型**字段：`mesh.geometry` / `skybox.texture` / `billboard.texture` 是依赖表的**键**，不动。
+void NormalizeDescriptionPaths(SceneDescription &desc, const std::filesystem::path &file) {
+    const std::string base = !desc.baseURL.empty() ? desc.baseURL : file.parent_path().string();
+    if (base.empty())
+        return;
+
+    auto expand = [&base](std::string &p) {
+        if (p.empty() || p.find("://") != std::string::npos)
+            return;
+        // 归一化为**虚拟绝对路径**（/Content/...）：下游零解析，且原样写回文件可移植
+        p = DX12Engine::Core::Vfs::ResolveToVirtual(p, base);
+    };
+
+    for (auto &[key, p] : desc.dependencies.meshes)
+        expand(p);
+    for (auto &[key, p] : desc.dependencies.textures)
+        expand(p);
+    for (auto &[key, p] : desc.dependencies.terrains)
+        expand(p);
+
+    // 注意：`materials[*].textures.*` 存的是 **dependencies.textures 的键**（如 "Checker"、"sea"），
+    //   不是路径 —— 直接展开会把键改坏、材质丢贴图。这里只展开依赖表的**值**。
+
+    for (auto &e : desc.entities) {
+        if (e.skinned) {
+            expand(e.skinned->skeleton);
+            expand(e.skinned->animationClip);
+        }
+        if (e.character)
+            expand(e.character->asset);
+        if (e.terrain) {
+            expand(e.terrain->heightmap);
+            expand(e.terrain->albedo);
+            expand(e.terrain->normal);
+        }
+    }
+}
+
+} // namespace
 
 SceneDescription SceneLoader::LoadFromFile(const std::filesystem::path &path) {
     std::ifstream ifs(path);
@@ -19,7 +65,11 @@ SceneDescription SceneLoader::LoadFromFile(const std::filesystem::path &path) {
         ErrorReporter::Fatal("SceneLoader: JSON parse error in %s: %s", path.string().c_str(), e.what());
     }
 
-    return LoadFromJSON(root);
+    SceneDescription desc = LoadFromJSON(root);
+    // 解析下沉（2026-12-05）：容器内引用在此展开为绝对路径 —— 解析属**资产管线**，
+    //   编排器 / 装配 / 渲染层不再处理目录（见 Docs/architecture/assets/AssetPathResolution.md）。
+    NormalizeDescriptionPaths(desc, path);
+    return desc;
 }
 
 SceneDescription SceneLoader::LoadFromFileBinary(const std::filesystem::path &path) {
@@ -128,6 +178,8 @@ SceneDescription SceneLoader::LoadFromFileBinary(const std::filesystem::path &pa
         e.mesh = std::move(md);
         desc.entities.push_back(std::move(e));
     }
+    // 二进制格式已退役，但口径保持一致：引用同样在此展开（基准 = 场景文件所在目录）
+    NormalizeDescriptionPaths(desc, path);
     return desc;
 }
 
@@ -308,10 +360,26 @@ EntityDesc SceneLoader::ParseEntity(const nlohmann::json &j) {
         entity.camera = ParseCamera(c["camera"]);
     if (c.contains("skinned"))
         entity.skinned = ParseSkinned(c["skinned"]);
+    // 角色复合资产（2026-12-03，四端一致性规则 23）：character 描述块
+    if (c.contains("character") && c["character"].is_object()) {
+        CharacterRefDesc cref;
+        const auto &ch = c["character"];
+        if (ch.contains("asset") && ch["asset"].is_string())
+            cref.asset = ch["asset"].get<std::string>();
+        if (ch.contains("startClip") && ch["startClip"].is_string())
+            cref.startClip = ch["startClip"].get<std::string>();
+        if (!cref.asset.empty())
+            entity.character = cref;
+    }
     if (c.contains("reflection_probe"))
         entity.reflectionProbe = ParseReflectionProbe(c["reflection_probe"]);
     if (c.contains("water"))
         entity.water = ParseWater(c["water"]);
+    // 物理（2026-12-03 首段，四端一致性规则 23）：physics/collider 两个可选块
+    if (c.contains("physics") && c["physics"].is_object())
+        entity.physics = c["physics"].get<PhysicsDesc>();
+    if (c.contains("collider") && c["collider"].is_object())
+        entity.collider = c["collider"].get<ColliderDesc>();
 
     // 标记组件：存在即 true
     entity.opaque = c.contains("opaque");
@@ -340,7 +408,7 @@ TransformDesc SceneLoader::ParseTransform(const nlohmann::json &j) {
         t.rotation = j["rotation"].get<std::vector<float>>();
     if (j.contains("scale"))
         t.scale = j["scale"].get<std::vector<float>>();
-    // 剔除距离（四端一致性：TransformDesc 字段/to_json/ParseTransform/SceneConstructor，规则 #23——
+    // 剔除距离（四端一致性：TransformDesc 字段/to_json/ParseTransform/SceneTaskOrchestrator，规则 #23——
     // 此前遗漏导致 eDesc.transform.cullDistance 恒 0、距离剔除永不触发、路灯不剔除）
     if (j.contains("cullDistance") && j["cullDistance"].is_number())
         t.cullDistance = j["cullDistance"].get<float>();

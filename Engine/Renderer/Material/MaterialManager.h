@@ -49,6 +49,16 @@ public:
 
     uint32_t GetActiveCount() const { return static_cast<uint32_t>(m_entries.size()); }
 
+    /// 有效（已注册且未释放）材质条数；0 = 尚未注册任何材质。
+    /// 用于避免"没有任何有效条目时仍上传一条全 0 占位缓冲"（GetGPUMaterialList 的 maxIndex=0 占位行为）。
+    uint32_t GetValidCount() const {
+        uint32_t n = 0;
+        for (const auto &e : m_entries)
+            if (e.isValid)
+                ++n;
+        return n;
+    }
+
 private:
     struct MaterialEntry {
         MaterialData data;

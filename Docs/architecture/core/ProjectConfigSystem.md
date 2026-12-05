@@ -99,10 +99,14 @@ std::string GetContentRoot();
 std::string GetConfigRoot();
 std::string GetShaderRoot();
 
-// 便捷函数：将相对路径解析为绝对路径
-std::string ResolveContentPath(const std::string &relativePath);
-std::string ResolveConfigPath(const std::string &relativePath);
-std::string ResolveShaderPath(const std::string &relativePath);
+// 路径解析：已统一到 Core/Vfs.h（2026-12-05，详见 assets/AssetPathResolution.md）
+//   Mount(vprefix, physicalDir)    注册只读挂载（bootstrap 一次；本项目虚拟根 = 项目根）
+//   Resolve(ref, base)             三规则解析：绝对物理 / 以 '/' 开头的虚拟绝对 / 相对 base
+//   ResolveFromRoot(path)          以虚拟根为基准（等价旧的 "Root + 相对路径" 口径）
+//   ResolveToVirtual(ref, base)    解析并转虚拟绝对（解析器归一化专用）
+//   ToVirtual(physical)            物理 → 虚拟（写回资产文件用，保证可移植）
+//   ｜ ResolveContentPath / ResolveConfigPath / ResolveShaderPath 已删除：
+//   ｜ ContentRoot 不再参与资产解析（ContentRoot 字段本身保留，仅供编辑器 UI 浏览根使用）
 
 }
 ```

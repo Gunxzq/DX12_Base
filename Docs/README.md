@@ -15,7 +15,7 @@
 | **构建管线（Loader → 编排器 → 产物 → 装配）** | **`architecture/scene/ConstructPipeline.md`**（2026-12-05 现状） |
 | 渲染管线五层模型 / 材质槽 / 桶 | `architecture/rendering/RenderPipelineSpecification.md`、`SubMeshMaterialSlots.md` |
 | 剔除（空间索引 / HZB / 阴影段） | `architecture/culling/CullingPipeline.md` + `S1` / `S5` / `S7` |
-| 编辑器（会话 / 打开服务 / 面板 / 拾取） | `architecture/editor/EditorDocumentModel.md`、`EditorPanelSystem.md`、`Picking.md` |
+| 编辑器（会话 / 打开服务 / 面板 / 拾取） | **`architecture/editor/FileOpenAndSessionRouting.md`**（统一入口规范）、`EditorDocumentModel.md`、`EditorPanelSystem.md`、`Picking.md` |
 | 资产体系（原子资产三元组 / 复合资产） | `architecture/assets/AssetSpecification.md`、`AssetArchitecture.md` |
 | 某个 bug 的根因 | `bugs/BugFix_Themes_*.md` → 原文在 `bugs/archived/` |
 | 现在该做什么 | `todos/TODO.md` |
@@ -66,9 +66,9 @@
 
 ### editor/ — 编辑器（10 份）
 
-`Editor` · `EditorDocumentModel`（会话 + 打开服务）· `EditorPanelSystem`（面板体系）·
-`EditorAbstraction` · `ComponentEditorSystem` · `Picking`（筛选与更新分离）· `EnvironmentPanel` ·
-`ViewportToolbar` · `WireframeDebugDraw` · `IconResourceManager`
+`Editor` · **`FileOpenAndSessionRouting`（统一打开入口与会话路由 · 规范）** · `EditorDocumentModel`（会话 + 打开服务）·
+`EditorPanelSystem`（面板体系）· `EditorAbstraction` · `ComponentEditorSystem` · `Picking`（筛选与更新分离）·
+`EnvironmentPanel` · `ViewportToolbar` · `WireframeDebugDraw` · `IconResourceManager`
 
 ### animation/ — 动画（3 份，当前管线搁置）
 

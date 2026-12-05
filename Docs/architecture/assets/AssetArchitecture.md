@@ -153,7 +153,7 @@ public:
 | `AssetManager` | `Load()` 的 `switch(type)` → 改为 `GetLoaderByExtension(path)` |
 | `ResourceType` | 与 `AssetType` 合并，或废弃 |
 | `GeometryResourceManager` | 保持 `TriangleMesh` 等子类型，不影响 `AssetType` |
-| `SceneConstructor` | 依赖收集时用扩展名推断类型，不再依赖 `AssetType` 参数 |
+| `SceneTaskOrchestrator`（原 `SceneConstructor`） | 依赖收集时用扩展名推断类型，不再依赖 `AssetType` 参数 |
 | `Editor` | 双击回调中检查扩展名白名单，而非 `AssetType` |
 | `FileIconProvider` | 扩展名 → 颜色/图标，与加载器扩展名列表保持一致 |
 

@@ -72,8 +72,9 @@ private:
 
     static constexpr uint32_t kMaxSystems = 512;
     static constexpr uint32_t kHistorySize = 240;
-    static constexpr uint32_t kMaxTickStages = 16;   // Tick 内部分段（主口径）
-    static constexpr uint32_t kMaxTaskPhases = 9; // TaskPhase::Count（Early/Update/Late/PreCulling/PostCulling/PreRender/FrameSync/Render/PostRender）
+    static constexpr uint32_t kMaxTickStages = 16; // Tick 内部分段（主口径）
+    static constexpr uint32_t kMaxTaskPhases =
+        9; // TaskPhase::Count（Early/Update/Late/PreCulling/PostCulling/PreRender/FrameSync/Render/PostRender）
     static constexpr uint32_t kMaxRenderPhases = 24;
     static constexpr uint32_t kMemoryCurveLength = 120;
 
@@ -95,7 +96,7 @@ private:
         std::string name;
         std::function<uint64_t()> query;
         uint64_t currentBytes = 0;
-        std::vector<float> curve; // MB，容量 kMemoryCurveLength
+        std::vector<float> curve; // KB，容量 kMemoryCurveLength
     };
     struct ModuleStat {
         std::string group;
@@ -111,6 +112,10 @@ private:
     void DrawPhasesSection();
     void DrawMemorySection();
     void DrawModulesSection();
+    /// 环形缓冲内存源**幂等懒注册**（2026-12-05）：`FrameResourceManager` / 配置尚未就绪时
+    ///   `Initialize()` 一次注册会永远漏掉 ring buffer 条目（Memory 页看不到它们）。
+    ///   按名去重（`RegisterMemorySource` 内部即按名覆盖），因此可由 Initialize 与帧末采样共同调用。
+    void EnsureRingBufferSources();
     void MergePhaseArray(std::array<std::atomic<uint64_t>, kMaxTickStages> &nanos,
                          std::array<PhaseStat, kMaxTickStages> &stats);
     void MergePhaseArray(std::array<std::atomic<uint64_t>, kMaxTaskPhases> &nanos,
@@ -121,6 +126,7 @@ private:
     Boot::GameContext *m_context = nullptr;
     bool m_initialized = false;
     bool m_panelRegistered = false;
+    bool m_ringSourcesRegistered = false; ///< ring buffer 内存源是否已全部注册（懒注册的短路标志）
 
     std::vector<Section> m_sections;
 

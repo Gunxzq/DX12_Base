@@ -99,7 +99,7 @@ enum class RelationshipKind : uint8_t {
 };
 
 // 运行时关系组件——targetEntity 是 ECS 实体 handle
-// 由 SceneConstructor 在加载时从 JSON 的 targetId(hash) 解析得到
+// 由 SceneTaskOrchestrator（原 SceneConstructor）在加载时从 JSON 的 targetId(hash) 解析得到
 struct RelationshipComponent {
     entt::entity targetEntity = entt::null;  ///< 目标实体的 ECS handle（O(1) 访问）
     RelationshipKind kind;                    ///< 关系类型
@@ -118,7 +118,7 @@ struct SocketAttachmentComponent {
   entities[0]: persistentId="a1b2c3..."
   entities[1]: persistentId="b2c3d4...", relationships=[{kind:"parent", targetId:"a1b2c3..."}]
 
-SceneConstructor::ConstructEntities:
+装配（现定义在 `SceneEditor::ConstructEntity`；原 `SceneConstructor::ConstructEntities`）:
   第 1 遍：遍历所有实体 → registry->create() → 建 hash→entt::entity 映射表
     map["a1b2c3..."] = entity_0
     map["b2c3d4..."] = entity_1

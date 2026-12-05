@@ -1,4 +1,5 @@
 #include "Background/MaterialLoadTask.h"
+#include "Core/Vfs.h" // 缓存身份 = 虚拟绝对路径
 #include "Resource/AssetManager/AssetManager.h"
 
 namespace DX12Engine::Resource {
@@ -37,7 +38,7 @@ uint32_t AssetManager::LoadMaterialImpl(const std::string &path, AssetCallback o
         res.success = assetResult->handle.IsValid();
         if (assetResult->handle.IsValid())
             res.materialHandle = assetResult->handle;
-        m_cache[*sharedPath] = res;
+        m_cache[Core::Vfs::ToVirtual(*sharedPath)] = res; // 缓存身份 = 虚拟绝对路径（与描述文件一致）
         if (callback)
             callback(res);
     };

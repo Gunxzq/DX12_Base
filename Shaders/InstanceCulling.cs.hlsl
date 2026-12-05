@@ -167,6 +167,17 @@ bool HZBOcclusionTest(CullData inst, ViewFrustumData viewData)
     int2 minPx = int2(clamp(uvMin * gScreenSize, 0.0f, gScreenSize - 1.0f));
     int2 maxPx = int2(clamp(uvMax * gScreenSize, 0.0f, gScreenSize - 1.0f));
 
+    // 极小投影（< 3×3 像素）**直接跳过遮挡测试**（2026-12-03）：
+    //   这类物体的 4 个采样点几乎全部落在它自己上一帧的像素上 → HZB 采到自身深度 → 自遮挡误剔；
+    //   而它们的遮挡收益本来就接近 0（屏幕占比极小），跳过是纯保守化。
+    if ((maxPx.x - minPx.x) < 2 || (maxPx.y - minPx.y) < 2)
+        return false;
+
+    // 采样足迹**外扩 1 像素**（2026-12-03）：让采样更容易落到包围盒外的背景/更远面，
+    //   降低"4 个采样全命中自身深度"的概率（保守方向，代价是遮挡收益略降）。
+    minPx = max(minPx - int2(1, 1), int2(0, 0));
+    maxPx = min(maxPx + int2(1, 1), int2(gScreenSize) - int2(1, 1));
+
     // 选 mip：屏幕包围盒尺寸 → 对应 HZB 层级（每级尺寸减半）。
     uint boxPx = max(maxPx.x - minPx.x + 1, maxPx.y - minPx.y + 1);
     uint mip = 0;
@@ -200,8 +211,17 @@ bool HZBOcclusionTest(CullData inst, ViewFrustumData viewData)
     if (hzbOccluder >= 0.999f || hzbOccluder <= 0.001f)
         return false; // 极端值：保守可见
 
-    // Reversed-Z：数值更小 = 更远。objNear ≤ 最远遮挡面 → 物体整体在遮挡物之后 → 剔除
-    if (objNear <= hzbOccluder)
+    // Reversed-Z：数值更小 = 更远。objNear < 最远遮挡面 → 物体整体在遮挡物之后 → 剔除
+    //
+    // 2026-12-03 修「静止物体隔帧互剔」：朴素两趟 HZB 下（早期 HZB = **上一帧**），
+    //   静止物体的上一帧深度就是它自己 → `objNear == hzbOccluder` 命中旧的 `<=` 判定 →
+    //   本帧被剔 → 本帧 HZB 里没有它 → 下一帧又可见 → **稳定的 1 帧有 1 帧无振荡**
+    //   （现象：暂停态也在闪，与物理/ECS 更新时序无关）。
+    //   防御：要求"明显更远"才剔除。Reversed-Z 近处精度高、远处精度低 →
+    //   相对 bias（hzbOccluder * 1e-4）为主、绝对下限 1e-5 兜底；相等/差一 ULP 一律保留。
+    //   方向安全：bias 让 hzbOccluder 更小（更远）→ 更保守，不会漏画。
+    const float kOcclusionBias = max(1e-5f, hzbOccluder * 1e-4f);
+    if (objNear < hzbOccluder - kOcclusionBias)
         return true; // 完全被挡 → 剔除
 
     return false;

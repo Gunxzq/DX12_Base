@@ -26,7 +26,7 @@ void BillboardRenderItemBuilder::BuildTyped(ECS::Registry &registry, TRenderQueu
     m_commands.clear();
     m_instances.clear();
 
-    // 规则 24：只消费 shaderType=Billboard 的桶（槽位由 SceneConstructor 建立）
+    // 规则 24：只消费 shaderType=Billboard 的桶（槽位由 SceneTaskOrchestrator 建立）
     if (!m_cache)
         return;
 
@@ -42,6 +42,9 @@ void BillboardRenderItemBuilder::BuildTyped(ECS::Registry &registry, TRenderQueu
         m_cullData.reserve(m_cullData.size() + bucket.size());
 
         for (const RenderSlotCache::Entry *entryPtr : bucket) {
+            // 2026-12-03 崩溃修复：跳过已销毁实体的残留条目（预览文档切换/关闭）
+            if (!entryPtr || !registry.IsValid(entryPtr->entity))
+                continue;
             const auto &entry = *entryPtr;
 
             // 组件指针全部来自 Entry 缓存（Rebuild / Dispatch 已填）——逐条目零组件查询。

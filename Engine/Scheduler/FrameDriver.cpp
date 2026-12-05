@@ -101,7 +101,16 @@ void FrameDriver::SubmitRenderCommand(RenderPhase phase, const CmdListHandle &ha
     }
 }
 
+void FrameDriver::SetRenderContext(RenderContext ctx) {
+    m_renderContext = ctx;
+    m_contextProfile = GetRenderContextProfile(ctx);
+}
+
 void FrameDriver::ExecuteRenderPhase(RenderPhase phase, uint64_t waitSequence) {
+    // 阶段**照常执行**（2026-12-03 用户定案）：上下文门控下沉到各 system 内部
+    //   （禁用相位的系统自己提前 return，不录制也不提交）→ 本阶段的桶自然为空。
+    //   禁止在驱动器层跳过阶段：那会造成"已录制但永不提交"→ #541 分配器提前回收 → 设备移除。
+
     // 渲染阶段耗时采样（只读）：包围整个提交批次，供 MonitorHub 的 Phases 页算占比
     const auto phaseStart = std::chrono::steady_clock::now();
     struct PhaseScope {

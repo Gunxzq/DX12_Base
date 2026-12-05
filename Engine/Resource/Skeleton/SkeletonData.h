@@ -57,4 +57,16 @@ struct SkeletonData {
                             std::vector<DirectX::XMFLOAT4X4> &outFinalTransforms) const;
 };
 
+// ============================================================================
+// 用**独立剪辑资产**（.anim → AnimationClip，非骨架内嵌 Animations）采样骨骼最终矩阵。
+//
+// 数学与 SkeletonData::GetFinalTransforms 完全一致：
+//   clip.Interpolate(t) → 层级累乘（toParent × parentToRoot）→ BoneOffsets × toRoot → **转置**（GPU-ready）
+//
+// 动机（2026-12-03）：剪辑原子化后不再内嵌骨架；预览面板与未来的 AnimationAdvancer
+//   必须共用同一份合成逻辑，避免两处各写一遍（此前面板内联实现，Animation 系统尚缺）。
+// ============================================================================
+void ComputeFinalTransformsWithClip(const SkeletonData &skeleton, const AnimationClip &clip, float timePos,
+                                    std::vector<DirectX::XMFLOAT4X4> &outFinalTransforms);
+
 } // namespace DX12Engine::Resource

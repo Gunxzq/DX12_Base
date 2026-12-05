@@ -36,8 +36,7 @@ public:
     // ========================================================================
 
     void SetDeviceContext(D3D12DeviceContext *context);
-    /// 设置项目根目录（PSO 描述文件解析基准，转发给 RendererManager）
-    void SetContentRoot(const std::string &root) { m_rendererMgr.SetContentRoot(root); }
+
     /// 线框模式开关（2026-08-09 错乱诊断：切换实体渲染器到线框 PSO——线框可见=材质问题，不可见=实体未绘制）
     void SetWireframeMode(bool on) { m_wireframeMode = on; }
     void Initialize();

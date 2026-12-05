@@ -5,7 +5,9 @@
 > 归属登记，**不认识任何编排器**）与 `DocumentOpenService`（打开排队 → 帧同步点 → 扩展名 handler 两段式分派）；
 > ② `.character` 的 parse/build handler 已**下沉到 `CharacterEditor`**（含 per-request 编排器 + `m_pendingBuilds` 登记表 +
 > 自己的 `EditorCharacterConstructSystem`）；③ **资产预览链路整体拆除**（编排器/handler/sink/装配入口全删，
-> 待重新规划）；④ 文本 handler 与 `SelectClip` 仍留在门面。
+> 待重新规划）；④ 文本 handler 与 `SelectClip` 仍留在门面；
+> ⑤ **"打开文件"的规范口径（入口唯一性 / 会话 = 打开 / 会话→视口→编辑器 / R1~R8 契约）见
+> [`FileOpenAndSessionRouting.md`](FileOpenAndSessionRouting.md)（2026-12-05，normative）——两者冲突时以该文为准。**
 > 本文下方 P0~P3 记录仍有效，涉及 `EditorDocumentManager` 具体成员的部分以本条为准。
 
 > 日期：2026-12-03
@@ -27,7 +29,8 @@
 
 ```
 DocumentManager
-  Open(path) ──按扩展名分发──> SceneLoader(.scene/.json) / CharacterLoader(.character)
+  Open(path) ──入队──> [帧同步点] 按扩展名查 handler → handler.parse → handler.build
+                 （场景 .scene/.json：SceneEditor 注册；角色 .character：CharacterEditor 注册）
   Activate(id) ──通知──> Viewport / Outliner / Properties 各自按 DocumentKind 填充
   Close(id)    ──清理──> 移除预览实体、释放引用
 ```
@@ -62,8 +65,8 @@ DocumentManager
 3. **材质必须走 `AssetManager::Load(.mat)`**（MaterialLoadTask 会解析纹理到 SRV 索引）；
    手搓 `ParseMaterialFile + RegisterMaterial` 会丢纹理（"材质丢失"）。同时 `materialId` 必须按**文件路径**派生，
    否则同 shader 名的多个 `.mat` 会被 `MaterialManager` 去重合并成一个（8 个 KD 材质全 `gpuIndex=0`）。
-4. **相对路径必须先解析**（`Core::ResolveContentPath`）——`.character`/场景里的路径相对 Content 根，
-   而各 Loader 内部 `ifstream` 相对进程 CWD。
+4. **相对路径一律由解析器归一化**（`SceneLoader` / `ParseCharacterFile` → 虚拟绝对 `/Content/...`），
+   文档/装配层不再调用任何解析函数；各 Loader 入口用 `Core::Vfs::ResolveFromRoot` 转物理。
 5. **切换文档要清理**：`Activate` 移除上一个文档的预览实体；`Close` 移除自身实体并 `RenderSlotCache::MarkDirty()`。
 
 ## 四、已知缺口（后续）
@@ -74,7 +77,7 @@ DocumentManager
 | 2 | 关闭入口未接 UI | `Close(id)` 已实现，但没有关闭按钮/快捷键接线 |
 | 3 | 相机聚焦是固定机位 | `(0, 1.2, 3.5)` 朝 −Z；应按网格 bounds 自适应距离与朝向 |
 | 4 | 骨骼 TRS 只读 | 属性卡只显示骨骼名/父索引；可编辑的 rest/pose 调整是后续（不做关键帧编辑——美术工具职责） |
-| 5 | 资产文档切换多实例 | 同一 `.character` 重复双击会建多个文档；可后续按路径去重 |
+| 5 | 资产文档切换多实例 | ✅ **已实现（2026-12-05）**：`SessionRegistry` 维护路径键索引，`Open` 命中已打开会话即 `Activate` 置前，不再新建（见 `FileOpenAndSessionRouting.md` R10） |
 
 ## 五点五、扩展名 → Handler（VS Code 式，2026-12-03）
 
@@ -105,8 +108,8 @@ DocumentManager
 | 格式 | 状态 |
 |:--|:--|
 | `.character` | ✅ 已接入（预览实体 + 骨骼大纲 + 资产卡） |
-| `.scene` / `.json`（场景） | 走既有 SceneTab 流程（不经 DocumentManager） |
-| `.dxmesh` / `.mat` / 纹理 | 仍走 AssetBrowser 内嵌预览（未升级为文档） |
+| `.scene` / `.json`（场景） | ✅ 经统一入口（2026-12-05）：`SceneEditor` 注册 parse/build handler（R9） |
+| `.dxmesh` / `.mat` / 纹理 | 预览链路已于 2026-12-05 整体拆除：当前**无 handler**，双击只记一条日志，待重新规划 |
 | 文本 / 脚本（`Kind=Text`） | **未实现**：Outliner 可显示结构、Properties 只读文本 —— "任意资源预览"的下一步 |
 
 ### 5.5.4 崩溃守卫（同批修复，2026-12-03）
@@ -330,6 +333,11 @@ builder 有效则复用 —— 否则日志会出现同一骨架 `index=0` 与 `
 
 ### 6.1 现状：一次双击被 5 张后缀表同时解释
 
+> **状态（2026-12-05，以代码为准）**：以下"分裂"分析已成为**历史** —— 双击入口已统一
+> （`EditorAssetManager::OnFileDoubleClick` 只剩 `m_onOpenDocument(filePath)`），后缀裁决只存在于
+> `DocumentOpenService` 的 handler 表一处；`.scene`/`.json` 由 `SceneEditor` 注册，`.character` 由
+> `CharacterEditor` 注册。下表保留为设计沿革记录。
+
 | # | 分发点 | 键 | 值 | 位置 |
 |:-:|:--|:--|:--|:--|
 | ① | `EditorAssetManager::OnFileDoubleClick` 的 if-else 链 | ext | 内联行为（打开文档 / 切换场景 / 建预览 / 不支持） | `AssetBrowser.cpp:655-716` |
@@ -535,7 +543,7 @@ L2 不重复实现加载：`Rendered` 类最终仍落到 **L1（复合解析 + �
    - 未核实的风险点（若真要做，须逐条确认）：`SceneLoader` 出错走
      `ErrorReporter::Fatal`（`SceneLoader.cpp:13/19`），worker 线程上调用 Fatal 的行为未知；
      `ParseMaterialFile` / `ParseCharacterFile` 是否触碰 `MaterialManager` / `DescriptorHeap`
-     等单例；`ResolveContentPath` 读取的 `m_contentRoot` 在 worker 线程的生命周期。
+     等单例；`Core::Vfs` 挂载表只在 bootstrap 写一次、之后只读（读路径持 shared_lock），worker 线程安全。
 2. **装配能否分帧** —— 分帧会破坏"实体集合原子性"（当前一帧内建完，渲染/剔除首见即完整）。
    三条路：A 装配期打 `PendingTag` 全消费点过滤（可复用于多文档隔离）/ B 建到独立 World 整体切换
    （`SceneWorldIsolation.md` 已试过并当场回退，需分阶段）/ C 不动装配，只挪解析与材质注册。

@@ -74,4 +74,4 @@ class IAssetGenerator {
 };
 ```
 
-生成器注册到 `SceneConstructor`，按 entity 的组件名分发。
+生成器注册到 `SceneTaskOrchestrator`（原 `SceneConstructor`），按 entity 的组件名分发。

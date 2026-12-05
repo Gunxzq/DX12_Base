@@ -120,7 +120,7 @@ struct AssetBatch {
     std::atomic<uint32_t> completedCount{0};
     std::atomic<uint32_t> failedCount{0};
 
-    // 子任务计数：资产加载完毕后可能追加后处理（如 SceneConstructor 的材质 buffer 上传）
+    // 子任务计数：资产加载完毕后可能追加后处理（如 SceneTaskOrchestrator 的材质 buffer 上传）
     // OnSubTaskBegin 增加计数，OnSubTaskEnd 递减；
     // 只要 activeSubTasks > 0，CheckAllComplete 就不会触发 onAllComplete。
     // 当所有条件和满足时（初始资产 + 子任务均完成），onAllComplete 触发一次并通过 m_completed 守卫防重。
@@ -130,7 +130,7 @@ struct AssetBatch {
     AssetBatch(uint32_t id, std::vector<AssetRequest> reqs, std::function<void()> callback)
         : id(id), requests(std::move(reqs)), onAllComplete(std::move(callback)) {}
 
-    /// 追加一个子任务（外部调用，如 SceneConstructor 在材质 buffer 上传前调用）
+    /// 追加一个子任务（外部调用，如 SceneTaskOrchestrator 在材质 buffer 上传前调用）
     void OnSubTaskBegin() { activeSubTasks.fetch_add(1, std::memory_order_release); }
 
     /// 子任务完成（递减计数）
@@ -188,6 +188,8 @@ public:
                     Resource::DescriptorHeapCollection *descHeaps = nullptr);
     void Shutdown();
 
+
+
     // 单资产加载（只传路径，类型由后缀推断——见 InferType）
     uint32_t Load(const std::string &path, AssetCallback onComplete, uint8_t priority = 1);
 
@@ -203,8 +205,6 @@ public:
     void RegisterTextureLoader();
     void RegisterMaterialLoader();
     void RegisterSkeletonLoader();
-    void RegisterCharacterLoader();
-
     /// 从路径推断资产类型：extension() 小写查表；若为 ".json" 再对 stem() 的 extension() 查表
     /// （自动覆盖 .scene.json 等双后缀）。未命中返回 AssetType::None。
     AssetType InferType(const std::string &path) const;
@@ -222,11 +222,11 @@ public:
     // 每帧调用（驱动 BackgroundExecutor::Tick）
     void Update();
 
-    /// 获取缓存引用（供 SceneConstructor 查询已加载结果）
+    /// 获取缓存引用（供 SceneTaskOrchestrator 查询已加载结果）
     const std::unordered_map<std::string, AssetResult> &GetCache() const { return m_cache; }
 
     /// 设置纹理等资源的描述符堆域（编辑器多堆模式须传 HeapTag::EditorViewport，Game 用 Default）
-    /// 场景构建器（SceneConstructor）在分发加载任务前调用
+    /// 场景构建器（SceneTaskOrchestrator）在分发加载任务前调用
     void SetHeapTag(Resource::HeapTag tag) { m_heapTag = tag; }
     Resource::HeapTag GetHeapTag() const { return m_heapTag; }
 
@@ -238,6 +238,7 @@ private:
     Async::BackgroundExecutor *m_executor = nullptr;
     Resource::GeometryResourceManager *m_geoMgr = nullptr;
     Resource::MaterialManager *m_matMgr = nullptr;
+
     Resource::TextureManager *m_texMgr = nullptr;
     Resource::SkeletonManager *m_skeletonMgr = nullptr;
     Resource::AnimationManager *m_animMgr = nullptr;
@@ -268,7 +269,6 @@ private:
     uint32_t LoadTextureImpl(const std::string &path, AssetCallback onComplete, uint8_t priority);
     uint32_t LoadMaterialImpl(const std::string &path, AssetCallback onComplete, uint8_t priority);
     uint32_t LoadSkeletonImpl(const std::string &path, AssetCallback onComplete, uint8_t priority);
-    uint32_t LoadCharacterImpl(const std::string &path, AssetCallback onComplete, uint8_t priority);
 
     // 程序化几何体加载器（procedural:// URI scheme，不走文件后缀注册表）
     uint32_t LoadProceduralGeometry(const std::string &uri, AssetCallback onComplete, uint8_t priority);

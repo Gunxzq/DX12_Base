@@ -75,7 +75,7 @@ public:
     void SetUVTiling(float tiling) { m_uvTiling = tiling; }
 
     // ========================================================================
-    // 环境贴图（来自 SkyboxManager，SceneConstructor 注入）
+    // 环境贴图（来自 SkyboxManager，SceneTaskOrchestrator 注入）
     // ========================================================================
     void SetEnvironmentMap(D3D12_GPU_DESCRIPTOR_HANDLE envMapSRV);
     D3D12_GPU_DESCRIPTOR_HANDLE GetEnvironmentMap() const { return m_envMapSRV; }
