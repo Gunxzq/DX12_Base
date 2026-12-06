@@ -34,7 +34,8 @@ public:
     // 注册/加载
     // ========================================================================
     ClipHandle RegisterClip(const AnimationClip &clip);
-    ClipHandle LoadFromJSON(const std::string &animPath, const std::vector<std::string> &boneNames);
+    // 2026-12-06：`LoadFromJSON` 已删除 —— Manager 只存值；
+    //   路径 + IO 在资产层（`AnimLoader::LoadAnimationFile` → 本类 `RegisterClip`）。
 
     // ========================================================================
     // 查询

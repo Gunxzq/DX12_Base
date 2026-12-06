@@ -51,6 +51,9 @@ find_package(Stb REQUIRED)
 # ========================================================================
 
 set(ENGINE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/Engine)
+
+# 引擎内部 include 根：`World/...` 形式的引用按 Engine/Renderer 解析（World 子系统已迁到 Renderer/World）
+include_directories(${ENGINE_DIR}/Renderer)
 set(FIDELITYFX_DIR ${ENGINE_DIR}/ThirdParty/FidelityFX)
 
 # FidelityFX 排他规则（所有模块共用）
@@ -112,7 +115,7 @@ file(GLOB_RECURSE CORE_SOURCES
     "${ENGINE_DIR}/Math/*.cpp"      "${ENGINE_DIR}/Math/*.h"
     "${ENGINE_DIR}/Physics/*.cpp"   "${ENGINE_DIR}/Physics/*.h"
     "${ENGINE_DIR}/Platform/*.cpp"  "${ENGINE_DIR}/Platform/*.h"
-    "${ENGINE_DIR}/Scene/*.cpp"     "${ENGINE_DIR}/Scene/*.h"
+    "${ENGINE_DIR}/Renderer/World/*.cpp"     "${ENGINE_DIR}/Renderer/World/*.h"
     "${ENGINE_DIR}/Scheduler/*.cpp" "${ENGINE_DIR}/Scheduler/*.h"
 )
 
@@ -387,8 +390,8 @@ file(GLOB_RECURSE EDITORLIB_SOURCES
 
 # 显式添加新文件（GLOB_RECURSE 在 configure 时求值，新增文件需手动加入直到下次 reconfigure）
 list(APPEND EDITORLIB_SOURCES
-    "${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Core/SessionRegistry.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Core/DocumentOpenService.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Document/SessionRegistry.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Document/DocumentOpenService.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Properties/Editors/TransformEditor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Properties/Editors/LightEditor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Properties/Editors/SkinnedEditor.cpp"
@@ -398,11 +401,8 @@ list(APPEND EDITORLIB_SOURCES
 add_library(DX12EditorLib STATIC ${EDITORLIB_SOURCES})
 
 target_include_directories(DX12EditorLib PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Core
-    ${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Panels
     ${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib
-    ${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Input
-    ${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Scene
+    ${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Panels
     ${CMAKE_CURRENT_SOURCE_DIR}/Editor/EditorLib/Log
     ${CMAKE_CURRENT_SOURCE_DIR}/Engine/ThirdParty/imguizmo
 )

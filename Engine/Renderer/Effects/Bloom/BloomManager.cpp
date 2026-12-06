@@ -6,9 +6,11 @@
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Utils/ShaderUtils.h"
 #include <algorithm>
-#include <d3dx12.h>
+#include "Common/d3dx12.h"
 
-namespace DX12Engine::Renderer {
+using namespace DX12Engine::Renderer; // 本文件仍使用 Renderer 侧类型（设备上下文/命令列表等）
+
+namespace DX12Engine::World {
 
 namespace {
 
@@ -134,6 +136,14 @@ bool BloomManager::CreatePipelines() {
     return true;
 }
 
+// `PipelineWarmup.md` §三（2026-12-06）：尺寸就绪时**只建链、不写入**（预热用）。
+//   Execute 内部的 EnsureChain 保留作幂等兜底（尺寸变化仍会在当帧重建）。
+bool BloomManager::Prepare(uint32_t width, uint32_t height) {
+    if (!m_initialized)
+        return false;
+    return EnsureChain(width, height);
+}
+
 bool BloomManager::EnsureChain(uint32_t width, uint32_t height) {
     const uint32_t chainW = std::max(1u, width / 2u); // 半分辨率起点
     const uint32_t chainH = std::max(1u, height / 2u);
@@ -234,7 +244,7 @@ void BloomManager::ReleaseChain() {
     m_width = m_height = 0;
 }
 
-void BloomManager::Execute(CommandList &cmdList, D3D12_GPU_DESCRIPTOR_HANDLE sceneColorSRV, uint32_t width,
+void BloomManager::Execute(Renderer::CommandList &cmdList, D3D12_GPU_DESCRIPTOR_HANDLE sceneColorSRV, uint32_t width,
                            uint32_t height) {
     // 守卫诊断：每个原因只报一次，便于区分"系统存在但没有 Dispatch"的具体拦截点
     if (!m_initialized) {
@@ -354,4 +364,4 @@ void BloomManager::Shutdown() {
     m_heaps = nullptr;
 }
 
-} // namespace DX12Engine::Renderer
+} // namespace DX12Engine::World

@@ -1,7 +1,7 @@
 #include "AmbientOcclusionManager.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Resource/Core/DescriptorHeapCollection.h"
-#include <d3dx12.h>
+#include "Common/d3dx12.h"
 #include <random>
 #include <vector>
 

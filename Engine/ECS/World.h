@@ -14,7 +14,7 @@ namespace ECS {
 /// 设计原则：
 ///   - 所有实体必须属于某个 World，不存在游离于 World 之外的实体
 ///   - World 本身不分区，不感知任何逻辑分组
-///   - 逻辑分区由 Manager 的"视角"提供（SceneManager、PreviewManager 等）
+///   - 逻辑分区由 Manager 的"视角"提供（WorldController、PreviewManager 等）
 ///   - 内部 System 通过 GetRegistry() 访问完整 ECS 能力（view/group/ctx）
 ///   - 外部消费者通过 World 的受控 API 操作实体
 class DX12ECS_API World {

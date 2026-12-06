@@ -1,7 +1,7 @@
 #include "SkinnedRenderItemBuilder.h"
 #include "ECS/Core/Components.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
-#include "Renderer/Material/MaterialManager.h"
+#include "Resource/Material/MaterialManager.h"
 #include "Resource/Manager/GeometryResourceManager.h"
 #include "Resource/Manager/SkeletonManager.h"
 

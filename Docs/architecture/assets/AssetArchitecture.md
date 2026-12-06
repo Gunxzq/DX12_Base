@@ -1,5 +1,9 @@
 # 资产体系架构
 
+> **[2026-12-06 整合注记]** 复合资产的定义口径已并入 `AssetDefinition.md`（定义总纲）；本文作为
+> **类型概览索引**保留。另：本文"当前代码中的枚举现状"一节所述 `AssetType` 已于 2026-12-06 从 CORE 删除
+> （`AssetTypeDefinition.md` 顶部有失效注记）。
+
 ## 核心原则
 
 资产分为两层：**原子资产**（Atomic Asset）和 **复合资产**（Composite Asset）。

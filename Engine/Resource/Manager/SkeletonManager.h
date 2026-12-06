@@ -29,8 +29,8 @@ public:
     // 注册/加载
     // ========================================================================
     SkeletonHandle RegisterSkeleton(const SkeletonData &data);
-    SkeletonHandle LoadFromM3d(const std::string &filepath);
-    SkeletonHandle LoadFromJSON(const std::string &bonePath);
+    // 2026-12-06：`LoadFromJSON` / `LoadFromM3d` 已删除 —— Manager 只存值；
+    //   路径 + IO 在资产层（`SkeletonLoader::LoadSkeletonFile` → 本类 `RegisterSkeleton`）。
 
     // ========================================================================
     // 查询

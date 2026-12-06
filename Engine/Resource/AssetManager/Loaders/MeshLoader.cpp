@@ -13,10 +13,10 @@ namespace DX12Engine::Resource {
 // ========================================================================
 
 void AssetManager::RegisterMeshLoader() {
-    RegisterLoader(".dxmesh", AssetType::Mesh, [this](const std::string &p, AssetCallback cb, uint8_t pr) {
+    RegisterLoader(".dxmesh", [this](const std::string &p, AssetCallback cb, uint8_t pr) {
         return LoadMeshImpl(p, std::move(cb), pr);
     });
-    RegisterLoader(".obj", AssetType::Mesh, [this](const std::string &p, AssetCallback cb, uint8_t pr) {
+    RegisterLoader(".obj", [this](const std::string &p, AssetCallback cb, uint8_t pr) {
         return LoadMeshImpl(p, std::move(cb), pr);
     });
 }
@@ -43,7 +43,6 @@ uint32_t AssetManager::LoadMeshImpl(const std::string &path, AssetCallback onCom
         if (origOnComplete)
             origOnComplete(success);
         AssetResult res;
-        res.type = AssetType::Mesh;
         res.path = *sharedPath;
         res.success = result->success;
         if (result->success)

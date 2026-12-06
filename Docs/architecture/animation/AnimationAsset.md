@@ -18,6 +18,7 @@
 
 - 通道 `bone` 字段是**命名约定字符串**，运行时由 AnimLoader 一次性 hash 匹配到 `SkeletonData::BoneNames[]`（顺序无关，比序号对齐更鲁棒）；
 - 一个 `.anim` 可复用于任何骨骼命名兼容的骨架（换皮/变体）。
+  - ⚠️ **口径修正（2026-12-05，只修正句柄层，不改上文）**：以上两条在**源文件层面**成立；但 `ParseAnimFile` 产出的 `AnimationClip::BoneAnimations[]` 是**按目标骨架的骨序展开**的（`Engine/Asset/IO/Loader/AnimLoader.cpp:42-60`：`assign(boneNames.size())` + 按骨名查表写 `[it->second]`）。因此"复用于任何骨架"只对**文件**成立，对**注册后的 `ClipHandle`** 不成立——`AnimationClip` 不含骨架身份字段，`SkinnedComponent::IsValid()` 也不校验两者兼容性。推论：clip 的去重键必须含骨架身份，否则"同一 `.anim` 配不同骨序骨架"会静默错位。完整分析与分层设计见 `AnimationBindingAndSharing.md` §三。
 
 ---
 
@@ -168,7 +169,8 @@ bool ParseAnimFile(const std::string &animPath, AnimationClip &outClip,
 
 ```
 ClipHandle（句柄 + 代际，参照 SkeletonHandle）
-AnimationManager::LoadFromJSON(animPath, boneNames) → ClipHandle
+AnimLoader::LoadAnimationFile(animPath, boneNames, clip, error) → AnimationManager::RegisterClip(clip) → ClipHandle
+// 2026-12-06：`AnimationManager::LoadFromJSON` 已删除（Manager 不再承担路径 + IO）
 ```
 
 - 管理 `.anim` 的注册/查询/引用计数（Retain/Release/Reclaim），与 `SkeletonManager` 同构；

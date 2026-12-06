@@ -14,6 +14,8 @@
 | P0-1 | [!] 整批改动编译 + City / City4 冒烟 | 2026-12-05 已可运行（用户确认）。仍需一次确定性基线：新效果默认全开，低端机需确认观感/开销 | 一次编译 + 运行 |
 | P0-2 | [!] `CullData.flags` 位域回归确认 | 语义由"非 0 即真"改为按 bit0 判（投射）；确认阴影正常、地形/map 块不被误剔、水面正常 | 半小时 |
 | P0-3 | [!] 雾截断与实体 `cullDistance` 对齐 | City 实体 cullDistance 多为 50~150，而 `fog.maxViewDistance=260` → 雾截断几乎不触发；需明确策略（调小 maxView 或抬高 cullDistance） | 参数决策 |
+| P0-4 | [~] **编辑器场景预览打通（2026-12-06 实测 → 当轮已修，待编译验证）** | 装配层本来就正常（`entities=8 geoMap=3 matMap=11` + 3 灯 + 11 材质 + `[ApplyTabState] entities=8, lights=3`）。断点在装配之后，两处**已修**：①**激活判据收窄**为"当前无活跃会话 → 自动激活"（`DocumentOpenService::OpenImmediate`，已有活跃会话不抢视图）+ `SceneEditor::SyncActiveSessionFromHost`（宿主激活同步场景侧记账，否则 `ActiveSceneIndex()` 恒无效）；②**环境交付闭环**：`ConstructIdentity.h` 共享 `MakeEnvironmentKey` + 编排器 Step 4b 入库 `WorldEnvironmentData` + `SceneEditor::OnConstructEvent` 写进归属会话 `environment`（此前 `MakeEnvironmentKey` 零调用点 → 环境算完即丢 → `skybox=false`/1208 条告警）。**第三条已撤回**：`[SpatialHashGrid] Build: entities=1` 是设计正确（块实体入格 + 成员靠展开），不是缺口。详见 `Docs/architecture/editor/EditorDocumentModel.md §7.4` | 一次编译 + 运行验证 |
+| P0-5 | [~] **场景首屏无内容/闪烁：诊断已做、根因未定（2026-12-06 阶段暂停，等新任务）** | **"最后一跳"已证伪**：加了 `[CacheDiag]` 一次性诊断后实测 `slotEntities=5 blockExpanded=1 culled=1 bucketEntries=26` —— 槽位表 5 实体、块展开 1 条、桶 26 条，**块成员 → 桶这条链是通的**；`[ShadowFogCull] casters=0` / `[Shadow] cmdCount=0` 属该帧无阴影批次的下游表现，不再作为断点依据。此前两项修复均已实测生效：①"装配后桶缓存置脏"（`SceneEditor::OnSceneConstructReady`）②预热 ①②（`Prepare` + `WorldController::SetWorld` 重置，日志 `[HzbManager] 内容重置为退化值: chains=3`）。**但用户实测画面问题（闪烁 / 可见性）仍然存在** → 说明预热与桶链路都不是（唯一）根因。已按用户 2026-12-06 指示**暂停本项推进**，不再叠改动；下一步方向（未验证，仅记录）：TAA 抖动相位/历史、自动曝光收敛、视口 RT 尺寸与 UI 刷新时序、呈现路径（Present/ImGui 合成）本身 | 等用户新任务 |
 
 ## P1 — 性能（前置：先有测量）
 
@@ -30,10 +32,10 @@
 - [ ] **P2-3 SSR 水面倒影（阶段 C）**：水面按自身法线/深度重算，三方案待决策（见"专项 · SSR"）
 - [ ] **P2-5 点光/聚光阴影接入"段 + GPU 剔除"**：目前只有方向光走独立段机制
 - [ ] 清理残留：孤儿文件扫描（Engine 下未进 CMake 的 cpp）、`deprecated` 符号引用计数归零后成对删除
-- [ ] 二进制 `.scene` 路径退役（`LoadFromFileBinary` / `waterBlocks` 字段）—— 已知定案"格式退役"，删除需连带改解析路径
-- [ ] **P2-6 资产定义补全**：`Engine/Asset/Definitions` 缺 Animation / Character 等类型定义，按管线模式补全（JSON 表达的资产当前不做严格定义，后续按 `Schemas/` 配套 schema 的约定处理）
-- [ ] **P2-7 ECS 架构债**：①`Registry::AllEntities()` 实现为 `view<entt::type_list<>>`（空类型列表＝恒空 view，`aliveCount` 恒 0），需改为 enTT 正确 API（`view<entt::entity>` / `storage<entt::entity>`），公共 API 语义错误是隐患；②`SceneTagComponent` 是 Editor 端自定义组件（全局命名空间、非 `ECS::`），组合 view 恒空，现靠"单 view + `TryGetComponent`"绕过，应改 per-scene 实体容器
-- [ ] **P2-8 场景切换的非 ECS 驱动状态**：天空盒 / 环境光 / 雾 / 天气 / HDR 等全局管理器在切场景时靠 `ApplyTabState` 逐个 `Clear`+`Apply`，无统一重置方案（2026-12-05 用户记为待办）
+- [x] 二进制 `.scene` 路径退役（2026-12-06 **已完成**）：`SceneLoader::LoadFromFileBinary` + `DxSceneFormat.h` 已删除，编辑器解析改走 JSON；`waterBlocks` 字段**保留**（`SceneConstructData` 属 C3 保留项、二进制专属，不参与 JSON 互转）
+- [x] **P2-6 资产定义补全**（已完成）：`Engine/Asset/Definitions` 现有 `CharacterDescription.h` / `EnvironmentDescs.h` / `Metadata.h` / `SerializationTypes.h` + `Scene/` `Material/` `Mesh/` `Texture/`；动画剪辑类型在 `Resource/Skeleton/SkeletonData.h`（`AnimationClip`）。JSON 资产仍按 `Schemas/` 的约定校验
+- [ ] **P2-7 ECS 架构债**：`Registry::AllEntities()` 实现为 `view<entt::type_list<>>`（空类型列表＝恒空 view，`aliveCount` 恒 0），需改为 enTT 正确 API（`view<entt::entity>` / `storage<entt::entity>`），公共 API 语义错误是隐患。（原 ②`SceneTagComponent` 条目已删除：该组件 2026-12-05 已退役，会话隔离改由"每会话一个 World"承担）
+- [x] **P2-8 场景切换的非 ECS 驱动状态**（2026-12-06 **已完成**）：环境统一为会话数据 `EditorSession.environment`（`WorldEnvironmentData`）+ 控制器单例 `SetWorld(world, environment)`；切 Tab = 数据驱动注入，重置走 `ResetEnvironmentToDefaults()`，不再靠 `ApplyTabState` 逐个 `Clear`+`Apply`
 
 ## P3 — 功能储备（按需求取用，不做也不影响稳定性）
 
@@ -42,7 +44,7 @@ T2/T3 粒子系统（`.particle` + CS 模拟） · Froxel 体积雾（已定案�
 ViewportAggregator（设计储备，见"专项"） · AdaptiveFarPlane 第二层（定案不推进）
 
 - [ ] 头文件依赖分析小工具：CMake custom target + 脚本分析 `.d` 文件，输出头文件热度 Top 20，指导 PCH 与前向声明优化
-- [ ] 动画管线：`AnimLoader` / `CharacterLoader` / `AnimationManager` / `AnimationViewportPanel` **无限延期**（2026-08-10 定案，当前不使用）；恢复前先做 `AnimationViewportPanel` 拆分 + 蒙皮渲染统一 + Character 加载独立化（规划见 `../snapshots/AnimationSystem_Snapshot_20260801.md` §三）
+- [ ] 动画管线（**口径已更新 2026-12-06**）：`AnimLoader` / `CharacterLoader` 已改为"资产层解析值"并接入角色链路（`LoadSkeletonFile` / `LoadAnimationFile` → `RegisterSkeleton` / `RegisterClip`），`AnimationManager` 只存值；**原"无限延期"作废**。剩余：`AnimationViewportPanel`（当前代码中已不存在，需重新规划）与蒙皮渲染统一（见 `../snapshots/AnimationSystem_Snapshot_20260801.md` §三）
 
 > 具体功能设计不写在这里 —— 一律放 `Docs/architecture/` 对应主题文档（本表只留"要做/不做"的指针）。
 
@@ -98,3 +100,6 @@ ViewportAggregator（设计储备，见"专项"） · AdaptiveFarPlane 第二层
 | 代码残留清理 批次 A/B | ✅ 已完成（4 处死代码 + 10 处注释订正） | `archived/CodeCleanup_20261202.md` |
 | 天气参数统一入口 / 文档 checkbox 陈旧 | ✅ 2026-12-03 已完成 | `archived/Priority_20261203.md` |
 | 公告牌「位置纹理」路线 | ❌ 作废（反模式），现行=实例缓冲 | `archived/BillboardManager_Replan.md` |
+| 二进制 `.scene` 加载器 | ✅ 2026-12-06 删除（`LoadFromFileBinary` + `DxSceneFormat.h`），场景加载唯一入口 = JSON | 本文件 P2 原条目 |
+| 骨架/剪辑旧加载入口 | ✅ 2026-12-06 删除（`SkeletonManager::LoadFromJSON` / `LoadFromM3d`、`AnimationManager::LoadFromJSON`）；改为资产层 `LoadSkeletonFile` / `LoadAnimationFile` + `Register*` | 本文件 P3 动画管线条目 |
+| `SceneTagComponent` | ✅ 2026-12-05 退役（会话隔离改由"每会话一个 World"承担），相关 TODO 条目 2026-12-06 删除 | 本文件 P2-7 原 ② |

@@ -1,11 +1,7 @@
 #include "SkeletonManager.h"
-#include "Asset/IO/Loader/SkeletonLoader.h"
 #include "Common/Common.h"
-#include "Core/Vfs.h" // 路径统一解析（虚拟绝对 → 物理）
 #include <algorithm>
 #include <cassert>
-#include <fstream>
-#include <sstream>
 
 namespace DX12Engine::Resource {
 
@@ -102,189 +98,19 @@ SkeletonHandle SkeletonManager::RegisterSkeleton(const SkeletonData &data) {
     return handle;
 }
 
-struct M3dHeader {
-    uint32_t numMaterials;
-    uint32_t numVertices;
-    uint32_t numTriangles;
-    uint32_t numBones;
-    uint32_t numAnimationClips;
-};
+// 2026-12-06：`M3d` 二进制骨架解析（M3dHeader / ReadM3dHeader / ReadBoneKeyframes）已随
+//   `LoadFromM3d` 一并删除 —— 旧二进制路线退役，`.bone` 的解析唯一实现是
+//   `Asset/IO/Loader/SkeletonLoader.h::ParseSkeletonFile`。
 
-static bool ReadM3dHeader(std::ifstream &fin, M3dHeader &header) {
-    std::string ignore;
-    fin >> ignore; // file header text
-    fin >> ignore >> header.numMaterials;
-    fin >> ignore >> header.numVertices;
-    fin >> ignore >> header.numTriangles;
-    fin >> ignore >> header.numBones;
-    fin >> ignore >> header.numAnimationClips;
-    return fin.good();
-}
-
-static void ReadBoneKeyframes(std::ifstream &fin, BoneAnimation &boneAnimation) {
-    std::string ignore;
-    uint32_t numKeyframes = 0;
-    fin >> ignore >> ignore >> numKeyframes;
-    fin >> ignore; // {
-
-    boneAnimation.Keyframes.resize(numKeyframes);
-    for (uint32_t i = 0; i < numKeyframes; ++i) {
-        float t = 0.0f;
-        DirectX::XMFLOAT3 p(0.0f, 0.0f, 0.0f);
-        DirectX::XMFLOAT3 s(1.0f, 1.0f, 1.0f);
-        DirectX::XMFLOAT4 q(0.0f, 0.0f, 0.0f, 1.0f);
-
-        fin >> ignore >> t;
-        fin >> ignore >> p.x >> p.y >> p.z;
-        fin >> ignore >> s.x >> s.y >> s.z;
-        fin >> ignore >> q.x >> q.y >> q.z >> q.w;
-
-        boneAnimation.Keyframes[i].TimePos = t;
-        boneAnimation.Keyframes[i].Translation = p;
-        boneAnimation.Keyframes[i].Scale = s;
-        boneAnimation.Keyframes[i].RotationQuat = q;
-    }
-    fin >> ignore; // }
-}
-
-SkeletonHandle SkeletonManager::LoadFromM3d(const std::string &filepath) {
-    if (!m_initialized) {
-        return SkeletonHandle::Invalid();
-    }
-
-    std::ifstream fin(filepath, std::ios::binary);
-    if (!fin) {
-        return SkeletonHandle::Invalid();
-    }
-
-    M3dHeader header;
-    if (!ReadM3dHeader(fin, header)) {
-        return SkeletonHandle::Invalid();
-    }
-
-    if (header.numBones == 0) {
-        return SkeletonHandle::Invalid(); // 不是蒙皮模型
-    }
-
-    SkeletonData data;
-    data.BoneHierarchy.resize(header.numBones);
-    data.BoneOffsets.resize(header.numBones);
-    data.BoneNames.resize(header.numBones);
-
-    // 跳过材质和网格数据（定位到 BoneOffsets）
-    std::string ignore;
-    for (uint32_t i = 0; i < header.numMaterials; ++i) {
-        std::string matName, diffuseMap, normalMap;
-        float r, g, b, roughness;
-        bool alphaClip;
-        fin >> ignore >> matName;
-        fin >> ignore >> r >> g >> b;
-        fin >> ignore >> r >> g >> b;
-        fin >> ignore >> roughness;
-        fin >> ignore >> alphaClip;
-        fin >> ignore >> matName; // MaterialTypeName
-        fin >> ignore >> diffuseMap;
-        fin >> ignore >> normalMap;
-    }
-
-    // 跳过 SubsetTable
-    fin >> ignore; // SubsetTable header
-    for (uint32_t i = 0; i < header.numMaterials; ++i) {
-        uint32_t id, vStart, vCount, fStart, fCount;
-        fin >> ignore >> id;
-        fin >> ignore >> vStart;
-        fin >> ignore >> vCount;
-        fin >> ignore >> fStart;
-        fin >> ignore >> fCount;
-    }
-
-    // 跳过顶点
-    fin >> ignore; // Vertices header
-    for (uint32_t i = 0; i < header.numVertices; ++i) {
-        float x, y, z;
-        std::string dummy;
-        fin >> ignore >> x >> y >> z;          // Pos
-        fin >> ignore >> x >> y >> z >> dummy; // TangentU + w
-        fin >> ignore >> x >> y >> z;          // Normal
-        fin >> ignore >> x >> y;               // TexC
-        fin >> ignore >> x >> x >> x >> x;     // BoneWeights
-        fin >> ignore >> x >> x >> x >> x;     // BoneIndices
-    }
-
-    // 跳过三角形
-    fin >> ignore; // Triangles header
-    for (uint32_t i = 0; i < header.numTriangles; ++i) {
-        uint32_t a, b, c;
-        fin >> a >> b >> c;
-    }
-
-    // 读取 BoneOffsets
-    fin >> ignore; // BoneOffsets header
-    for (uint32_t i = 0; i < header.numBones; ++i) {
-        fin >> ignore >> data.BoneOffsets[i](0, 0) >> data.BoneOffsets[i](0, 1) >> data.BoneOffsets[i](0, 2) >>
-            data.BoneOffsets[i](0, 3) >> data.BoneOffsets[i](1, 0) >> data.BoneOffsets[i](1, 1) >>
-            data.BoneOffsets[i](1, 2) >> data.BoneOffsets[i](1, 3) >> data.BoneOffsets[i](2, 0) >>
-            data.BoneOffsets[i](2, 1) >> data.BoneOffsets[i](2, 2) >> data.BoneOffsets[i](2, 3) >>
-            data.BoneOffsets[i](3, 0) >> data.BoneOffsets[i](3, 1) >> data.BoneOffsets[i](3, 2) >>
-            data.BoneOffsets[i](3, 3);
-    }
-
-    // 读取 BoneHierarchy
-    fin >> ignore; // BoneHierarchy header
-    for (uint32_t i = 0; i < header.numBones; ++i) {
-        fin >> ignore >> data.BoneHierarchy[i];
-    }
-
-    // 读取 AnimationClips
-    fin >> ignore; // AnimationClips header
-    for (uint32_t clipIndex = 0; clipIndex < header.numAnimationClips; ++clipIndex) {
-        std::string clipName;
-        fin >> ignore >> clipName;
-        fin >> ignore; // {
-
-        AnimationClip clip;
-        clip.BoneAnimations.resize(header.numBones);
-        for (uint32_t boneIndex = 0; boneIndex < header.numBones; ++boneIndex) {
-            ReadBoneKeyframes(fin, clip.BoneAnimations[boneIndex]);
-        }
-        fin >> ignore; // }
-
-        data.Animations[clipName] = clip;
-    }
-
-    return RegisterSkeleton(data);
-}
+// 2026-12-06：`LoadFromM3d`（旧二进制骨架）已删除 —— 零调用者，且二进制路线退役。
+//   骨架加载唯一入口：`SkeletonData` 值 + `RegisterSkeleton`（解析见 SkeletonLoader::ParseSkeletonFile）。
 
 // ============================================================================
-// LoadFromJSON — 从 .bone 骨架资产（JSON）加载
-//
-// 格式（CharacterAsset.md §四）：
-//   { "version": 1, "bones": [ { "name", "parentIndex", "position", "rotation", "scale" }, ... ] }
-//
-// 语义约定：
-//   - TRS 为引擎空间（Y-up）的 rest pose 局部变换，AssetTool 导出 .bone 时负责
-//     Z-up → Y-up 修正（Body_d offset + 层级累乘 + Ry180°），此处不做坐标系转换
-//     （与 LoadFromM3d 直接读 BoneOffsets 一致）。
-//   - BoneOffsets 由 rest pose 世界矩阵求逆得到，与 M3D 的偏移矩阵语义一致。
-//   - 兼容字段名：正式 .bone 用 parentIndex，hod.json 预览用 parent。
-//   解析逻辑见 Asset/IO/Loader/SkeletonLoader.h（ParseBoneFile），异步路径由
-//   SkeletonLoadTask 复用同一解析函数。
+// 2026-12-06：`LoadFromJSON` 已删除 —— Manager 不再承担路径解析与 IO。
+//   骨架加载唯一入口 = 资产层解析值 + 本类 `RegisterSkeleton`：
+//     `SkeletonLoader::LoadSkeletonFile(path, SkeletonData&, error)` → `RegisterSkeleton(data)`
+//   （异步路径由 `SkeletonLoadTask` 复用同一解析函数）。
 // ============================================================================
-SkeletonHandle SkeletonManager::LoadFromJSON(const std::string &bonePath) {
-    if (!m_initialized) {
-        return SkeletonHandle::Invalid();
-    }
-
-    // 路径解析归属资产管线（2026-12-05）：接受虚拟绝对（/Content/...）或物理绝对，统一转物理
-    const std::string resolvedPath = DX12Engine::Core::Vfs::ResolveFromRoot(bonePath);
-
-    SkeletonData data;
-    if (!ParseBoneFile(resolvedPath, data)) {
-        return SkeletonHandle::Invalid();
-    }
-
-    return RegisterSkeleton(data);
-}
 
 const SkeletonData *SkeletonManager::GetSkeleton(SkeletonHandle handle) const {
     if (!IsValid(handle)) {

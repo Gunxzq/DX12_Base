@@ -157,6 +157,18 @@ JSON 格式，扁平化存储，实体间的关系通过 ID 引用表达（`rela
 
 程序化生成时由 `SceneConstructor` 在 `OnDependenciesLoaded` 阶段调用 `GeometryGenerator` 生成立方体或球体的 VB/IB，创建 DEFAULT 堆 GPU 缓冲并注册到 `GeometryResourceManager`，不依赖外部 mesh 文件。详见 `GeometryGenerator` 接口文档。
 
+> **提供掩码（2026-12-06 定案，已实施）**：`sceneEnvironment` 的**每个子块都可缺失，缺失 = 不下发**
+> （运行期保持引擎现值），只有文件里真的出现的子块才算"已提供"。
+> 三端一致：①`SceneEnvironment::from_json` 按 `j.contains()` 置 `*Provided` 位；
+> ②`SceneTaskOrchestrator` Step 3 以 `MakeOverrideEnvironment()`（全哨兵）为底，只搬已提供块；
+> ③`SceneEnvironment::to_json` **只写已提供块**（否则保存一次就把引擎默认值固化成显式配置）。
+> 触发这次修正的坑：场景文件没有 `fog`/`weather` 段，运行时却出现贴地雾与湿地积水 ——
+> 因为缺省值（`FogDesc.mistLayerEnabled=true`、`WeatherDesc.wetness=0.6`）是"合法数值"，
+> 被 `MergeEnvironment` / `*Manager::SetParams` 的哨兵判断误当成显式覆盖。
+> 同批把默认值改干净：`wetness` 0.6 → **0**、`mistLayerEnabled` true → **false**（雾/雨开关本来就默认关）。
+> 已知边界：切 Tab 时 `CaptureEnvironmentFromServices` 会把**服务现值全量回写**会话环境 → 哨兵被填满，
+> 之后保存会写出全部块（等于"显式提供"）；这是"面板可实时调参"与"保留来源"之间的既有取舍。
+
 > **设计原则**：`sceneEnvironment` 中的数据无 TransformComponent、不被剔除、不被拾取、不被属性卡编辑。它们由 Manager 直接在初始化阶段设置。`entities` 中的 ECS 实体数据则参与完整的剔除/拾取/编辑/序列化流程。详见 `Docs/architecture/core/EngineOverview.md §9.6`。
 
 ### 1.2 依赖收集
@@ -226,7 +238,7 @@ JSON 格式，扁平化存储，实体间的关系通过 ID 引用表达（`rela
 
 | JSON 字段 | ECS 组件 | 层 | 处理器 |
 |-----------|----------|:---|--------|
-| `transform` | `TransformComponent` | Scene Entity Data | SceneConstructSystem 构造时预计算世界矩阵 |
+| `transform` | `TransformComponent` | Scene Entity Data | 装配器（`AssembleScene`）构造时预计算世界矩阵 |
 | `mesh` | `MeshComponent` | Scene Entity Data | 从 geoMap / matMap 查找 GPU handle |
 | `light` | `LightComponent` | Scene Entity Data | 注册到 LightManager |
 | `camera` | `CameraComponent` | Scene Entity Data | 注册到 CameraManager |
@@ -299,21 +311,21 @@ SceneConstructor::LoadScene
           ├─ Step 4: SceneConstructData + 材质 buffer COPY 上传
           └─ PostEvent(GeneratorTaskCompleteEvent, payload=genType<<32|sceneId)
                 ↓
-         SceneConstructSystem
+         装配器 AssembleScene（旧名 SceneConstructSystem 已删除）
            └─ 遍历 entities → ECS Entity + 组件
 ```
 
 ### 2.2 各角色职责
 
-参见 `AsyncPipelineResponsibilities.md`，简要概括如下：
+现行四角色（Loader → 编排器 → AssetManager → 装配器）的完整职责/输入输出/禁则见 `AssetPipeline.md`，
+本节只保留场景文件视角的一句话概括：
 
 | 角色 | 职责 |
 |------|------|
-| **SceneLoader** | JSON → SceneDescription（一次解析，无二次 IO） |
-| **AssetManager** | 文件→GPU 句柄（Mesh/Texture），不关心组合 |
-| **SceneConstructor** | 编排依赖、SRV 映射、材质注册、buffer 上传、发事件 |
-| **BackgroundExecutor** | 后台执行 LoadTask（cpuWork + gpuWork），Tick 驱动提交 |
-| **SceneConstructSystem** | 响应事件 → SharedDataStore → 创建 ECS Entity |
+| **Loader**（`SceneLoader`） | JSON → `SceneDescription`（一次解析，无二次 IO；引用归一化为虚拟绝对） |
+| **编排器**（`SceneTaskOrchestrator`） | 收集依赖 → `LoadBatch` → SRV/几何映射 → 内联材质注册 → 材质 buffer 上传 → 产物入库 + 发事件 |
+| **AssetManager** | 文件 → 原子资产句柄（Mesh/Texture；不关心组合）；`BackgroundExecutor` 负责三段式执行 |
+| **装配器**（`AssembleScene`） | 响应事件 → 取产物 → 创建 ECS 实体与组件（不解析文件、不加载资源） |
 
 ### 2.3 材质在管线中的位置
 
@@ -503,7 +515,7 @@ CreateHeap + CreatePlacedResource（单一大堆，零碎片）
 
 | 组件/字段 | 状态 | 原因 | 后续支持 |
 |:----------|:-----|:------|:---------|
-| **SkinnedComponent** | ❌ 未导出 | ECS 中无反向映射（skeleton/animationClip key 未缓存） | 在 `m_entityDescs` 缓存中增加 `skinned` 字段 |
+| **SkinnedComponent** | ❌ 未导出（2026-12-05 撤回导出端） | ECS 中无反向映射（skeleton/animationClip key 未缓存） | 在 `m_entityDescs` 缓存中增加 `skinned` 字段 |
 | **CameraComponent** | ✅ 已修复 | ECS `CameraComponent` 已创建，`SceneConstructor::ConstructEntity` 已实现，`ExportToDescription` 已支持直接读取 ECS 组件 | — |
 | **BillboardComponent** | ⚠️ 依赖缓存 | 从 `m_entityDescs` 中读取缓存的 key；新创建（未缓存）的 billboard 实体丢失 | 无缓存的实体 fallback 读取 ECS 组件原始参数 |
 | **TerrainComponent** | ⚠️ 依赖缓存 | 同 billboard，key 从缓存读取 | 同上 |

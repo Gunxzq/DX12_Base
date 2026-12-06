@@ -1,9 +1,21 @@
 # 场景管理器（SceneManager）架构
 
 > 日期：2026-07-17
-> 状态：📋 新设计
+> 状态：📋 新设计 → ❌ **已被取代（2026-12-06，仅标注，原文保留）**：本文的 `SceneManager` 由 `World::WorldController` 取代；数据归属与环境口径（资产描述 `SceneEnvironment` / 内存模型 `WorldEnvironmentData`）见 `WorldDataLayering.md` 与 `WorldControllerAndAssembler.md`。本文保留为历史设计记录。
 > 关联：`SceneFileAndLoading.md`、`SceneConstructor`、`GameWorld`、`EditorScene`
 > 后续：`ECS/SceneModule.md`（各子模块详细设计）
+>
+> ⚠️ **口径演进（2026-12-05，仅标注、原文保留）**：§1.2 第 1 条「SceneManager 是运行时场景的**中心权威** —
+> 持有当前场景的实体清单、环境状态、生命周期状态」已演进为**数据与控制器分离**：
+> **数据是权威**（`SceneData` = `World` + `SceneEnvironment` + `StreamingLayout`），`SceneManager` 是**控制器**、不持有数据、只更新数据。
+> §1.2 第 2 条「Scene 是活体状态（ECS 实体 + 环境 + 光照 + 天空盒）」仍成立、保留。
+>
+> 另外三处判为**历史包袱、确认淘汰**（同次定案）：①§1.2 目标 5 的**内部子模块化**（`PhysicsScene`/`AudioScene`/`RenderScene`）
+> ——领域视角改由**服务层 + ECS 组件**承担，不在场景管理器内部挂子模块；②「**场景序列化器**」自称——序列化独立为
+> `SceneSerializer`（`SceneDescription ↔ SceneData` 纯函数）；③`SceneTransition::Additive` + `PrepareSceneSwitch`
+> ——ECS-first + cell 流送下"叠加"= 只 spawn 不 despawn，由流送系统表达，不该是引擎级枚举。
+>
+> 详见 `SceneDataAndController.md`（v2）：§六 `RenderScene` 作为独立对象应消失、§十一 包袱清单、§九 迁移路径。
 
 ---
 
@@ -563,11 +575,11 @@ GameSceneManager
 
 class GameSceneManager {
 public:
-    void Initialize(DX12Engine::Scene::SceneManager* sceneMgr,
+    void Initialize(DX12Engine::World::WorldController* sceneMgr,
                     DX12Engine::Boot::GameContext* context);
 
     // 包装方法
-    DX12Engine::Scene::SceneManager* GetSceneManager() const { return m_sceneMgr; }
+    DX12Engine::World::WorldController* GetSceneManager() const { return m_sceneMgr; }
     uint64_t CreateEntity() { return m_sceneMgr ? m_sceneMgr->CreateEntity() : UINT64_MAX; }
     void RegisterEntity(uint64_t entity) { if (m_sceneMgr) m_sceneMgr->RegisterEntity(entity); }
     DX12Engine::ECS::Registry* GetRegistry() const { return m_sceneMgr ? m_sceneMgr->GetRegistry() : nullptr; }
@@ -580,9 +592,9 @@ public:
     bool IsLoading() const;
 
 private:
-    void OnSceneConstructReady(const DX12Engine::Scene::SceneConstructData& sceneData);
+    void OnSceneConstructReady(const DX12Engine::Construct::SceneConstructData& sceneData);
 
-    DX12Engine::Scene::SceneManager* m_sceneMgr = nullptr;
+    DX12Engine::World::WorldController* m_sceneMgr = nullptr;
     DX12Engine::Boot::GameContext* m_context = nullptr;
     std::unique_ptr<DX12Engine::Scene::SceneConstructor> m_sceneCtor;
     bool m_initialized = false;
@@ -633,6 +645,11 @@ EditorSceneManager
   └─ 场景文件管理：NewScene / SaveScene / ExportToDescription
 ```
 
+> **[2026-12-06 状态注记] 本节与下方头文件摘录里的 `GetDefaultSceneDescription()`（含「默认场景描述」职责行）**：
+> 该方法与 `LoadDefaultSceneDescription` / `SwitchScene` 已**连体删除**（`SceneEditor`，2026-12-06）。
+> 定案 = **不需要默认场景，加载什么文件就是什么内容** —— 启动不再造 `EditorDefault` 空场景，
+> 场景只能经 `.scene`/`.json` handler → `DocumentOpenService` 打开。原文保留作历史记录。
+
 ### 5.3 特化职责
 
 | 职责 | 说明 |
@@ -651,11 +668,11 @@ EditorSceneManager
 class EditorSceneManager {
 public:
     // 初始化
-    void Initialize(DX12Engine::Scene::SceneManager* sceneMgr,
+    void Initialize(DX12Engine::World::WorldController* sceneMgr,
                     DX12Engine::Boot::GameContext* context);
 
     // 包装方法
-    DX12Engine::Scene::SceneManager* GetSceneManager() const { return m_sceneMgr; }
+    DX12Engine::World::WorldController* GetSceneManager() const { return m_sceneMgr; }
     uint64_t CreateEntity() { return m_sceneMgr ? m_sceneMgr->CreateEntity() : UINT64_MAX; }
     void RegisterEntity(uint64_t entity) { if (m_sceneMgr) m_sceneMgr->RegisterEntity(entity); }
     DX12Engine::ECS::Registry* GetRegistry() const { return m_sceneMgr ? m_sceneMgr->GetRegistry() : nullptr; }
@@ -683,9 +700,9 @@ public:
     static DX12Engine::Resource::SceneDescription GetDefaultSceneDescription();
 
 private:
-    void OnSceneConstructReady(const DX12Engine::Scene::SceneConstructData& sceneData);
+    void OnSceneConstructReady(const DX12Engine::Construct::SceneConstructData& sceneData);
 
-    DX12Engine::Scene::SceneManager* m_sceneMgr = nullptr;
+    DX12Engine::World::WorldController* m_sceneMgr = nullptr;
     DX12Engine::Boot::GameContext* m_context = nullptr;
     std::filesystem::path m_sceneFilePath;
     bool m_dirty = false;

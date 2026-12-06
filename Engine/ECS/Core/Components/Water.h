@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Renderer/Material/MaterialHandle.h"
+#include "Resource/Struct/MaterialHandle.h"
 #include <DirectXMath.h>
 #include <cstdint>
 #include <d3d12.h>

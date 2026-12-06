@@ -79,7 +79,7 @@ API（`namespace DX12Engine::Core::Vfs`）：
 | 层 | 做什么 | 不做什么 |
 |---|---|---|
 | **解析器**（`SceneLoader::LoadFromFile` / `ParseCharacterFile`） | 知道容器在哪，把容器内引用归一化成**虚拟绝对**（`ResolveToVirtual`） | 不碰 GPU、不建 ECS 实体 |
-| **资产管线入口**（`AssetManager::Load/LoadBatch/LoadAnimation`、`SkeletonManager::LoadFromJSON`、`AnimationManager::LoadFromJSON`、`Async::ParseMaterialFile`、`AssetLoader`） | 用 `ResolveFromRoot` 把虚拟绝对 / 物理绝对统一转物理；生成 cache key | 不再需要调用方告诉它基准 |
+| **资产管线入口**（`AssetManager::Load/LoadBatch/LoadAnimation`、`SkeletonLoader::LoadSkeletonFile`、`AnimLoader::LoadAnimationFile`、`Async::ParseMaterialFile`、`AssetLoader`） | 用 `ResolveFromRoot` 把虚拟绝对 / 物理绝对统一转物理；生成 cache key | 不再需要调用方告诉它基准；**2026-12-06**：`Skeleton/AnimationManager::LoadFromJSON` 已删除，路径解析只在资产层 |
 | **编排器**（`SceneTaskOrchestrator` / `CharacterTaskOrchestrator`） | 依赖收集、提交批、组装、发事件 | **不做目录处理**（不再算 baseURL / 容器目录，不再改写依赖路径） |
 | **装配层**（`SceneEditor` / `CharacterEditor` 的实体装配） | 读 `EntityDesc` 建组件 | **不调解析函数** |
 | 渲染 / 剔除 / 阴影 | 消费句柄 | 完全不感知路径 |

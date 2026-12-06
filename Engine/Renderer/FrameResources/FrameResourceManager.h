@@ -1,9 +1,9 @@
 #pragma once
 #include "FrameResourceConfig.h"
+#include "FrameResourceTypes.h"
 #include "Resource/Core/DescriptorHeapCollection.h" // HeapTag（临时 SRV 槽位 heapTag 参数，规则 17）
 #include "Resource/Struct/Descriptor.h"
 #include "RingBuffer.h"
-#include "Struct/FrameResourceTypes.h"
 #include <d3d12.h>
 #include <string>
 #include <unordered_set>

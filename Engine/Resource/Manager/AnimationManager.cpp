@@ -1,7 +1,5 @@
 #include "AnimationManager.h"
-#include "Asset/IO/Loader/AnimLoader.h"
 #include "Common/Common.h"
-#include "Core/Vfs.h" // 路径统一解析（虚拟绝对 → 物理）
 #include <algorithm>
 
 namespace DX12Engine::Resource {
@@ -99,20 +97,11 @@ ClipHandle AnimationManager::RegisterClip(const AnimationClip &clip) {
     return handle;
 }
 
-ClipHandle AnimationManager::LoadFromJSON(const std::string &animPath, const std::vector<std::string> &boneNames) {
-    if (!m_initialized) {
-        return ClipHandle::Invalid();
-    }
-
-    // 路径解析归属资产管线（2026-12-05）：接受虚拟绝对（/Content/...）或物理绝对，统一转物理
-    const std::string resolvedPath = DX12Engine::Core::Vfs::ResolveFromRoot(animPath);
-
-    AnimationClip clip;
-    if (!ParseAnimFile(resolvedPath, clip, boneNames))
-        return ClipHandle::Invalid();
-
-    return RegisterClip(clip);
-}
+// ============================================================================
+// 2026-12-06：`LoadFromJSON` 已删除 —— Manager 不再承担路径解析与 IO。
+//   剪辑加载唯一入口 = 资产层解析值 + 本类 `RegisterClip`：
+//     `AnimLoader::LoadAnimationFile(path, boneNames, AnimationClip&, error)` → `RegisterClip(clip)`
+// ============================================================================
 
 // ============================================================================
 // 查询

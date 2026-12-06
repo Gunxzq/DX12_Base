@@ -1,5 +1,4 @@
 #include "AssetManager.h"
-#include "Asset/IO/Loader/SceneDescription.h"
 #include "Background/AnimationLoadTask.h"
 #include "Background/GeometryProceduralTask.h"
 #include "Common/Common.h"
@@ -46,21 +45,16 @@ void AssetManager::Shutdown() {
 }
 
 // ========================================================================
-// 注册表：RegisterLoader / InferType / FindLoader / Load
+// 注册表：RegisterLoader / FindLoader / Load
 // ========================================================================
 
-void AssetManager::RegisterLoader(std::string ext, AssetType type, LoaderFunc func) {
+void AssetManager::RegisterLoader(std::string ext, LoaderFunc func) {
     // 统一小写带点（".dxmesh"），忽略大小写
     for (auto &c : ext)
         c = (char)tolower((unsigned char)c);
     if (ext.empty() || ext[0] != '.')
         ext = "." + ext;
-    m_loaders[ext] = LoaderEntry{std::move(func), type};
-}
-
-AssetType AssetManager::InferType(const std::string &path) const {
-    const LoaderEntry *entry = FindLoader(path);
-    return entry ? entry->type : AssetType::None;
+    m_loaders[ext] = LoaderEntry{std::move(func)};
 }
 
 const LoaderEntry *AssetManager::FindLoader(const std::string &path) const {
@@ -70,19 +64,7 @@ const LoaderEntry *AssetManager::FindLoader(const std::string &path) const {
     for (auto &c : ext)
         c = (char)tolower((unsigned char)c);
     auto it = m_loaders.find(ext);
-    if (it != m_loaders.end())
-        return &it->second;
-
-    // 2. 双后缀：剥掉 .json 再查（kd-03.scene.json → stem=kd-03.scene → .scene）
-    if (ext == ".json") {
-        std::string ext2 = p.stem().extension().string();
-        for (auto &c : ext2)
-            c = (char)tolower((unsigned char)c);
-        auto it2 = m_loaders.find(ext2);
-        if (it2 != m_loaders.end())
-            return &it2->second;
-    }
-    return nullptr;
+    return it != m_loaders.end() ? &it->second : nullptr;
 }
 
 uint32_t AssetManager::Load(const std::string &path, AssetCallback onComplete, uint8_t priority) {
@@ -105,7 +87,6 @@ uint32_t AssetManager::Load(const std::string &path, AssetCallback onComplete, u
     if (!m_deviceContext || !m_executor) {
         if (onComplete) {
             AssetResult result;
-            result.type = InferType(resolvedPath);
             result.path = resolvedPath;
             result.success = false;
             onComplete(result);
@@ -124,7 +105,6 @@ uint32_t AssetManager::Load(const std::string &path, AssetCallback onComplete, u
     if (!entry) {
         if (onComplete) {
             AssetResult result;
-            result.type = InferType(resolvedPath);
             result.path = resolvedPath;
             result.success = false;
             onComplete(result);
@@ -155,7 +135,6 @@ uint32_t AssetManager::LoadAnimation(const std::string &path, const std::vector<
     if (!m_executor || !m_animMgr) {
         if (onComplete) {
             AssetResult result;
-            result.type = AssetType::Animation;
             result.path = resolvedPath;
             result.success = false;
             onComplete(result);
@@ -182,7 +161,6 @@ uint32_t AssetManager::LoadAnimation(const std::string &path, const std::vector<
         if (origOnComplete)
             origOnComplete(success);
         AssetResult res;
-        res.type = AssetType::Animation;
         res.path = *sharedPath;
         res.success = result->handle.IsValid();
         if (result->handle.IsValid())
@@ -236,7 +214,6 @@ uint32_t AssetManager::LoadProceduralGeometry(const std::string &uri, AssetCallb
     if (parts.empty()) {
         if (onComplete) {
             AssetResult result;
-            result.type = AssetType::Mesh;
             result.path = uri;
             result.success = false;
             onComplete(result);
@@ -274,7 +251,6 @@ uint32_t AssetManager::LoadProceduralGeometry(const std::string &uri, AssetCallb
         if (prevOnComplete)
             prevOnComplete(success);
         AssetResult res;
-        res.type = AssetType::Mesh;
         res.path = *sharedUri;
         res.success = result->success;
         res.geometryHandle = result->geometryHandle;

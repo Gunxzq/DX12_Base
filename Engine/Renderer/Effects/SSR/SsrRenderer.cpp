@@ -5,7 +5,7 @@
 #include "Renderer/RHI/Command/CommandList/CommandList.h"
 #include "Renderer/Utils/ShaderUtils.h"
 #include "Resource/Core/DescriptorHeapCollection.h"
-#include <d3dx12.h>
+#include "Common/d3dx12.h"
 
 namespace DX12Engine {
 namespace Renderer {

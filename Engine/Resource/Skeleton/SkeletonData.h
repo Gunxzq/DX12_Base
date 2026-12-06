@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Asset/Definitions/Metadata.h" // 资产元数据（所有资产共用）
+
 #include <DirectXMath.h>
 #include <cstdint>
 #include <string>
@@ -34,10 +36,25 @@ struct BoneAnimation {
 // ============================================================================
 struct AnimationClip {
     std::vector<BoneAnimation> BoneAnimations;
+    Metadata metadata; // 资产元数据（.anim 的 metadata 块；缺省全默认值）
 
     float GetClipStartTime() const;
     float GetClipEndTime() const;
     void Interpolate(float t, std::vector<DirectX::XMFLOAT4X4> &outBoneTransforms) const;
+};
+
+// ============================================================================
+// 锚点（挂点）— 骨架内的有名坐标系
+//
+//   引用一块骨骼作为父坐标系；不是骨骼、不参与蒙皮、不进骨骼层级。
+//   可被武器 / 特效口 / IK 目标 / 相机肩位按名消费（见 CharacterAsset.md §五）。
+// ============================================================================
+struct SocketDesc {
+    std::string Name;                          // 锚点名（骨架内唯一）
+    std::string Bone;                          // 父骨骼名（空 = 挂骨架根部）
+    DirectX::XMFLOAT3 Position = {0, 0, 0};    // 相对父坐标系平移
+    DirectX::XMFLOAT4 Rotation = {0, 0, 0, 1}; // 相对父坐标系四元数 [x,y,z,w]
+    DirectX::XMFLOAT3 Scale = {1, 1, 1};       // 相对父坐标系缩放
 };
 
 // ============================================================================
@@ -48,6 +65,8 @@ struct SkeletonData {
     std::vector<DirectX::XMFLOAT4X4> BoneOffsets;              // 偏移矩阵（绑定姿势逆矩阵）
     std::vector<std::string> BoneNames;                        // 骨骼名称
     std::unordered_map<std::string, AnimationClip> Animations; // 动画片段列表
+    std::vector<SocketDesc> Sockets;                           // 锚点表（.bone v2；v1 为空）
+    Metadata metadata;                                         // 资产元数据（.bone 的 metadata 块；缺省全默认值）
 
     uint32_t BoneCount() const { return static_cast<uint32_t>(BoneHierarchy.size()); }
     bool IsValid() const { return !BoneHierarchy.empty(); }

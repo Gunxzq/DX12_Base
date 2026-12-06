@@ -1,6 +1,7 @@
 // PSOFactory.cpp
 #include "PSOFactory.h"
 #include "Common/d3dUtil.h"
+#include "Core/Vfs.h" // 描述文件路径解析（虚拟根 = 项目根）
 #include "Logger/Logger.h" // 未知格式名告警（2026-12-02：防 UNKNOWN 静默通过）
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include <nlohmann/json.hpp>
@@ -315,10 +316,8 @@ ID3D12PipelineState *PSOFactory::GetOrCreatePSO(const std::string &rendererName,
     if (it != m_psoCache.end())
         return it->second.Get();
 
-    // 解析渲染器描述：优先 contentRoot 绝对路径（运行时工作目录非项目根，见 LoadRenderer 失败诊断）
-    std::string jsonPath = m_contentRoot.empty()
-                               ? "Content/Renderers/" + rendererName + ".renderer.json"
-                               : m_contentRoot + "/Content/Renderers/" + rendererName + ".renderer.json";
+    // 解析渲染器描述：虚拟根下 Content/Renderers/{name}.renderer.json（运行时工作目录非项目根，见 Core/Vfs.h）
+    const std::string jsonPath = Core::Vfs::ResolveFromRoot("Content/Renderers/" + rendererName + ".renderer.json");
     RendererDesc desc;
     if (!LoadRenderer(jsonPath, desc)) {
         OutputDebugStringA(("[PSOFactory] LoadRenderer failed: " + jsonPath + "\n").c_str());
@@ -345,9 +344,7 @@ ID3D12PipelineState *PSOFactory::GetOrCreateWireframePSO(const std::string &rend
     if (it != m_psoCache.end())
         return it->second.Get();
 
-    std::string jsonPath = m_contentRoot.empty()
-                               ? "Content/Renderers/" + rendererName + ".renderer.json"
-                               : m_contentRoot + "/Content/Renderers/" + rendererName + ".renderer.json";
+    const std::string jsonPath = Core::Vfs::ResolveFromRoot("Content/Renderers/" + rendererName + ".renderer.json");
     RendererDesc desc;
     if (!LoadRenderer(jsonPath, desc)) {
         OutputDebugStringA(("[PSOFactory] LoadRenderer failed: " + jsonPath + "\n").c_str());
@@ -449,9 +446,7 @@ ID3D12RootSignature *PSOFactory::GetOrCreateRootSignature(const std::string &ren
     if (it != m_rootSigCache.end())
         return it->second.Get();
 
-    std::string jsonPath = m_contentRoot.empty()
-                               ? "Content/Renderers/" + rendererName + ".renderer.json"
-                               : m_contentRoot + "/Content/Renderers/" + rendererName + ".renderer.json";
+    const std::string jsonPath = Core::Vfs::ResolveFromRoot("Content/Renderers/" + rendererName + ".renderer.json");
     RendererDesc desc;
     if (!LoadRenderer(jsonPath, desc)) {
         OutputDebugStringA(("[PSOFactory] LoadRenderer failed: " + jsonPath + "\n").c_str());

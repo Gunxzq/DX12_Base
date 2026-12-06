@@ -108,7 +108,7 @@ DocumentManager
 | 格式 | 状态 |
 |:--|:--|
 | `.character` | ✅ 已接入（预览实体 + 骨骼大纲 + 资产卡） |
-| `.scene` / `.json`（场景） | ✅ 经统一入口（2026-12-05）：`SceneEditor` 注册 parse/build handler（R9） |
+| `.scene` / `.json`（场景） | ✅ 经统一入口（2026-12-05）：`SceneEditor` 注册 parse/build handler（R9）<br>🟡 **2026-12-06 进展**：装配 / 环境交付 / 激活判据均已收口（§7.4 缺口 1、2 已修，"粗筛只入 1 条"结论已撤回）；**仅剩"首屏无内容"一项待定论** —— 块成员 → `m_slotTable` → `m_blockExpanded` → 桶这一跳待诊断日志确认 |
 | `.dxmesh` / `.mat` / 纹理 | 预览链路已于 2026-12-05 整体拆除：当前**无 handler**，双击只记一条日志，待重新规划 |
 | 文本 / 脚本（`Kind=Text`） | **未实现**：Outliner 可显示结构、Properties 只读文本 —— "任意资源预览"的下一步 |
 
@@ -409,10 +409,10 @@ builder 有效则复用 —— 否则日志会出现同一骨架 `index=0` 与 `
 属于另一个尚未成型的层。因此：
 
 - 解析器本身（`SceneLoader::Parse*` / `ParseCharacterFile`）是纯函数、无 D3D 依赖，**线程无关**
-  （`AsyncPipelineResponsibilities.md:37`："纯 CPU 同步操作，在任意线程可调用"）；
+  （`AssetPipeline.md`："纯 CPU 同步操作，在任意线程可调用"）；
 - 要判的不是"解析放在哪个类里"，而是**产出是不是单一句柄**、**是否落在 `cpuWork`（后台线程）**；
 - **多层嵌套/复合引用复合的情况今天还不存在**，所以复合层只需一层（复合 → 原子清单），
-  计数聚合（`AssetBatch`）已足够，不需要任务图（`AsyncPipelineResponsibilities.md:121` 已定案）。
+  计数聚合（`AssetBatch`）已足够，不需要任务图（`AssetPipeline.md` 已定案）。
 
 ### 6.4 痛点清单
 
@@ -427,7 +427,7 @@ builder 有效则复用 —— 否则日志会出现同一骨架 `index=0` 与 `
 | **P7** | 两条装配路径：`ConstructEntity` vs `BuildCharacterViaScene` 手搓 | `SceneConstructor.cpp:1492` vs `:343-385` | 新组件永远改两处 |
 | **P8** | 回报入口分叉：`request.onBuilt` 与 `m_onDocEntitiesBuilt`；默认方向光只在后者建 | `EditorDocumentManager.cpp:369-402` vs `:150-192` | 走哪条分支决定"有没有灯" |
 | **P9** | `SceneConstructor` 是单份状态的伪服务（`m_desc/m_batch/m_loading`），且 Editor 持有两个实例 | `SceneConstructor.cpp:499-507`、`Editor.h:112` | 多文档并发时后一个静默失败 |
-| **P10** | 主线程 burst：解析、`OnDependenciesLoaded`（逐材质注册）、`ConstructEntity` 全量、八叉树重建都在单帧同步完成，工作线程仅 2 个 | 见 `AsyncPipelineResponsibilities.md` | 大场景"结束瞬间冻住" |
+| **P10** | 主线程 burst：解析、`OnDependenciesLoaded`（逐材质注册）、`ConstructEntity` 全量、八叉树重建都在单帧同步完成，工作线程仅 2 个 | 见 `AssetPipeline.md` | 大场景"结束瞬间冻住" |
 
 ### 6.5 目标模型：原子层 / 复合层 / 编辑器层
 
@@ -446,7 +446,7 @@ builder 有效则复用 —— 否则日志会出现同一骨架 `index=0` 与 `
 | `MeshLoader.cpp` | 同构，`MeshLoadTask::Create` | `MeshLoadTask`（读二进制 + VB/IB 上传） | `GeometryHandle` |
 | **`CharacterLoader`** | ❌ **无对应 `*LoadTask`** | 自己解析 + 骨架 + 材质 + 依赖计数 | 依赖清单 + 句柄聚合（**不是原子**） |
 
-配套事实：`AsyncPipelineResponsibilities.md:44` 把管线终点定义为"输出 `AssetResult`（GPU 句柄）"，
+配套事实：`AssetPipeline.md` 把管线终点定义为"输出 `AssetResult`（GPU 句柄）"，
 `:37` 明确解析器"纯 CPU 同步操作，在任意线程可调用"。所以 **`AssetManager::m_loaders` 的性质是"原子资产路由表"**。
 `.terrain` / `.anim` 有 `*LoadTask` 却没进表 —— 那是**表要补全**，与**越层**是两件事（见 §6.9）。
 
@@ -483,7 +483,7 @@ L1 的形态（`.scene` 已经是这个形状，只是没抽象成注册项）�
 | VS Code | `CustomEditorProvider` / `DocumentRegistry`（glob） | 扩展宿主线程 | virtual document |
 
 共同点只有一句：**解析属于装载管线，不搬到管线外；区别只在"哪个线程跑"和"依赖怎么表达"。**
-本项目已定案选"计数聚合"（`AsyncPipelineResponsibilities.md:121`），与 UE/Unity 同一路线。
+本项目已定案选"计数聚合"（`AssetPipeline.md`），与 UE/Unity 同一路线。
 
 #### 6.5.4 编辑器层（L2）目标结构
 
@@ -572,12 +572,12 @@ L2 不重复实现加载：`Rendered` 类最终仍落到 **L1（复合解析 + �
 
 | # | 发现 | 位置 |
 |:-:|:--|:--|
-| 1 | 异步管线文档的 cpuWork 职责表**已过期**：`Material` 一行写着"（无——材质数据来自场景内联，不走 AssetManager）"，但 `.mat` 早已注册，且 `MaterialLoadTask` 就在 cpuWork 里解析 | `AsyncPipelineResponsibilities.md:53` vs `MaterialLoader.cpp:12` |
+| 1 | ~~异步管线文档的 cpuWork 职责表已过期~~：**2026-12-06 已修正** —— `Material` 一行改为"两种来源：`.mat` 文件走 `MaterialLoader` 的 cpuWork；场景/角色**内联**材质由编排器 `RegisterInlineMaterials` 直接注册（不经 AssetManager）" | `AssetPipeline.md` §2.3 vs `MaterialLoader.cpp` |
 | 2 | `TerrainLoadTask` / `AnimationLoadTask` 存在但未进路由表（`RegisterLoader` 无 `.terrain` / `.anim`）——属于**补表**，与"越层"是两件事 | `Engine/Background/` vs `AssetManager.cpp:54` |
 | 3 | `InferType` 的双后缀剥壳（`.scene.json` → `.scene`）目前是**死代码**：全工程无 `RegisterLoader(".scene")`，剥壳后仍查不到 | `AssetManager.cpp:79` |
 
 > **教训（本轮记录）**：本节初稿曾把"`.scene` 不在 `RegisterLoader`"判为缺陷，并据此提议"把场景纳入资产管线"。
-> 该判断与 `AsyncPipelineResponsibilities.md` §B.3（loader 按后缀解析 → 依赖清单 → 发加载任务）和
+> 该判断与 `AssetPipeline.md` §B.3（loader 按后缀解析 → 依赖清单 → 发加载任务）和
 > §7（复合资产依赖用计数聚合）两条既有定案冲突。纠正后的正确判据是
 > **"产出是不是单一句柄"**：产出单句柄 = 原子 = 进 `m_loaders`；产出 `Desc` + 依赖清单 = 复合 = 留 L1。
 > 结论：`.scene` 不进表是正确的，`.character` 该移出 —— 方向正好相反。
@@ -623,9 +623,44 @@ if (m_docMgr) {
 
 | 步 | 内容 | 风险 | 状态 |
 |:-:|:--|:-:|:--|
-| **A1** | 新增 `Engine/Core/RuntimeIdGenerator.h` + `Editor/EditorLib/Core/EditorSession.h`（**只定义、不接线**，不含 `EditorSnapshot`） | 零 | 执行中 |
-| **A2** | `EditorDocumentManager` 的 `Document` → `EditorSession`（公开 API 与帧首队列全部保留） | 低 | 待 A1 编译通过 |
-| **A3** | 场景 Tab 折叠进 session | 中 | **暂缓**（依赖 `SceneSnapshot`，而它当前不动） |
+| **A1** | 新增 `Engine/Core/RuntimeIdGenerator.h` + `Editor/EditorLib/Core/EditorSession.h`（**只定义、不接线**，不含 `EditorSnapshot`） | 零 | ✅ **已落地（2026-12-06 复核）** |
+| **A2** | `EditorDocumentManager` 的 `Document` → `EditorSession`（公开 API 与帧首队列全部保留） | 低 | ✅ **已落地（2026-12-06 复核）**：`EditorSession` 即会话载体（`Id/kind/path/world/environment/openState/buildEpoch`），`SessionRegistry` 直接用 |
+| **A3** | 场景 Tab 折叠进 session | 中 | ✅ **已落地（2026-12-06 复核，方向被 2026-12-06 会话结构定案取代并完成）**：Tab 列表 = 会话表派生（`SceneEditor::SceneSessions()` 由 `m_docMgr` 会话表投影，sceneId 升序），快照落 `SceneSessionData`；`SceneSnapshot` 本体未删（约束 2 仍成立） |
 
 > A1 不含 `EditorSnapshot` 是约束 2 的直接结果：`SceneSnapshot` 不动，`EditorSession` 就不持有场景状态，
 > 它是"资产文档 / 文本文档"的会话载体，不是"场景 Tab"的替代品。等场景切换重新立项时再扩这一层。
+
+### 7.4 场景预览实测缺口（2026-12-06，日志 + 代码双证；缺口 1/2 **已修并实测生效，但画面问题仍在**）
+
+> **[2026-12-06 复测结论]** 缺口 1、2 的修复均已跑起来：日志出现 `[HzbManager] 内容重置为退化值: chains=3`、
+> `[CacheDiag] slotEntities=5 blockExpanded=1 culled=1 bucketEntries=26` —— 桶已被填满，"块成员 → 桶"这条链**是通的**。
+> 但**用户实测画面问题（闪烁 / 可见性）仍然存在** → 说明缺口 1/2 不是（唯一）根因；本项按用户指示**暂停推进**，
+> 现阶段结论只到"装配 / 环境 / 桶链路均已排除"，画面层根因待下一步任务定位。详见
+> `../../rendering/PipelineWarmup.md §九`。
+
+> 现象：打开 `.scene` 后 **ECS 组件存在**（entity/light/material 都在），但视口无内容、
+> 各渲染 System 表现为"空转"、剔除系统没有有效数据。
+> 结论：**问题不在装配层，也不在 System 注册**——装配与调度都正常，断在"活跃 World 绑定 → 桶分发 → 剔除数据"这条链上。
+
+**装配层有效（日志可作基线）**：`build/Bin/x64/Debug/Editor/logs/engine.log`
+
+| 证据 | 含义 |
+|:--|:--|
+| `[SceneTaskOrchestrator] 场景产物入 SharedDataStore: … entities=8 geoMap=3 matMap=11` | 依赖批 + 产物齐 |
+| `[SceneTaskOrchestrator][Diag] 材质 'mat_*' 已注册: handleIndex=0..10`（11 条） | 内联材质全部注册 |
+| `[SceneTaskOrchestrator] 材质上传成功 … elements=11 bytes=1056 srvIdx=…` | 材质 buffer 上传成功 |
+| `[ApplyTabState] Completed [0]: skybox=false, env=true, entities=8, lights=3` | 实体/光源确实进了 Registry |
+| `[SceneConstruct] Completed scene='async_test.scene': 8 entities` | 构造收尾正常 |
+
+**三处缺口（按链路顺序）**
+
+| # | 缺口 | 证据 | 落点 | 处置（2026-12-06） |
+|:-:|:--|:--|:--|:--|
+| 1 | **激活前渲染侧 registry 为空 → 桶不分发**：`EditorBuilderUpload` 取 `m_sceneEditor.GetRegistry()`（= 单例 `WorldController::GetRegistry()`），未绑定时为 `nullptr` 直接 `return`，连 `Dispatch` 都不执行 | `EditorRenderBuilderSystems.cpp:80-83`；`DocumentOpenService.cpp`（原"打开不激活"）；`engine.log` 无任何桶/绘制日志 | 与"打开不激活"口径叠加：**加载完成 ≠ 能看见** | ✅ **已修**：激活判据收窄为"**当前无活跃会话 → 自动激活**"（`DocumentOpenService::OpenImmediate`；已有活跃会话时仍不抢视图），并加 `SceneEditor::SyncActiveSessionFromHost` 让宿主激活同步场景侧记账（否则 `ActiveSceneIndex()` 恒无效 → `ApplyTabState` 早退） |
+| 2 | **环境产物算完即丢 → 会话 `environment` 恒为默认**：编排器已组装含天空盒纹理/几何句柄的 `WorldEnvironmentData`，但入库键函数 `MakeEnvironmentKey` **零调用点**，数据随局部 `shared_ptr` 释放 | `SceneTaskOrchestrator.cpp`（旧局部键定义 + Step 4 只存 `sceneData`）；1208 条 `SkyboxManager not valid yet`；`ApplyTabState` 两次 `skybox=false` | 缺"描述 → `WorldEnvironmentData` → 会话"的交付与写入端 | ✅ **已修**：`ConstructIdentity.h` 提供共享 `MakeEnvironmentKey`；编排器 **Step 4b** 按同票号入库；`SceneEditor::OnConstructEvent` 取出并写进归属会话 `environment`，再由 `ApplyTabState → WorldController::SetEnvironment` 幂等下发到天空盒/雾/天气/HDR/曝光/泛光 |
+| 3 | ~~粗筛只入 1 条是缺口~~ —— **2026-12-06 撤回**：`Build: entities=1` 是**设计正确**的表现（块实体按 `clusterBounds` 入格、块成员不单独立入，靠 `RenderSlotCache::m_blockExpanded` 展开进桶） | `[SpatialHashGrid][Diag] Build: entities=1 …`、`InsertEntry: 1/1`；`RenderSlotCache.cpp:24-52`；上一版同口径 `HEAD~1:Editor/EditorLib/Core/Systems/EditorOctreeCullingSystem.cpp:67-96` | — | ❌ **不是缺口**：块成员本来就是粗筛单元（块入格 + 成员展开）。桶空的真实原因是缺口 1（未激活 → 连 `Dispatch` 都没执行）；`casters=0 / cmdCount=0` 是同一条链的下游表现 |
+
+**不需要再查的方向**：System 注册、帧调度、GPU 剔除资源。证据：`CullSegTable`/`CullData` ring 每帧正常分配、
+`HzbManager UpdateAndBuild: chains=2 needBuild=2 recorded=2`、命令导出里 Compute Pass（HZB/SSAO/SSR）与
+Colour Pass 都在（`Downloads/命令导出.txt`，frame669）——**管线在跑，只是喂进去的桶是空的**。
+

@@ -15,24 +15,32 @@
 #include "Logger/Logger.h"
 #include "Platform/Input/InputManager.h"
 #include "Platform/Windows/Window.h"
+#include "Renderer/Effects/AutoExposure/AutoExposureManager.h" // HDR 相关：自动曝光参数（独立效果）
+#include "Renderer/Effects/Bloom/BloomManager.h"               // HDR 相关：泛光参数（独立效果）
 #include "Renderer/FrameResources/FrameResourceConfig.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
-#include "Renderer/Scene/CameraManager.h"
-#include "Renderer/Scene/LightManager/LightManager.h"
 #include "Renderer/Utils/ShaderUtils.h"
+#include "Renderer/World/Environment/Fog/FogManager.h"
+#include "Renderer/World/Environment/Weather/WeatherManager.h"
+#include "Renderer/World/Environment/Hdr/HdrManager.h"
+#include "Renderer/World/Scene/Water/WaterManager.h" // 环境层（HDR 参数入口 DX12Engine::World::HdrManager::GetInstance()）
+#include "Renderer/World/Environment/Hdr/HdrManager.h"   // Resource::HdrDesc + tonemap 枚举互转
+#include "Renderer/World/Scene/CameraManager.h"
+#include "Renderer/World/Scene/LightManager/LightManager.h"
+#include "Renderer/World/WorldController.h"
 #include "Resource/AssetManager/AssetManager.h"
 #include "Resource/Core/DescriptorHeapCollection.h"
 #include "Resource/GpuResourceManager.h"
 #include "Resource/Pool/DepthStencilPool.h"
 #include "Resource/Pool/RenderTargetPool.h"
-#include "Scene/SceneManager.h"
 #include "Scheduler/FrameDriver.h"
 #include <steam/isteamnetworkingutils.h>
 #include <steam/steamnetworkingsockets.h>
 
 using namespace DX12Engine::DebugUI;
 using namespace DX12Engine::ECS;
+using namespace DX12Engine::World; // LightManager / CameraManager / ReflectionProbeManager 等已迁入 World
 using namespace DX12Engine::Scheduler;
 using namespace DX12Engine::Input;
 using namespace DX12Engine::Event;
@@ -95,9 +103,9 @@ void Bootstrap::Shutdown() {
     // 4. 销毁 Window
     m_window.reset();
 
-    // 5. 关闭 World（ECS 绝对源头，在 SceneManager 之后销毁）
+    // 5. 关闭 World（ECS 绝对源头，在世界控制器 Shutdown 之后销毁）
     m_world.Shutdown();
-    m_sceneManager.Shutdown();
+    WorldController::GetInstance().Shutdown();
 
     // 6. 关闭 MessageDispatcher 单例
     try {
@@ -238,27 +246,7 @@ bool Bootstrap::InitializeD3DDeviceContext() {
     // 直接使用配置中已转换的枚举值
     params.backBufferFormat = rendererConfig.formats.BackBufferFormatEnum;
     params.depthStencilFormat = rendererConfig.formats.DepthStencilFormatEnum;
-    params.hdrExposure = rendererConfig.hdr.exposure;
-    params.hdrSaturation = rendererConfig.hdr.saturation;
-    params.hdrContrast = rendererConfig.hdr.contrast;
-    params.hdrSrgbEncode = rendererConfig.hdr.srgbEncode;
-    params.hdrDebugOverRange = rendererConfig.hdr.debugOverRange;
-    params.hdrEv = rendererConfig.hdr.ev;
-    params.hdrTonemapOperator = static_cast<uint32_t>(rendererConfig.hdr.TonemapOperatorEnum);
-    // 自动曝光（2026-12-02）：叠乘在手动 exposure 之上
-    params.hdrAutoExposure = rendererConfig.hdr.autoExposure;
-    params.hdrAutoKey = rendererConfig.hdr.autoKey;
-    params.hdrAutoMinScale = rendererConfig.hdr.autoMinScale;
-    params.hdrAutoMaxScale = rendererConfig.hdr.autoMaxScale;
-    params.hdrAutoSpeedBrighten = rendererConfig.hdr.autoSpeedBrighten;
-    params.hdrAutoSpeedDarken = rendererConfig.hdr.autoSpeedDarken;
-    params.hdrAutoDeadbandEV = rendererConfig.hdr.autoDeadbandEV;
-    params.hdrAutoMaxStepEV = rendererConfig.hdr.autoMaxStepEV;
-    params.hdrBloom = rendererConfig.hdr.bloom;
-    params.hdrBloomThreshold = rendererConfig.hdr.bloomThreshold;
-    params.hdrBloomSoftKnee = rendererConfig.hdr.bloomSoftKnee;
-    params.hdrBloomIntensity = rendererConfig.hdr.bloomIntensity;
-    params.hdrBloomUpsampleWeight = rendererConfig.hdr.bloomUpsampleWeight;
+
     params.taaBlendWeight = rendererConfig.taa.blendWeight;
     params.taaSharpen = rendererConfig.taa.sharpen;
     params.taaVarianceGamma = rendererConfig.taa.varianceGamma;
@@ -499,7 +487,7 @@ void Bootstrap::InitializeModules() {
         if (std::filesystem::exists(frameResConfigPath)) {
             try {
                 frameResConfig = Boot::ConfigManager::LoadJSON<Renderer::FrameResourceConfig>(frameResConfigPath);
-            } catch (const std::exception &e) {
+            } catch (const std::exception &) {
                 EngineLogger::GetInstance()->Warn("[Bootstrap] Failed to load frame_resource.json, using defaults");
             }
         }
@@ -546,7 +534,7 @@ void Bootstrap::InitializeModules() {
         EngineLogger::GetInstance()->Info("[Bootstrap] AnimationManager initialized.");
 
         m_lodSystem.SetLODConfig(LODConfig::GetDefault());
-        m_lodSystem.SetCameraManager(&DX12Engine::Renderer::CameraManager::GetInstance());
+        m_lodSystem.SetCameraManager(&DX12Engine::World::CameraManager::GetInstance());
         m_lodSystem.SetGeometryManager(&m_geometryResourceManager);
 
         InitializeDebugUI();
@@ -622,17 +610,17 @@ GameContext *Bootstrap::CreateContext() {
     m_context->BackgroundExecutor = m_backgroundExecutor.get();
     m_context->DeviceContext = m_deviceContext.get();
 
-    // 初始化场景管理器（在 FrameDriver 之前，确保帧循环可用）
-    // 先创建 World（ECS 绝对源头），再初始化 SceneManager 并绑定
+    // 初始化世界控制器（在 FrameDriver 之前，确保帧循环可用）
+    // 先创建 World（ECS 绝对源头），再初始化世界控制器并绑定（环境走默认值）
     m_world.Initialize();
-    m_sceneManager.Initialize(&m_world);
-    m_context->SceneMgr = &m_sceneManager;
+    WorldController::GetInstance().Initialize(&m_world);
+    m_context->SceneMgr = &WorldController::GetInstance();
 
     // 初始化 FrameDriver
     InitializeFrameDriver();
     m_context->FrameDriver = m_frameDriver.get();
 
-    m_context->CameraMgr = &DX12Engine::Renderer::CameraManager::GetInstance();
+    m_context->CameraMgr = &DX12Engine::World::CameraManager::GetInstance();
 
     // 初始化反射探针管理器
     {
@@ -654,22 +642,12 @@ GameContext *Bootstrap::CreateContext() {
     m_context->AnimationMgr = &m_animationManager;
     m_context->LODSystem = &m_lodSystem;
     m_context->RenderSlotCache = &m_renderSlotCache;       // §4.1b/c/d 渲染槽位缓存表（CRUD 驱动重建）
-    m_sceneManager.SetRenderSlotCache(&m_renderSlotCache); // 实体 CRUD 时 MarkDirty
-    // VisibleRaycaster 初始化由 SceneManager 在接管 Registry 后处理
+    WorldController::GetInstance().SetRenderSlotCache(&m_renderSlotCache); // 实体 CRUD 时 MarkDirty
+    // VisibleRaycaster 初始化由 WorldController 在接管 Registry 后处理
     // m_visibleRaycaster.Initialize(registry.get());
     m_context->VisibleRaycaster = &m_visibleRaycaster;
 
-    // 配置 RenderScene 渲染上下文容器的指针（管理器单例 + 共享基础设施）
-    {
-        auto *rs = m_sceneManager.GetRenderScene();
-        if (rs) {
-            rs->SetLightManager(&DX12Engine::Renderer::LightManager::GetInstance());
-            rs->SetReflectionProbeManager(&m_reflectionProbeManager);
-            rs->SetAmbientOcclusionManager(&DX12Engine::Renderer::AmbientOcclusionManager::GetInstance());
-            rs->SetDescriptorHeaps(m_context->DescriptorHeaps);
-            rs->SetDeviceContext(m_context->DeviceContext);
-        }
-    }
+    m_context->ReflectionProbeMgr = &m_reflectionProbeManager;
 
     if (m_frameDriver) {
         m_frameDriver->SetGameContext(m_context.get());

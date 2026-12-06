@@ -4,7 +4,7 @@
 #include "Renderer/Effects/Hzb/HzbManager.h" // HZB 射线链（Max = 最近面，SSR 空域跳过）
 #include "Renderer/RHI/Command/CommandList/CommandList.h"
 #include "Resource/Core/DescriptorHeapCollection.h"
-#include <d3dx12.h>
+#include "Common/d3dx12.h"
 
 using namespace DX12Engine::Resource;
 

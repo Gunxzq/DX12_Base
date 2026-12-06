@@ -1,5 +1,5 @@
 #pragma once
-#include "Renderer/Material/MaterialHandle.h"
+#include "Resource/Struct/MaterialHandle.h"
 #include "Renderer/PipelineLayer/ShaderRoute.h"
 #include "Resource/Geometry/TriangleMesh.h"
 #include "Resource/Struct/GeometryHandle.h"

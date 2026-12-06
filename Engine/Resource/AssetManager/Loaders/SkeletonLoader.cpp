@@ -11,7 +11,7 @@ namespace DX12Engine::Resource {
 // ========================================================================
 
 void AssetManager::RegisterSkeletonLoader() {
-    RegisterLoader(".bone", AssetType::Skeleton, [this](const std::string &p, AssetCallback cb, uint8_t pr) {
+    RegisterLoader(".bone", [this](const std::string &p, AssetCallback cb, uint8_t pr) {
         return LoadSkeletonImpl(p, std::move(cb), pr);
     });
 }
@@ -36,7 +36,6 @@ uint32_t AssetManager::LoadSkeletonImpl(const std::string &path, AssetCallback o
         if (origOnComplete)
             origOnComplete(success);
         AssetResult res;
-        res.type = AssetType::Skeleton;
         res.path = *sharedPath;
         res.success = result->handle.IsValid();
         if (result->handle.IsValid())

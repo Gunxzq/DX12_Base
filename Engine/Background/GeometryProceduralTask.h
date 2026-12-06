@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Asset/Definitions/SerializationTypes.h"
 #include "BackgroundExecutor.h"
 #include "Renderer/RHI/Command/CommandManager.h"
 #include "Renderer/Utils/GeometryGenerator.h"

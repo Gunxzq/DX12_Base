@@ -1,12 +1,13 @@
 #include "TerrainRenderItemBuilder.h"
 #include "ECS/Core/Components.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
-#include "Renderer/Scene/TerrainManager/TerrainManager.h"
 #include "Resource/Texture/TextureManager.h"
+#include "Renderer/World/Scene/TerrainManager/TerrainManager.h"
 
 using namespace DX12Engine::Renderer;
 using namespace DX12Engine::Resource;
 using namespace DX12Engine::ECS;
+using namespace DX12Engine::World; // TerrainManager 已迁入 World
 
 namespace DX12Engine::Renderer {
 
@@ -29,7 +30,8 @@ void TerrainRenderItemBuilder::BuildTyped(ECS::Registry &registry, TRenderQueue<
             continue;
 
         D3D12_GPU_DESCRIPTOR_HANDLE texTableSRV = {};
-        if (terrainComp.heightMapHandle.IsValid() && terrainComp.albedoHandle.IsValid() && terrainComp.normalHandle.IsValid()) {
+        if (terrainComp.heightMapHandle.IsValid() && terrainComp.albedoHandle.IsValid() &&
+            terrainComp.normalHandle.IsValid()) {
             texTableSRV = m_textureManager->GetSRV(terrainComp.heightMapHandle);
         }
 

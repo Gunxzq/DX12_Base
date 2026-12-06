@@ -31,6 +31,12 @@ public:
     GpuResourceHandle CreateTexture2D(ID3D12Device *device, const D3D12_RESOURCE_DESC &desc,
                                       const D3D12_CLEAR_VALUE &clearValue, const std::wstring &name,
                                       D3D12_RESOURCE_STATES initialState = D3D12_RESOURCE_STATE_COMMON);
+
+    /// 3D 纹理（2026-12-03 新增，Froxel 体积雾需要）：
+    ///   `CreateTexture2D` 的两处重载都会**硬拒绝** `Dimension != TEXTURE2D`，3D 纹理必须走这里。
+    ///   仅创建资源（DEFAULT 堆），SRV/UAV 描述符由调用方按自己的堆域分配（规则 17）。
+    GpuResourceHandle CreateTexture3D(ID3D12Device *device, const D3D12_RESOURCE_DESC &desc, const std::wstring &name,
+                                      D3D12_RESOURCE_STATES initialState = D3D12_RESOURCE_STATE_COMMON);
     ID3D12Resource *GetResource(GpuResourceHandle handle) const;
 
     void Release(GpuResourceHandle handle, uint64_t completedFenceValue);

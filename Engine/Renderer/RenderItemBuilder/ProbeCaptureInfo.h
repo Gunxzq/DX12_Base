@@ -23,6 +23,7 @@ struct ProbeCaptureInfo {
     uint32_t dsvSlot = UINT32_MAX;     // 共享深度 DSV 槽
     uint32_t resolution = 0;
     ID3D12Resource *cubemapResource = nullptr; // Cubemap 纹理资源指针（用于 barrier 转换）
+    ID3D12Resource *depthResource = nullptr;   // 深度缓冲资源指针（用于 barrier 转换）
     D3D12_GPU_VIRTUAL_ADDRESS captureCBAddress = 0;
 };
 

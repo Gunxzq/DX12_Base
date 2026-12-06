@@ -3,8 +3,8 @@
 #include "Asset/Definitions/Material/MaterialDesc.h"
 #include "BackgroundExecutor.h"
 #include "Core/Vfs.h" // 路径统一解析（虚拟绝对 → 物理）
-#include "Renderer/Material/MaterialManager.h"
-#include "Renderer/Material/MaterialResource.h"
+#include "Resource/Material/MaterialManager.h"
+#include "Resource/Material/MaterialResource.h"
 #include <string>
 
 namespace DX12Engine::Async {

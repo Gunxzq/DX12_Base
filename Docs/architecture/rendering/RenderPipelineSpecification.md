@@ -709,4 +709,4 @@ SystemRegistry::Register({
 
 - 行号 = `MaterialManager::GetGPUIndex(handle)` = `handle.index`；
 - 缓冲行 = `GetGPUMaterialList()` 的 `i`（含空洞，空洞填 `MaterialConstants{}`）→ 二者同为"注册表下标"，所以**只要实例带上行号就能对上**；
-- 反向风险：`GetGPUMaterialList()` 在"零个有效条目"时会返回 1 条全 0 占位（`maxIndex` 初值 0），会被误读成"材质上传了但全 0"——应通过 `GetValidCount()` 判断并跳过上传（详见 `AsyncPipelineResponsibilities.md` 的同日注记）。
+- 反向风险：`GetGPUMaterialList()` 在"零个有效条目"时会返回 1 条全 0 占位（`maxIndex` 初值 0），会被误读成"材质上传了但全 0"——应通过 `GetValidCount()` 判断并跳过上传。

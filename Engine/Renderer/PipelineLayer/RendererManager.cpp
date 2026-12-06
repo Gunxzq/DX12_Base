@@ -1,5 +1,6 @@
 // RendererManager.cpp
 #include "RendererManager.h"
+#include "Core/Vfs.h" // 描述文件路径解析（虚拟根 = 项目根）
 #include "Logger/Logger.h" // 诊断：打印实际加载的 renderer json 与变体靶数（2026-12-02）
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include <sstream>
@@ -64,10 +65,8 @@ RendererInstance *RendererManager::AddRenderer(const std::string &name) {
     if (it != m_renderers.end())
         return it->second.get();
 
-    // 1. 读取配置（描述文件：{contentRoot}/Content/Renderers/{name}.renderer.json，对齐 GetOrCreatePSO）
-    const std::string &root = m_psoFactory.GetContentRoot();
-    std::string jsonPath = root.empty() ? "Content/Renderers/" + name + ".renderer.json"
-                                        : root + "/Content/Renderers/" + name + ".renderer.json";
+    // 1. 读取配置（描述文件位于虚拟根下 Content/Renderers/{name}.renderer.json，对齐 GetOrCreatePSO）
+    const std::string jsonPath = Core::Vfs::ResolveFromRoot("Content/Renderers/" + name + ".renderer.json");
     RendererDesc desc;
     if (!m_psoFactory.LoadRenderer(jsonPath, desc)) {
         OutputDebugStringA(("[RendererManager] LoadRenderer failed: " + jsonPath + "\n").c_str());

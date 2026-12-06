@@ -2,8 +2,8 @@
 #include "ECS/Core/Components.h"
 #include "Logger/Logger.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
-#include "Renderer/Material/MaterialManager.h"
-#include "Renderer/Scene/CameraManager.h"
+#include "Resource/Material/MaterialManager.h"
+#include "Renderer/World/Scene/CameraManager.h"
 #include "Resource/Geometry/TriangleMesh.h"
 #include "Resource/GpuResourceManager.h"
 #include "Resource/Manager/GeometryResourceManager.h"
@@ -16,7 +16,7 @@ using namespace DX12Engine::ECS;
 namespace DX12Engine::Renderer {
 
 WaterRenderItemBuilder::WaterRenderItemBuilder(FrameResourceManager *frameResources, MaterialManager *materialManager,
-                                               CameraManager *cameraManager)
+                                               World::CameraManager *cameraManager)
     : m_frameResourceManager(frameResources), m_materialManager(materialManager), m_cameraManager(cameraManager) {}
 
 void WaterRenderItemBuilder::BuildTyped(ECS::Registry &registry, TRenderQueue<WaterRenderItem> &outQueue) {

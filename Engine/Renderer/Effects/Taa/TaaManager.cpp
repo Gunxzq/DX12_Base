@@ -7,7 +7,7 @@
 #include "Renderer/Utils/ShaderUtils.h"
 #include <algorithm>
 #include <cstring>
-#include <d3dx12.h>
+#include "Common/d3dx12.h"
 
 namespace DX12Engine::Renderer {
 
@@ -120,6 +120,14 @@ bool TaaManager::CreatePipeline() {
         return false;
     }
     return true;
+}
+
+// `PipelineWarmup.md` §三（2026-12-06）：尺寸就绪时**只建历史纹理、不写内容**（预热用）。
+//   EnsureHistory 新建时即置 `m_historyValid=false` → 首帧 Execute 走无历史分支（当前帧直出）。
+bool TaaManager::Prepare(uint32_t width, uint32_t height) {
+    if (!m_initialized)
+        return false;
+    return EnsureHistory(width, height);
 }
 
 bool TaaManager::EnsureHistory(uint32_t width, uint32_t height) {

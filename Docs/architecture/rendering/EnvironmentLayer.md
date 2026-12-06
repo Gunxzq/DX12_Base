@@ -1,6 +1,6 @@
 # 大气环境层（Environment Layer）
 
-> 日期：2026-12-03　状态：**S0 + S1 已落地**
+> 日期：2026-12-03　状态：~~**S0 + S1 已落地**~~ → ❌ **已拆除（2026-12-06）**：`EnvironmentLayer` 类整体删除（47 处调用点改为直连管理器单例 `FogManager::GetInstance()` / `WeatherManager::GetInstance()` / `HdrManager::GetInstance()` / `WaterManager::GetInstance()`）；环境参数下发改由 `World::WorldController::ApplyEnvironment()` 统一驱动，管理器各自判断哨兵有效性。原文保留为历史记录。
 > 定位：**层（layer），不是管理器** —— 只做命名与聚合入口，**不持有状态、不持有 GPU 资源、不做 CB 上传、不合并 CB**。
 > 缘起：`Fog / Weather` 原本与 AO/Bloom/SSR 等纯后处理平铺在 `Effects/` 下，`WaterManager` 又在 `Scene/`；
 > 同时雾常量为了塞新参数**借用 `CameraPos.w` / `SunDirection.w`**（通道盗窃），排查时极易误判。
@@ -73,7 +73,7 @@ auto &layer = sceneMgr->GetAtmosphereLayer();   // 注意：GetEnvironment() 返
 | 层骨架 + `AtmosphereParams` + 初始化职责 | **✅ 完成** |
 | `SceneManager::GetAtmosphereLayer()` 入口 | **✅ 完成** |
 | `EditorRenderPipelineSystems.cpp` 的 8 处消费点改走层 | **✅ 完成** |
-| 其余文件（`SceneConstructor` / `EditorViewport` / `EditorRenderCulling/Builder` / `EditorSceneManager` / `Editor.cpp` / `GameRenderPipeline`） | **✅ 已全收敛（2026-12-03）**：上层 19 处 `XxxManager::GetInstance()` 全部改为 `EnvironmentLayer::Get().Fog()/Weather()/Water()`；全库仅剩三个管理器**自身实现文件**内的 `GetInstance()`（自引用，正常） |
+| 其余文件（`SceneConstructor` / `EditorViewport` / `EditorRenderCulling/Builder` / `EditorSceneManager` / `Editor.cpp` / `GameRenderPipeline`） | **✅ 已全收敛（2026-12-03）**：上层 19 处 `XxxManager::GetInstance()` 全部改为 `DX12Engine::World::FogManager::GetInstance()/Weather()/Water()`；全库仅剩三个管理器**自身实现文件**内的 `GetInstance()`（自引用，正常） |
 | 天气渐变状态机、雨天跳过 CSM 的 dispatch/pass | **⏳ 未做**（属消费者侧改造，见 `Priority_20261203.md` 风格的分级） |
 
 > 命名冲突提醒：`SceneManager::GetEnvironment()` 早已存在（返回场景描述的 `EnvironmentDesc`），

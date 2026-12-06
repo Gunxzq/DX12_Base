@@ -4,7 +4,7 @@
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Utils/ShaderUtils.h"
 #include "Resource/Core/DescriptorHeapCollection.h"
-#include <d3dx12.h>
+#include "Common/d3dx12.h"
 
 using namespace DX12Engine::Resource;
 using namespace DirectX;

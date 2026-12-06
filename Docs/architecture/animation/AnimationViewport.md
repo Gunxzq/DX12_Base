@@ -327,6 +327,7 @@ struct AnimationViewportState {
 3. 播放 `stand/walk` 姿态方向正确（不再镜像翻转）；对比原 `.x`/社区工具姿态一致；
 4. 切换剪辑（`robo_stand_1` → `robo_walk01_2`）：切帧平滑、无肢体反折；
 5. 保存再重载：`skinned` 块（skeletonPath/clipPath）原样往返。
+   - ⚠️ **状态变更（2026-12-05）**：`SkinnedComponent` 的 `skeletonPath`/`clipPath` 已删除，`skinned` 块**不再导出** → 本条第 5 项**当前不成立**（保存后该块丢失，重开场景角色不再播放动画）。`.character` 原文件不受影响。往返能力待动画编辑器落地后按 AssetRef（URI/GUID + 运行期句柄）方案重新实现，见 `SceneFileAndLoading.md` §8 表注。
 
 ## 八、相关文档
 

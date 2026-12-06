@@ -3,7 +3,7 @@
 > 日期：2026-08-05（更新）
 > 状态：📋 **当前方案（GeometryProceduralTask 直接调用）已放弃，转向 §6 AssetManager 虚拟资产（引用模式）**
 > 关联：`Docs/architecture/rendering/RenderPipelineSpecification.md`（渲染管线规范）、
-> `Docs/architecture/core/AsyncPipelineResponsibilities.md`（异步管线职责）、
+> `Docs/architecture/core/AssetPipeline.md`（异步管线职责）、
 > `.atomcode.md` 第 25 条
 
 ---

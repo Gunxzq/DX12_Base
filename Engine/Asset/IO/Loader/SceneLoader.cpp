@@ -1,9 +1,7 @@
 #include "SceneLoader.h"
-#include "Asset/Definitions/Scene/DxSceneFormat.h" // DxScene 二进制格式（.scene——DXSCENE 魔数 + Header + SOA）
 #include "Common/Common.h"
 #include "Core/Vfs.h" // 容器内引用展开（虚拟路径 + 挂载表）
 #include "Resource/Utils/HashUtils.h"
-#include <cstring> // std::memcmp（DxScene 魔数检查）
 #include <fstream>
 
 namespace DX12Engine::Resource {
@@ -15,7 +13,8 @@ namespace {
 ///   缺省 = **场景文件所在目录**（文件自描述）；以 '/' 开头 = 虚拟绝对。
 ///   只展开**路径型**字段：`mesh.geometry` / `skybox.texture` / `billboard.texture` 是依赖表的**键**，不动。
 void NormalizeDescriptionPaths(SceneDescription &desc, const std::filesystem::path &file) {
-    const std::string base = !desc.baseURL.empty() ? desc.baseURL : file.parent_path().string();
+    // baseURL 的数据主权在 metadata（原 SceneDescription 独立字段已并入）
+    const std::string base = !desc.metadata.baseURL.empty() ? desc.metadata.baseURL : file.parent_path().string();
     if (base.empty())
         return;
 
@@ -72,116 +71,9 @@ SceneDescription SceneLoader::LoadFromFile(const std::filesystem::path &path) {
     return desc;
 }
 
-SceneDescription SceneLoader::LoadFromFileBinary(const std::filesystem::path &path) {
-    std::ifstream ifs(path, std::ios::binary);
-    if (!ifs.is_open())
-        ErrorReporter::Fatal("SceneLoader: cannot open %s", path.string().c_str());
-
-    SceneDescription desc;
-    DxSceneHeader header{};
-    ifs.read(reinterpret_cast<char *>(&header), sizeof(DxSceneHeader));
-    if (std::memcmp(header.magic, DX_SCENE_MAGIC, 8) != 0) // "DXSCENE\0"
-        ErrorReporter::Fatal("SceneLoader: bad binary magic in %s", path.string().c_str());
-    const uint32_t count = header.entityCount;
-    const uint32_t meshCount = header.meshCount;
-    const uint32_t version = header.version;
-
-    // mesh 名表（u16 len + 字节）
-    std::vector<std::string> meshNames(meshCount);
-    for (uint32_t i = 0; i < meshCount; ++i) {
-        uint16_t len = 0;
-        ifs.read(reinterpret_cast<char *>(&len), 2);
-        meshNames[i].resize(len);
-        ifs.read(&meshNames[i][0], len);
-    }
-
-    // 材质表（版本 2——材质名 u16 len + 字节——实体材质引用索引）
-    std::vector<std::string> materialNames(header.materialCount);
-    for (uint32_t i = 0; i < header.materialCount; ++i) {
-        uint16_t len = 0;
-        ifs.read(reinterpret_cast<char *>(&len), 2);
-        materialNames[i].resize(len);
-        ifs.read(&materialNames[i][0], len);
-    }
-
-    // SOA 字段数组（memcpy 直接读取）
-    std::vector<uint64_t> pid(count);
-    std::vector<uint32_t> meshIdx(count);
-    std::vector<uint32_t> materialIdx(count); // 材质引用（版本 2——索引材质表，UINT32_MAX = 无）
-    std::vector<float> pos(count * 3), rot(count * 4), scl(count * 3), cull(count);
-    ifs.read(reinterpret_cast<char *>(pid.data()), count * 8);
-    ifs.read(reinterpret_cast<char *>(meshIdx.data()), count * 4);
-    ifs.read(reinterpret_cast<char *>(materialIdx.data()), count * 4); // 材质引用（版本 2）
-    ifs.read(reinterpret_cast<char *>(pos.data()), count * 12);
-    ifs.read(reinterpret_cast<char *>(rot.data()), count * 16);
-    ifs.read(reinterpret_cast<char *>(scl.data()), count * 12);
-    ifs.read(reinterpret_cast<char *>(cull.data()), count * 4);
-
-    // 水块数组（版本 2——邻接 Sea 合并的水四边形 → desc.waterBlocks）
-    for (uint32_t i = 0; i < header.waterBlockCount; ++i) {
-        DxSceneWaterBlock wb{};
-        ifs.read(reinterpret_cast<char *>(&wb), sizeof(DxSceneWaterBlock));
-        Resource::WaterBlockDesc wd;
-        wd.min = {wb.minX, wb.minZ};
-        wd.max = {wb.maxX, wb.maxZ};
-        // world = [posX, posY, posZ, rotX, rotY, rotZ, rotW, scaleX, scaleY, scaleZ]
-        // 旋转恒等（水面 Y=0 平面，二进制省略旋转字段，此处补单位四元数）
-        wd.world = {wb.posX, wb.posY, wb.posZ, 0.0f, 0.0f, 0.0f, 1.0f, wb.scaleX, wb.scaleY, wb.scaleZ};
-        wd.tiling = {wb.tilingX, wb.tilingZ};
-        desc.waterBlocks.push_back(std::move(wd));
-    }
-    // 环境段（版本 2——ambient RGBA + entityMotionPolicy + skybox 纹理名——不丢 JSON 架构内容）
-    // 注：`sceneEnvironment.fog`（2026-12-03）**只存在于 JSON 路径**（由 SceneEnvironment::from_json 容错解析）；
-    //    二进制 .scene 格式已按定案退役（2026-08-27：不考虑兼容性），故此处不重建雾参数，
-    //    加载二进制场景时雾取其默认值（FogDesc 默认）。
-    if (header.flags & DxSceneFlag_HasEnvironment) {
-        float ambient[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-        ifs.read(reinterpret_cast<char *>(ambient), 4 * sizeof(float));
-        desc.sceneEnvironment.ambient.ambientLight = {ambient[0], ambient[1], ambient[2], ambient[3]};
-        uint16_t policyLen = 0;
-        ifs.read(reinterpret_cast<char *>(&policyLen), 2);
-        if (policyLen > 0) {
-            std::string policy(policyLen, '\0');
-            ifs.read(&policy[0], policyLen);
-            desc.sceneEnvironment.entityMotionPolicy = policy;
-        }
-        if (header.flags & DxSceneFlag_HasSkybox) {
-            uint16_t skyLen = 0;
-            ifs.read(reinterpret_cast<char *>(&skyLen), 2);
-            if (skyLen > 0) {
-                std::string sky(skyLen, '\0');
-                ifs.read(&sky[0], skyLen);
-                // skybox 纹理名（引擎 skybox 程序化驱动——纹理由 TextureManager 按名解析）
-            }
-        }
-    }
-
-    // 构造 SceneDescription（entities：transform + mesh + 材质引用 + cullDistance，按索引对齐）
-    desc.version = static_cast<int>(version);
-    desc.entities.reserve(count);
-    for (uint32_t i = 0; i < count; ++i) {
-        Resource::EntityDesc e;
-        char pidBuf[17];
-        snprintf(pidBuf, sizeof(pidBuf), "%016llx", static_cast<unsigned long long>(pid[i]));
-        e.persistentId = pidBuf;
-        e.name = meshNames[meshIdx[i]] + "_" + std::to_string(i);
-        Resource::TransformDesc td;
-        td.position = {pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]};
-        td.rotation = {rot[i * 4], rot[i * 4 + 1], rot[i * 4 + 2], rot[i * 4 + 3]};
-        td.scale = {scl[i * 3], scl[i * 3 + 1], scl[i * 3 + 2]};
-        td.cullDistance = cull[i];
-        e.transform = std::move(td);
-        Resource::MeshDesc md;
-        md.geometry = meshNames[meshIdx[i]];
-        if (materialIdx[i] != UINT32_MAX && materialIdx[i] < materialNames.size())
-            md.materials = {materialNames[materialIdx[i]]}; // 材质引用（版本 2——单槽 vector）
-        e.mesh = std::move(md);
-        desc.entities.push_back(std::move(e));
-    }
-    // 二进制格式已退役，但口径保持一致：引用同样在此展开（基准 = 场景文件所在目录）
-    NormalizeDescriptionPaths(desc, path);
-    return desc;
-}
+// 2026-12-06：`LoadFromFileBinary`（二进制 `.scene`）已删除 —— 二进制格式退役，
+//   场景加载唯一入口是 JSON：`LoadFromFile` → `LoadFromJSON`。原实现读取
+//   `DxSceneHeader` / `DxSceneWaterBlock` 并回填 `waterBlocks`，该路径一并移除。
 
 SceneDescription SceneLoader::LoadFromJSON(const nlohmann::json &root) {
     SceneDescription desc;
@@ -192,17 +84,17 @@ SceneDescription SceneLoader::LoadFromJSON(const nlohmann::json &root) {
     if (!root.contains("entities") || !root["entities"].is_array())
         ErrorReporter::Fatal("SceneLoader: missing required field 'entities' (must be an array)");
 
-    // version
+    // metadata（name / description；块内不承载 version / baseURL / hash）
+    if (root.contains("metadata") && root["metadata"].is_object())
+        desc.metadata = root["metadata"].get<Metadata>();
+
+    // version / baseURL：以**顶层键**为准（数据主权在 metadata——原 SceneDescription 的独立
+    // 字段已并入）。必须写在 metadata 之后：整块赋值会覆盖默认值，顶层键后写才生效。
     if (root.contains("version"))
-        desc.version = root["version"].get<uint32_t>();
-
-    // metadata
-    if (root.contains("metadata"))
-        desc.metadata = root["metadata"].get<SceneMetadata>();
-
+        desc.metadata.version = root["version"].get<uint32_t>();
     // baseURL（所有依赖路径的前缀，如 "Content/City"）
     if (root.contains("baseURL") && root["baseURL"].is_string())
-        desc.baseURL = root["baseURL"].get<std::string>();
+        desc.metadata.baseURL = root["baseURL"].get<std::string>();
 
     // blockConfig（块划分配置，可选；缺失 = 推导模式——加载时按地图范围自动推导，见 §0c）
     if (root.contains("blockConfig") && root["blockConfig"].is_object())
@@ -233,9 +125,33 @@ SceneDescription SceneLoader::LoadFromJSON(const nlohmann::json &root) {
             desc.entities.push_back(ParseEntity(entityJson));
     }
 
-    // hash（场景内容 FNV-1a 校验，可选）
+    // hash（场景内容 FNV-1a 校验，可选；数据主权在 metadata）
     if (root.contains("hash") && root["hash"].is_string())
-        desc.hash = root["hash"].get<std::string>();
+        desc.metadata.hash = root["hash"].get<std::string>();
+
+    // entityMotionPolicy（场景动静比例）与 precomputed（静态烘焙数据）**挂在场景描述本体上**
+    // （对齐 SceneConstructData 的成员划分，不属于 sceneEnvironment 块）。
+    if (root.contains("entityMotionPolicy") && root["entityMotionPolicy"].is_string())
+        desc.entityMotionPolicy = root["entityMotionPolicy"].get<std::string>();
+    if (root.contains("precomputed") && root["precomputed"].is_object()) {
+        const auto &jp = root["precomputed"];
+        PrecomputedStaticData p;
+        p.nonUniformScale = jp.value("nonUniformScale", false);
+        if (jp.contains("instances") && jp["instances"].is_array()) {
+            for (const auto &ji : jp["instances"]) {
+                if (!ji.is_object())
+                    continue;
+                PrecomputedInstance pi;
+                pi.persistentId = ji.value("persistentId", std::string());
+                if (ji.contains("world") && ji["world"].is_array())
+                    pi.world = ji["world"].get<std::vector<float>>();
+                if (ji.contains("worldInvTranspose") && ji["worldInvTranspose"].is_array())
+                    pi.worldInvTranspose = ji["worldInvTranspose"].get<std::vector<float>>();
+                p.instances.push_back(std::move(pi));
+            }
+        }
+        desc.precomputed = std::move(p);
+    }
 
     return desc;
 }
@@ -246,10 +162,10 @@ nlohmann::ordered_json SceneLoader::SaveToJSON(const SceneDescription &desc) {
 
     // 按 schema 字段顺序写入（$schema 惯例第一，hash 最后）
     j["$schema"] = "https://raw.githubusercontent.com/Gunxzq/DX12_Base/Refactor/Schemas/scene.schema.json";
-    j["version"] = desc.version;
+    j["version"] = desc.metadata.version;
 
-    if (!desc.baseURL.empty())
-        j["baseURL"] = desc.baseURL;
+    if (!desc.metadata.baseURL.empty())
+        j["baseURL"] = desc.metadata.baseURL;
 
     // blockConfig（块划分配置，可选；缺省不写，保存时由 ExportToDescription 固化）
     // 注意：ordered_json 直接赋值自定义类型需 to_json(ordered_json&,...)，而 to_json 写在
@@ -265,9 +181,32 @@ nlohmann::ordered_json SceneLoader::SaveToJSON(const SceneDescription &desc) {
         j["worldConfig"] = std::move(wc);
     }
 
+    // metadata 块只承载 name / description——version / baseURL / hash 归顶层，同一个值不写两处
     if (!desc.metadata.name.empty() || !desc.metadata.description.empty()) {
-        nlohmann::json meta = desc.metadata;
+        nlohmann::json meta = nlohmann::json::object();
+        if (!desc.metadata.name.empty())
+            meta["name"] = desc.metadata.name;
+        if (!desc.metadata.description.empty())
+            meta["description"] = desc.metadata.description;
         j["metadata"] = std::move(meta);
+    }
+
+    // 场景级动静策略 + 静态烘焙数据（挂在场景描述本体上，不属于 sceneEnvironment 块）
+    if (!desc.entityMotionPolicy.empty())
+        j["entityMotionPolicy"] = desc.entityMotionPolicy;
+    if (desc.precomputed) {
+        nlohmann::json jp = nlohmann::json::object();
+        jp["nonUniformScale"] = desc.precomputed->nonUniformScale;
+        jp["instances"] = nlohmann::json::array();
+        for (const auto &pi : desc.precomputed->instances) {
+            nlohmann::json jpi = nlohmann::json::object();
+            jpi["persistentId"] = pi.persistentId;
+            jpi["world"] = pi.world;
+            if (!pi.worldInvTranspose.empty())
+                jpi["worldInvTranspose"] = pi.worldInvTranspose;
+            jp["instances"].push_back(std::move(jpi));
+        }
+        j["precomputed"] = std::move(jp);
     }
 
     {
@@ -291,8 +230,8 @@ nlohmann::ordered_json SceneLoader::SaveToJSON(const SceneDescription &desc) {
         j["entities"] = std::move(ents);
     }
 
-    if (!desc.hash.empty())
-        j["hash"] = desc.hash;
+    if (!desc.metadata.hash.empty())
+        j["hash"] = desc.metadata.hash;
 
     return j;
 }
@@ -380,10 +319,6 @@ EntityDesc SceneLoader::ParseEntity(const nlohmann::json &j) {
         entity.physics = c["physics"].get<PhysicsDesc>();
     if (c.contains("collider") && c["collider"].is_object())
         entity.collider = c["collider"].get<ColliderDesc>();
-
-    // 标记组件：存在即 true
-    entity.opaque = c.contains("opaque");
-    entity.transparent = c.contains("transparent");
 
     // 关系（实体层级，不在 components 中）
     if (j.contains("relationships") && j["relationships"].is_array()) {

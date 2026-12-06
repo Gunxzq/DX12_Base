@@ -1,8 +1,8 @@
 #pragma once
 
+#include "Asset/Definitions/EnvironmentDescs.h" // Resource::RainDesc / LensDesc（数据主权，无 json 依赖）
 #include "Common/d3dUtil.h"
 #include "IRenderer.h"
-#include "Renderer/Environment/Weather/WeatherManager.h" // Params 单一来源（sceneEnvironment.weather.rain）
 #include "Renderer/RHI/Command/CommandList/CommandList.h"
 #include "Resource/GpuResourceManager.h"
 #include <DirectXMath.h>
@@ -35,10 +35,9 @@ public:
     void OnResize(uint32_t width, uint32_t height);
     void Update(float deltaTime);
 
-    // ── 参数（后续可接 sceneEnvironment.weather；当前用默认值 + 代码调节）──
-    // ── 参数：**单一来源 = `WeatherManager::RainParams`**（对应 sceneEnvironment.weather.rain）──
-    //   编辑器雨系统每帧把 WeatherManager 的参数拉过来，避免两份字段各改一边、互相漂移。
-    using Params = WeatherManager::RainParams;
+    // ── 参数：**单一来源 = `Resource::RainDesc`**（对应 sceneEnvironment.weather.rain）──
+    //   编辑器雨系统每帧把 WeatherManager 持有的这份数据拉过来；此处只做类型别名 + 本地副本。
+    using Params = Resource::RainDesc;
 
     void SetParams(const Params &params) { m_params = params; }
     const Params &GetParams() const { return m_params; }
@@ -48,9 +47,9 @@ public:
     void SetTime(float seconds) { m_time = seconds; }
 
     /// 镜头水滴（screen-space 实例化贴片，2026-12-03）：与雨丝同一个 pass，不读场景色、不新增 pass。
-    ///   **数据主权在 `WeatherManager`**（2026-12-03 P2-1，与 rain 参数同一模式）：
+    ///   **数据主权 = `Resource::LensDesc`**（由 `WeatherManager` 持有；2026-12-05 删除镜像结构）：
     ///   这里只做类型别名 + 本地副本，Editor 每帧 `SetLensParams(weather.GetLensParams())` 注入。
-    using LensParams = WeatherManager::LensParams;
+    using LensParams = Resource::LensDesc;
     void SetLensParams(const LensParams &params) { m_lens = params; }
     const LensParams &GetLensParams() const { return m_lens; }
     LensParams &GetMutableLensParams() { return m_lens; }

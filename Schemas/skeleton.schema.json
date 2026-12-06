@@ -8,10 +8,10 @@
 
     "properties": {
         "version": {
-            "description": "骨骼格式版本号",
+            "description": "骨骼格式版本号。v2 起支持 sockets[]（锚点表）；v1 文件无锚点，仍可加载",
             "type": "integer",
             "minimum": 1,
-            "maximum": 1
+            "maximum": 2
         },
         "name": {
             "description": "骨骼名称（对应机体名称）",
@@ -27,17 +27,29 @@
             "type": "array",
             "items": { "$ref": "#/definitions/Bone" }
         },
-        "metadata": {
-            "description": "可选元数据（源文件路径、原始格式等）",
-            "type": "object",
-            "properties": {
-                "source": { "type": "string" },
-                "sourceFormat": { "type": "string", "enum": ["hod", "ani", "gltf", "fbx"] }
-            }
-        }
+        "sockets": {
+            "description": "锚点表（挂点，L0）：名字 + 父骨骼 + 局部 TRS。可被武器、特效、IK 目标、相机肩位按名消费；同一骨骼可挂多个锚点，同一锚点可被多用途共用（不设用途标记）。部件可在 .character 的 anchors[] 中以同名覆盖。",
+            "type": "array",
+            "items": { "$ref": "#/definitions/Socket" }
+        },
+        "metadata": { "$ref": "#/definitions/Metadata" }
     },
 
     "definitions": {
+        "Metadata": {
+            "description": "资产元数据块（所有资产共用；全部字段可选，缺键取默认值）。格式版本仍写顶层 version。",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "version": { "description": "资产内容版本（可选；与顶层格式版本不同）", "type": "integer", "minimum": 0 },
+                "name": { "description": "资产显示名", "type": "string" },
+                "description": { "description": "说明", "type": "string" },
+                "hash": { "description": "内容 hash（工具链填充，加载时可为空）", "type": "string" },
+                "baseURL": { "description": "容器内引用路径的虚拟目录前缀", "type": "string" },
+                "source": { "description": "源文件路径（工具链回填）", "type": "string" },
+                "sourceFormat": { "description": "源格式标识（hod / ani / gltf / fbx 等）", "type": "string" }
+            }
+        },
         "Bone": {
             "description": "一块骨骼（joint/bone），含变换和层级信息。",
             "type": "object",
@@ -95,6 +107,47 @@
                     "description": "子骨骼索引列表。加载器可用此重建树形结构，也可通过遍历 parent 推导。",
                     "type": "array",
                     "items": { "type": "integer", "minimum": 0 }
+                }
+            }
+        },
+        "Socket": {
+            "description": "锚点（挂点）：有名坐标系，引用一块骨骼作为父坐标系。不是骨骼、不是几何，不参与蒙皮，不进骨骼层级。",
+            "type": "object",
+            "required": ["name"],
+            "additionalProperties": false,
+            "properties": {
+                "name": {
+                    "description": "锚点名，骨架内唯一。建议前缀区分用途：grip_* / vfx_* / ik_* / cam_*（仅命名约定，非语义）",
+                    "type": "string",
+                    "minLength": 1
+                },
+                "bone": {
+                    "description": "父骨骼名。空 = 挂骨架根部（供无蒙皮道具/静态件留口）",
+                    "type": "string"
+                },
+                "position": {
+                    "description": "相对父坐标系的平移 [x, y, z]",
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "default": [0, 0, 0]
+                },
+                "rotation": {
+                    "description": "相对父坐标系的旋转四元数 [x, y, z, w]",
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "default": [0, 0, 0, 1]
+                },
+                "scale": {
+                    "description": "相对父坐标系的缩放 [x, y, z]",
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "default": [1, 1, 1]
                 }
             }
         }

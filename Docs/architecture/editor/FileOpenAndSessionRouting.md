@@ -3,7 +3,7 @@
 > **建档：2026-12-05　定位：规范（normative）——本文是"打开文件"这件事的唯一口径，与代码冲突时先改代码或先改本文，不允许两套并存。**
 > 适用：编辑器内一切"打开文件 / 资源"的行为（双击、拖放、菜单、脚本、历史会话恢复）。
 > 关联：`EditorDocumentModel.md`（会话与文档模型）、`EditorPanelSystem.md`（面板容器）、
-> `EditorAbstraction.md`（编辑器/视口抽象）、`../scene/ConstructPipeline.md`（构建与装配链路）。
+> `EditorAbstraction.md`（编辑器/视口抽象）、`AssetPipeline.md`（构建与装配链路）。
 
 ---
 
@@ -43,10 +43,26 @@
 
 > **[2026-12-05 状态注记] 延迟激活（LIFO + 就绪自动切）已当日回退 —— 现行口径 = 打开不激活**
 >
+> **[2026-12-06 口径更新 · 已落地]** 上面这条"打开不激活"的**判据已收窄**：
+> `DocumentOpenService::OpenImmediate` 现在 **"当前没有活跃会话 → 自动激活"**（首次打开 / 全部关闭后再打开），
+> 已有活跃会话时仍不自动切换（不抢用户当前视图，保留 12-05 的稳定性收益）；
+> 配套 `SceneEditor::SyncActiveSessionFromHost` 把宿主激活同步到场景侧记账（否则 `ActiveSceneIndex()` 恒无效）。
+> 同批**删除默认场景**：`LoadDefaultSceneDescription` / `GetDefaultSceneDescription` / `SwitchScene` 连体删除，
+> 定案 = **加载什么文件就是什么内容**；未打开文件时管线开关为 false，各渲染系统在 Acquire 前早退。
+>
 > - **现状**：上链路的第 4 步（`Activate(id)`）**已移除**：`OpenImmediate` 只创建会话、不激活，Tab 随之出现，切换完全由用户点击触发（`ViewportTabBar` → `EditorUI::ActivateSession` → 按 `kind` 分发）。"已打开同一文件 → 置前"的分支仍保留 `Activate`（那是用户明确的切换意图）。
 > - **失败（保留的改良）**：`SessionRegistry::NotifySessionFailed` → `Editor::DrawOpenFailedPopup` 弹窗一次 + `EraseSession` 销毁失败会话（Tab 一并消失，视口留在原会话）。三条失败路径均已接线：`DocumentOpenService`（parse/build 被拒）、`CharacterEditor::OnConstructComplete`、`SceneEditor` 加载失败回调。
 > - **回退原因**：延迟激活把"激活"从打开路径挪到完成路径，引入挂起意图与"何时切"的时序，实测 **Tab 切换不可用/不稳定**。按"先收敛到简单行为"的要求，回到"打开不激活 + 用户点击切换"，把稳定性拉到已知水平。
 > - **已知代价**：打开文件的 Tab **不会自动选中**，需用户点一下；首个文件打开后、点击前视口保持 `Idle`（清屏色，无 UI 提示）。
+> - **[2026-12-06 实测补充 + 口径修正] 场景会话的代价与修法**：未激活时 `WorldController` 未绑 World，
+>   `EditorBuilderUpload` 取 `GetRegistry()` 得 `nullptr` 后直接返回（`EditorRenderBuilderSystems.cpp:80-83`）
+>   → **桶不分发、无绘制、剔除数据恒 0**；同时编排器的环境产物当时**算了就丢**（`MakeEnvironmentKey` 零调用点）
+>   → `ApplyTabState` 报 `skybox=false`、`SkyboxManager` 永远 invalid（单次运行 1208 条告警）。
+>   **修法（当轮已落地，待编译验证）**：①激活判据收窄为"**当前无活跃会话 → 自动激活**"（已有活跃会话仍不抢视图）
+>   + `SceneEditor::SyncActiveSessionFromHost` 同步场景侧记账；②环境产物按同一票号入库并由
+>   `SceneEditor::OnConstructEvent` 写进归属会话 `environment`。
+>   另：`[SpatialHashGrid] Build: entities=1` **不是缺口**（块实体入格 + 成员展开，设计如此）。
+>   详见 `EditorDocumentModel.md §7.4`。
 > - 被回退的方案（挂起意图 `RequestActivation` / 就绪兑现 `NotifySessionReady` / 挂起会话的不透明遮罩）保留为历史记录，代码中已移除；`ViewportTabBar` 的加载层恢复为"活跃场景 Tab + 尚无内容"的原口径。
 
 ## 三、硬性契约（R1~R8，违反即视为缺陷）
@@ -148,4 +164,4 @@
 ---
 
 **相关文档**：`EditorDocumentModel.md`（会话表与打开流程的原始设计记录）、`EditorAbstraction.md`（编辑器/视口三层定案）、
-`EditorPanelSystem.md`（面板与 Dock）、`../scene/ConstructPipeline.md`（构建产物与事件契约）。
+`EditorPanelSystem.md`（面板与 Dock）、`AssetPipeline.md`（构建产物与事件契约）。

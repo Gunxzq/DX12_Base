@@ -40,8 +40,10 @@ public:
 
         // cpuWork（后台线程）：只做文件读取 + JSON 解析（不调非线程安全的 Manager）
         task.cpuWork = [clip, path, names]() {
-            if (!Resource::ParseAnimFile(*path, *clip, *names)) {
-                OutputDebugStringA(("[AnimationLoadTask] FAILED to parse: " + *path + "\n").c_str());
+            std::string parseError;
+            if (!Resource::ParseAnimationFile(*path, *clip, *names, parseError)) {
+                OutputDebugStringA(
+                    ("[AnimationLoadTask] FAILED to parse: " + *path + " | " + parseError + "\n").c_str());
             }
         };
 

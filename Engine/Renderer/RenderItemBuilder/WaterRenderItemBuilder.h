@@ -3,9 +3,9 @@
 #include "ECS/Core/Registry.h"
 #include "IRenderItemBuilder.h"
 #include "Renderer/Core/LODSystem.h"
-#include "Renderer/CullingLayer/CullingUtil.h"
+#include "Renderer/World/Runtime/CullingLayer/CullingUtil.h"
 #include "Renderer/PipelineLayer/RenderSlotCache.h"
-#include "Renderer/Scene/Struct/Frustum.h"
+#include "Common/Frustum.h"
 #include "TRenderQueue.h"
 #include "WaterRenderItem.h"
 
@@ -14,9 +14,12 @@ class GeometryResourceManager;
 class MaterialManager;
 } // namespace DX12Engine::Resource
 
+namespace DX12Engine::World {
+class CameraManager;
+} // namespace DX12Engine::World
+
 namespace DX12Engine::Renderer {
 
-class CameraManager;
 class FrameResourceManager;
 
 // ============================================================================
@@ -28,7 +31,7 @@ class FrameResourceManager;
 class WaterRenderItemBuilder : public TRenderItemBuilder<TRenderQueue<WaterRenderItem>> {
 public:
     WaterRenderItemBuilder(FrameResourceManager *frameResources, Resource::MaterialManager *materialManager,
-                           CameraManager *cameraManager);
+                           World::CameraManager *cameraManager);
 
     // 2026-11-02：改为持有副本，避免保存调用方栈上局部地址（悬垂指针 → 剔除闪烁）
     void SetFrustum(const Frustum *frustum) {
@@ -52,7 +55,7 @@ private:
     FrameResourceManager *m_frameResourceManager;
     Resource::MaterialManager *m_materialManager;
     Resource::GeometryResourceManager *m_geometryManager = nullptr;
-    CameraManager *m_cameraManager;
+    World::CameraManager *m_cameraManager;
 
     Frustum m_frustumStorage{}; // SetFrustum 的持久副本
     const Frustum *m_frustum = nullptr;

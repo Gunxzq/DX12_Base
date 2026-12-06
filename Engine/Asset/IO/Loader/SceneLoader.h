@@ -1,5 +1,5 @@
 #pragma once
-#include "SceneDescription.h"
+#include "Asset/Definitions/SceneDescription.h"
 #include <filesystem>
 #include <nlohmann/json.hpp>
 
@@ -14,27 +14,12 @@ namespace DX12Engine::Resource {
 
 class SceneLoader {
 public:
-    /**
-     * @brief 从 JSON 文件加载场景描述
-     */
     static SceneDescription LoadFromFile(const std::filesystem::path &path);
-    /// 二进制 SOA 场景加载（.scene.bin——SCNB 格式：magic/version/count/meshCount + mesh 名表 + SOA 字段数组，
-    /// 体积 ~9% of JSON，memcpy 直接解析字段数组）
-    static SceneDescription LoadFromFileBinary(const std::filesystem::path &path);
+    // 2026-12-06：`LoadFromFileBinary`（二进制 .scene）已删除 —— 二进制格式退役，加载唯一入口是 JSON
 
-    /**
-     * @brief 从内存 JSON 加载场景描述（发布版走此路径）
-     */
     static SceneDescription LoadFromJSON(const nlohmann::json &root);
 
-    /**
-     * @brief 将 SceneDescription 序列化为 ordered JSON（保持键顺序与 schema 一致）
-     */
     static nlohmann::ordered_json SaveToJSON(const SceneDescription &desc);
-
-    /**
-     * @brief 将 SceneDescription 写入 JSON 文件
-     */
     static bool SaveToFile(const SceneDescription &desc, const std::filesystem::path &path);
 
 private:

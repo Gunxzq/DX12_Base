@@ -139,6 +139,12 @@ public:
     bool IsInitialized() const { return m_initialized; }
     HzbChainId GetDefaultChainId() const { return m_defaultChain; }
     void MarkDirty() { MarkDirty(m_defaultChain); }
+
+    /// 把所有链的**已写入内容**重置为「安全退化值」（`PipelineWarmup.md` §三，2026-12-06）。
+    ///   用途：切换场景 / 会话时调用 —— A 类资源跨场景复用**不销毁**，但内容必须作废，
+    ///   否则新场景第一帧会读到上一场景的遮挡值（Farthest 链 → 误剔除；Nearest 链 → 射线整屏跳过）。
+    ///   实现即对每条链调用 `InitializeChainContent`（按 reduction 取配对值，见 DegenerateInitValue）。
+    void ResetChainContent();
     void Build(CommandList &cmd, const HzbDepthSource &source) { Build(cmd, m_defaultChain, source); }
     void Build(CommandList &cmd, ID3D12Resource *depthRes, D3D12_GPU_DESCRIPTOR_HANDLE depthSRV) {
         Build(cmd, m_defaultChain, depthRes, depthSRV);

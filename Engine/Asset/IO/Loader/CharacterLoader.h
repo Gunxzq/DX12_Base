@@ -1,44 +1,32 @@
 #pragma once
 
-#include "Asset/Definitions/AssetType.h"
-#include "Asset/Definitions/Material/MaterialDesc.h"
-#include "Resource/Character/CharacterData.h"
-#include <memory>
+#include "Asset/Definitions/CharacterDescription.h"
 #include <string>
-#include <utility>
-#include <vector>
 
 namespace DX12Engine::Resource {
 
-/// 依赖条目：路径 + 类型（用于 AssetManager 递归加载）
-struct CharacterDependency {
-    std::string path;
-    AssetType type = AssetType::Mesh;
-    /// 材质槽索引（type == Material 时，0-based 对应 SubMesh 槽位）
-    int materialSlot = -1;
-    /// type == Material 且来自 `.character` 内联定义时：`path` 为空、参数在此
-    /// （与 City 同口径：`mesh.materials` 列键，`materials` 里给内联定义 → 无需 .mat 文件 IO）
-    std::shared_ptr<MaterialDesc> inlineMaterial;
-};
-
-/// .character 解析结果
-struct CharacterParseResult {
-    bool valid = false;
-    std::string error;
-
-    // 依赖清单（mesh 在前，skeleton，materials[]，clips 在最后）
-    std::vector<CharacterDependency> dependencies;
-
-    // 剪辑名列表（与 dependencies 中 clips 顺序一致，用于回填查表）
-    std::vector<std::string> clipNames;
-    std::string defaultClip;
-
-    // 网格阴影标记（City 口径：mesh 对象上声明，缺省都开）
-    bool receivesShadow = true;
-    bool castsShadow = true;
-};
-
-/// 解析 .character JSON → 依赖清单（纯 CPU，线程安全）
-bool ParseCharacterFile(const std::string &charPath, CharacterParseResult &out);
+// ========================================================================
+// CharacterLoader — 解析 .character（角色配方，v4）为 CharacterDescription
+//
+// 职责（复合资产 loader）：
+//   解析本文件 → 调用其它 loader / 值解析函数把引用**展开内联**：
+//     · .bone  → ParseSkeletonFile            → CharacterDescription::skeleton
+//     · .mat   → 本文件的材质值解析            → CharacterDescription::materials[i].desc
+//     · .anim  → ParseAnimationFile(+骨骼名)   → CharacterDescription::clips[i].clip
+//     · .dxmesh 保持路径（GPU 二进制，只能经 AssetManager 异步上传成句柄）
+//
+// 因此输出的描述是**自描述、无悬空引用**的：编排器拿到的材质/骨架/剪辑都已是值，
+// 不需要再解析任何文本资产（规则 #35：展开内联发生在 loader，加载任务只处理原子资产）。
+//
+// 约束：
+//   - 纯 CPU：不创建 GPU 资源、不注册任何句柄、不提交 LoadTask（规则 #35 E1/E5）。
+//   - 线程安全：可在后台线程调用；输出为值语义，可跨线程拷贝。
+//   - 所有路径（本文件内部引用 + 展开文件内部引用）统一归一化为虚拟绝对路径。
+//   - 失败即整份失败（规则 E6），error 带引用链信息。
+//
+// 格式规范：Docs/architecture/assets/CharacterAsset.md §三
+// Schema：Schemas/character.schema.json（version = 4）
+// ========================================================================
+bool ParseCharacterFile(const std::string &charPath, CharacterDescription &out, std::string &error);
 
 } // namespace DX12Engine::Resource

@@ -33,7 +33,7 @@
 `ConfigSystem` · `MemoryAllocStrategy` · `TimerManager` · `InputSystem` · `PhysicsAndParallelCaches` ·
 `CallbackTokenPattern`
 
-### rendering/ — 渲染管线（36 份）
+### rendering/ — 渲染管线（37 份）
 
 - **主文档**：`RenderPipelineSpecification`（五层模型）· `SubMeshMaterialSlots`（材质槽约定）·
   `RendererDataDriven` · `PipelineLayer` · `PipelineStateLifecycle` · `ReversedZMigration` ·
@@ -41,7 +41,7 @@
   `FrameResourceManager` · `ThreePassCompact` · `BlockBaking` · `StaticEntityPersistentBuffer`
 - **特性**：`HdrPipeline` · `TemporalAA` · `AmbientOcclusion` · `Reflection` · `HzbChainModel` ·
   `FogSystem` · `EnvironmentLayer` · `WaterSystemArchitecture` · `LOD` · `BillboardSystemArchitecture` ·
-  `ProceduralGeometryPipeline` · `AdaptiveFarPlane` · `shadow` · `pass`
+  `ProceduralGeometryPipeline` · `AdaptiveFarPlane` · `PipelineWarmup`（预热与首帧稳定）· `shadow` · `pass`
 - **性能 / 数据**：`EngineCoreFixedOverhead` · `AdaptivePerformance`
 - **储备与技术笔记（2026-12-05 并入）**：`VfxRoadmap` · `ScreenSpaceDistortion` · `VoxelShadingLook` ·
   `WaterRenderingTechniques` · `InstanceDataMaterials` · `TextureArrayVsMaterialArray`
@@ -53,26 +53,30 @@
 
 ### assets/ — 资产体系（10 份）
 
-`AssetSpecification`（原子资产三元组 + 复合资产）· `AssetArchitecture` · `AssetTypeDefinition` ·
+`AssetSpecification`（原子资产三元组 + 复合资产）· `AssetArchitecture` · `AssetTypeDefinition`（**已失效 2026-12-06**，仅存历史） ·
 `AssetFormatStrategy` · `AssetLoaderImprovement` · `ResourceManager` · `CharacterAsset` ·
 `SkeletalMeshAssetPipeline` · `TexGeoMat`（纹理·几何·材质关系）·
 `AssetPreviewSystem`（⚠️ 预览链路已整体拆除，仅存设计历史）
 
-### scene/ — 场景与实体（11 份）
+### scene/ — 场景与实体（14 份）
 
-**`ConstructPipeline`（构建管线现状，建议首读）** · `SceneFileAndLoading` · `SceneManager` ·
+**`ConstructPipeline`（构建管线现状，建议首读）** · **`SceneDataAndController`（数据/控制分离 · 设计草案）** ·
+**`WorldControllerAndAssembler`（世界控制器唯一实例 + 装配器迁出 · 设计草案）** ·
+**`WorldDataLayering`（World ⊃ Background / Scene / Character 数据分层 · 设计草案）** ·
+`SceneFileAndLoading` · `SceneManager` ·
 `SceneWorldIsolation`（每会话 World）· `SceneIsolation` · `SceneStateMachine` · `SceneSnapshot` ·
 `World` · `RelationshipModel` · `EntityTemplates` · `PrefabAndGenerator`
 
-### editor/ — 编辑器（10 份）
+### editor/ — 编辑器（11 份）
 
 `Editor` · **`FileOpenAndSessionRouting`（统一打开入口与会话路由 · 规范）** · `EditorDocumentModel`（会话 + 打开服务）·
-`EditorPanelSystem`（面板体系）· `EditorAbstraction` · `ComponentEditorSystem` · `Picking`（筛选与更新分离）·
-`EnvironmentPanel` · `ViewportToolbar` · `WireframeDebugDraw` · `IconResourceManager`
+`EditorPanelSystem`（面板体系）· `EditorAbstraction` · **`EditorSnapshotAndViewState`（状态分层 / 快照边界 · 设计定案未实施）**·
+`ComponentEditorSystem` · `Picking`（筛选与更新分离）· `EnvironmentPanel` · `ViewportToolbar` · `WireframeDebugDraw` ·
+`IconResourceManager`
 
-### animation/ — 动画（3 份，当前管线搁置）
+### animation/ — 动画（4 份，当前管线搁置）
 
-`AnimationAsset` · `SkinnedAnimation` · `AnimationViewport`
+`AnimationAsset` · `SkinnedAnimation` · `AnimationViewport` · `AnimationBindingAndSharing`（句柄绑定与共享·设计草案，未实施）
 
 ---
 

@@ -4,9 +4,9 @@
 #include "ECS/Core/Registry.h"
 #include "IRenderItemBuilder.h"
 #include "Renderer/Core/LODSystem.h"
-#include "Renderer/CullingLayer/CullingUtil.h"
+#include "Renderer/World/Runtime/CullingLayer/CullingUtil.h"
 #include "Renderer/PipelineLayer/RenderSlotCache.h"
-#include "Renderer/Scene/Struct/Frustum.h"
+#include "Common/Frustum.h"
 #include "SkinnedRenderItem.h"
 #include "TRenderQueue.h"
 

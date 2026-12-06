@@ -37,17 +37,24 @@
             "type": "array",
             "items": { "$ref": "#/definitions/Channel" }
         },
-        "metadata": {
-            "description": "可选元数据（源文件路径、原始格式等）",
-            "type": "object",
-            "properties": {
-                "source": { "type": "string" },
-                "sourceFormat": { "type": "string", "enum": ["ani", "fbx"] }
-            }
-        }
+        "metadata": { "$ref": "#/definitions/Metadata" }
     },
 
     "definitions": {
+        "Metadata": {
+            "description": "资产元数据块（所有资产共用；全部字段可选，缺键取默认值）。格式版本仍写顶层 version。",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "version": { "description": "资产内容版本（可选；与顶层格式版本不同）", "type": "integer", "minimum": 0 },
+                "name": { "description": "资产显示名", "type": "string" },
+                "description": { "description": "说明", "type": "string" },
+                "hash": { "description": "内容 hash（工具链填充，加载时可为空）", "type": "string" },
+                "baseURL": { "description": "容器内引用路径的虚拟目录前缀", "type": "string" },
+                "source": { "description": "源文件路径（工具链回填）", "type": "string" },
+                "sourceFormat": { "description": "源格式标识（hod / ani / gltf / fbx 等）", "type": "string" }
+            }
+        },
         "Channel": {
             "description": "一根骨骼的动画通道。bone 名为引擎骨骼名（去 _bone 后缀、过滤 _end 末端），须与 .bone 的骨骼名匹配。",
             "type": "object",

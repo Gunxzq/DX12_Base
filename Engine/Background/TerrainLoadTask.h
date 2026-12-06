@@ -386,7 +386,7 @@ public:
                 result.maxHeight = state->loadData->maxHeight;
 
                 auto &assetMgr = Core::SharedDataStore::GetInstance();
-                state->resultHandle = assetMgr.AllocateSlot(Core::DataSlotType::Mesh, 0);
+                state->resultHandle = assetMgr.AllocateSlot(0);
                 if (state->resultHandle.IsValid()) {
                     assetMgr.StoreData(state->resultHandle, &result, sizeof(TerrainGPUResult));
                     logger->Info(

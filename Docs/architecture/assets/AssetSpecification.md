@@ -1,5 +1,9 @@
 # 资产规范
 
+> **[2026-12-06 整合注记]** "原子 vs 复合"的**定义级**内容（两类资产边界、原子资产标准）已并入
+> `AssetDefinition.md §〇/§一`；本文保留**字段级规范**（`.dxmesh` / `.material` / `.scene` / `.particle`）
+> 与加载器注册表接口。定义冲突时**以 `AssetDefinition.md` 为准**；本章 §五 的 `AssetType` 枚举已失效（见该章注记）。
+
 ## 一、核心概念
 
 ### 原子资产（三元组）
@@ -240,6 +244,11 @@ public:
 见 `FileIconProvider.cpp`，与加载器注册表保持同步。
 
 ## 五、`AssetType` 枚举定义
+
+> **[2026-12-06 状态：本章已失效]** `AssetType` 枚举已从 CORE 删除（见 `AssetTypeDefinition.md` 顶部注记与
+> `.atomcode.md` 规则 36）。现行做法：CORE 只按**后缀**注册/挑选 loader（`RegisterLoader(ext, LoaderFunc)`），
+> 不携带类型标签；`AssetResult` 只交付句柄与计数，类型由消费者按"loader 入口 + 字段 `IsValid()`"判定；
+> 需要展示分类时由编辑器自持（如 `FileIconProvider` 的本地枚举）。下文枚举与接口示例保留作历史。
 
 ```cpp
 enum class AssetType : uint8_t {

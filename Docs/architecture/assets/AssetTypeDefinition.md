@@ -1,5 +1,17 @@
 # 资产类型定义 (`AssetType`)
 
+> **[2026-12-06 状态：已失效 · 已从 CORE 删除]** `Engine/Asset/Definitions/AssetType.h` 与枚举本体已删除。
+> 原因：`AssetType` 只是"后缀 → 分类"的展示标签，**不参与任何分派**（分派键是 loader 注册表的后缀），
+> 作为 CORE 概念会限制灵活性（每新增一类资产都要改引擎头 + 重编）。同批清理：
+> ①`LoaderEntry.type` / `AssetResult.type` 字段删除（全仓无读取方）；
+> ②`AssetManager::InferType()` 删除；③`FindLoader` 的"剥 `.json` 再查"双后缀分支删除（库里从未注册
+> `.scene`/`.json`，该分支是死代码）；④`RegisterLoader(ext, type, func)` → `RegisterLoader(ext, func)`；
+> ⑤编辑器 `FileIconProvider` 改为**自持**图标枚举（UI 需求不占 CORE 概念）。
+> **现行口径**：CORE 只交付**原子资产**（`AssetResult` 的句柄 + 计数），类型语义由消费者按
+> "loader 入口 + 字段 `IsValid()`"自行判定；复合资产 = 原子资产的组合品，由 Expander + 编排器处理。
+> 另见 `.atomcode.md` 规则 36（CORE / 编辑器 / Game 分离）与规则 35（复合资产展开）。
+> 下文为历史原文，保留备查。
+
 ## 定义位置
 
 `Engine/Asset/Definitions/AssetType.h`

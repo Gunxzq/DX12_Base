@@ -2,8 +2,8 @@
 
 #include "ECS/Core/Registry.h"
 #include "IRenderItemBuilder.h"
-#include "Renderer/Core/CullingUtil.h"
-#include "Renderer/Scene/Struct/Frustum.h"
+#include "Renderer/World/Runtime/CullingLayer/CullingUtil.h"
+#include "Common/Frustum.h"
 #include "TRenderQueue.h"
 #include "TerrainRenderItem.h"
 

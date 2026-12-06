@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Renderer/FrameResources/Struct/FrameResourceTypes.h"
+#include "Renderer/FrameResources/FrameResourceTypes.h"
 #include "Renderer/RenderItemBuilder/RenderItemCommon.h"
 #include <DirectXMath.h>
 #include <d3d12.h>

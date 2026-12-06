@@ -350,7 +350,9 @@ void RainRenderer::DrawLensDrops(CommandList &cmdList) {
     cmdList.Get()->SetPipelineState(m_lensPso.Get());
     // 拓扑是命令列表状态：4 顶点四边形（SV_VertexID 生成）必须显式设 TRIANGLESTRIP
     cmdList.Get()->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-    cmdList.Get()->DrawInstanced(4, m_lens.count, 0, 0);
+    // count 在数据侧是 int（<=0 表示关闭）→ 绘制实例数必须是无符号且非负
+    const UINT dropCount = static_cast<UINT>(m_lens.count > 0 ? m_lens.count : 0);
+    cmdList.Get()->DrawInstanced(4, dropCount, 0, 0);
 }
 
 void RainRenderer::DrawWetLensOverlay(CommandList &cmdList) {

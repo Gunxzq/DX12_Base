@@ -1,12 +1,10 @@
 #pragma once
-#include "Asset/Definitions/AssetType.h"
 #include "Background/BackgroundExecutor.h"
 #include "Core/SharedDataStore/SharedDataStore.h"
-#include "Renderer/Material/MaterialHandle.h"
-#include "Resource/Character/CharacterData.h"
 #include "Resource/Core/DescriptorHeapCollection.h" // HeapTag 枚举（m_heapTag/SetHeapTag 依赖完整定义）
 #include "Resource/Struct/ClipHandle.h"
 #include "Resource/Struct/GeometryHandle.h"
+#include "Resource/Struct/MaterialHandle.h"
 #include "Resource/Struct/SkeletonHandle.h"
 #include "Resource/Struct/TextureHandle.h"
 #include "Scheduler/Task.h"
@@ -54,7 +52,6 @@ class DescriptorHeapCollection; // 前向声明
 // ========================================================================
 
 struct AssetResult {
-    AssetType type;
     std::string path;
     bool success = false;
 
@@ -82,26 +79,23 @@ struct AssetResult {
 
     // 动画剪辑结果（Animation 类型专用）
     Resource::ClipHandle clipHandle;
-
-    // 角色结果（Character 类型专用：复合资产，含 Handle 引用集）
-    Resource::CharacterData characterData;
 };
 
 using AssetCallback = std::function<void(const AssetResult &result)>;
 
 // ========================================================================
 // Loader 注册表（2026-08-02 定案，见 Docs/architecture/assets/AssetLoaderImprovement.md）
-//   以文件后缀分发加载请求，替代 switch(type)。类型由 Loader 声明（InferType 派生）。
-//   后缀匹配规则：extension() 小写 → 查表；若为 ".json" 再对 stem() 的 extension() 查表
-//   （自动覆盖 .scene.json 等双后缀）。".anim" 不注册——见 LoadAnimation 专用入口。
+//   **以文件后缀分发加载请求**，不引入类型枚举：注册即"这个后缀由这个 loader 处理"。
+//   后缀匹配规则：`extension()` 小写 → 查表（**不做双后缀猜测**，2026-12-06 去除：
+//   库里从未注册 `.scene`，`.scene.json` / `.character` 也都不经此表，那段剥 `.json`
+//   的再查是死代码）。".anim" 不注册——见 LoadAnimation 专用入口。
 // ========================================================================
 
 // 创建并提交 LoadTask 的闭包（捕获 managers/deviceContext），返回请求 id
 using LoaderFunc = std::function<uint32_t(const std::string &path, AssetCallback onComplete, uint8_t priority)>;
 
 struct LoaderEntry {
-    LoaderFunc func; // 创建并提交 LoadTask 的闭包
-    AssetType type;  // 该后缀产出的类型（供 InferType + AssetResult.type）
+    LoaderFunc func; // 创建并提交 LoadTask 的闭包（**只按后缀分派**，不携带类型标签）
 };
 
 // 单个加载请求
@@ -188,14 +182,12 @@ public:
                     Resource::DescriptorHeapCollection *descHeaps = nullptr);
     void Shutdown();
 
-
-
-    // 单资产加载（只传路径，类型由后缀推断——见 InferType）
+    // 单资产加载（只传路径，加载器按后缀查表选取）
     uint32_t Load(const std::string &path, AssetCallback onComplete, uint8_t priority = 1);
 
-    // 注册加载器：ext 统一小写带点（".dxmesh" / ".bone" / ".scene"）
+    // 注册加载器：ext 统一小写带点（".dxmesh" / ".bone" / ".png"）
     // 后注册的覆盖先注册的（允许模块覆盖默认加载器）
-    void RegisterLoader(std::string ext, AssetType type, LoaderFunc func);
+    void RegisterLoader(std::string ext, LoaderFunc func);
 
     // ── 各资产类型 Loader 自注册（定义在 Loaders/*.cpp，2026-08-02 按资产类型拆文件） ──
     // Initialize() 末尾调用完成默认注册；编辑器/Game 端也可在使用 AssetManager 之前自行调用
@@ -205,9 +197,6 @@ public:
     void RegisterTextureLoader();
     void RegisterMaterialLoader();
     void RegisterSkeletonLoader();
-    /// 从路径推断资产类型：extension() 小写查表；若为 ".json" 再对 stem() 的 extension() 查表
-    /// （自动覆盖 .scene.json 等双后缀）。未命中返回 AssetType::None。
-    AssetType InferType(const std::string &path) const;
 
     // 动画剪辑专用加载：需要骨架 BoneNames 做通道匹配（.anim 通道按骨骼名对齐）
     // .anim 不注册注册表——anim 与 bone 以骨骼名紧密耦合，必须携带骨架上下文（见 AssetLoaderImprovement.md §3.4）

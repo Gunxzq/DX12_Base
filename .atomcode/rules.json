@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-05",
+  "updated": "2026-12-06",
   "scoring": {
     "base": 10,
     "violationStep": 15,
@@ -442,6 +442,42 @@
       "weight": 25,
       "violations": 1,
       "lastViolated": "2026-12-04"
+    },
+    {
+      "id": 35,
+      "title": "复合资产展开：源格式即平表+索引；Expander 无状态纯工具；禁止任务内提交任务",
+      "keywords": [
+        "复合资产",
+        "平表",
+        "索引",
+        "Expander",
+        "展开",
+        "扁平化",
+        "LoadBatch",
+        "assetItem"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
+    },
+    {
+      "id": 36,
+      "title": "分层边界：CORE/编辑器/Game 分离；Game 端现阶段不纳入改造（不加兼容/双轨）",
+      "keywords": [
+        "CORE",
+        "编辑器",
+        "Game端",
+        "分层",
+        "分离",
+        "消费者决策",
+        "兼容",
+        "双轨",
+        "暂不管",
+        "暂不纳入"
+      ],
+      "weight": 10,
+      "violations": 0,
+      "lastViolated": ""
     }
   ]
 }

@@ -15,22 +15,22 @@ namespace DX12Engine::Resource {
 // ========================================================================
 
 void AssetManager::RegisterTextureLoader() {
-    RegisterLoader(".dds", AssetType::Texture, [this](const std::string &p, AssetCallback cb, uint8_t pr) {
+    RegisterLoader(".dds", [this](const std::string &p, AssetCallback cb, uint8_t pr) {
         return LoadTextureImpl(p, std::move(cb), pr);
     });
-    RegisterLoader(".png", AssetType::Texture, [this](const std::string &p, AssetCallback cb, uint8_t pr) {
+    RegisterLoader(".png", [this](const std::string &p, AssetCallback cb, uint8_t pr) {
         return LoadTextureImpl(p, std::move(cb), pr);
     });
-    RegisterLoader(".jpg", AssetType::Texture, [this](const std::string &p, AssetCallback cb, uint8_t pr) {
+    RegisterLoader(".jpg", [this](const std::string &p, AssetCallback cb, uint8_t pr) {
         return LoadTextureImpl(p, std::move(cb), pr);
     });
-    RegisterLoader(".jpeg", AssetType::Texture, [this](const std::string &p, AssetCallback cb, uint8_t pr) {
+    RegisterLoader(".jpeg", [this](const std::string &p, AssetCallback cb, uint8_t pr) {
         return LoadTextureImpl(p, std::move(cb), pr);
     });
-    RegisterLoader(".bmp", AssetType::Texture, [this](const std::string &p, AssetCallback cb, uint8_t pr) {
+    RegisterLoader(".bmp", [this](const std::string &p, AssetCallback cb, uint8_t pr) {
         return LoadTextureImpl(p, std::move(cb), pr);
     });
-    RegisterLoader(".tga", AssetType::Texture, [this](const std::string &p, AssetCallback cb, uint8_t pr) {
+    RegisterLoader(".tga", [this](const std::string &p, AssetCallback cb, uint8_t pr) {
         return LoadTextureImpl(p, std::move(cb), pr);
     });
 }
@@ -58,7 +58,6 @@ uint32_t AssetManager::LoadTextureImpl(const std::string &path, AssetCallback on
         if (origOnComplete)
             origOnComplete(success);
         AssetResult res;
-        res.type = AssetType::Texture;
         res.path = *sharedPath;
         res.success = result->success;
         if (result->success) {

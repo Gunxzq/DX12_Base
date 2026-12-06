@@ -120,58 +120,6 @@ struct ViewportConfig {
 };
 
 // ========================================================================
-// HDR 配置结构体（2026-12-02）
-// 用 R16G16B16A16_FLOAT，由 Tonemap pass 转 LDR 后显示
-// 曝光（exposure）与色调映射算子（tonemap）供 Tonemap pass 消费；关闭时两者被忽略。
-// ========================================================================
-
-struct HdrConfig {
-
-    float exposure = 1.0f;        // 曝光系数（1.0 = 不额外增益）
-    std::string tonemap = "ACES"; // 色调映射算子：ACES（拟合版）/ Reinhard / Clamp
-    float saturation = 1.0f;      // 饱和度补偿（ACES 会压饱和；1.0 = 不变）
-    float contrast = 1.0f;        // 显示空间对比度（1.0 = 不变）
-    bool srgbEncode = true;       // tonemap 后做 LinearToSRGB（LDR 靶为 UNORM 时必须开）
-    bool debugOverRange = false;  // 过曝可视化：曝光后 >1 标红、>4 标黄（排查 HDR 动态范围，默认关）
-    float ev = 0.0f;              // EV 补偿：有效曝光 = exposure × 2^ev（+1 = 亮一档，对齐大引擎 EV 语义）
-
-    // ── 自动曝光（2026-12-02）：叠乘在手动 exposure 之上，做"眼睛适应" ──
-    //   exposure *= clamp(key / 平均亮度, minScale, maxScale)
-    bool autoExposure = false;      // 关闭 = 纯手动（历史行为）
-    float autoKey = 0.18f;          // 目标中灰亮度（越小整体越亮）
-    float autoMinScale = 0.5f;      // 自动倍率下限（防过曝）
-    float autoMaxScale = 2.0f;      // 自动倍率上限（防过暗）
-    float autoSpeedBrighten = 1.0f; // 场景变暗→提亮（暗适应，慢）
-    float autoSpeedDarken = 3.0f;   // 场景变亮→压暗（亮适应，快）
-    float autoDeadbandEV = 0.10f;   // 死区：|ΔEV| 小于它就不动（抑制每帧微调）
-    float autoMaxStepEV = 0.20f;    // 每帧最大变化（EV），防跳变
-
-    // ── Bloom（2026-12-02）：HDR 高光的泛光，叠在 tonemap 之前 ──
-    bool bloom = false;                // 关闭 = 不生成链、Tonemap 不采样 t2
-    float bloomThreshold = 1.0f;       // 亮度阈值（HDR 单位；天空 2~5 时 1.0 合适）
-    float bloomSoftKnee = 0.5f;        // 软膝宽度（避免阈值硬边）
-    float bloomIntensity = 0.35f;      // 合成权重
-    float bloomUpsampleWeight = 0.85f; // 逐级累加权重（光晕强度）
-
-    // 运行时算子枚举（由 tonemap 字符串推导）：0 = ACES 拟合；1 = Reinhard；2 = 仅 clamp（调试对照）
-    int TonemapOperatorEnum = 0;
-
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE(HdrConfig, exposure, tonemap, saturation, contrast, srgbEncode, debugOverRange, ev,
-                                   autoExposure, autoKey, autoMinScale, autoMaxScale, autoSpeedBrighten,
-                                   autoSpeedDarken, autoDeadbandEV, autoMaxStepEV, bloom, bloomThreshold, bloomSoftKnee,
-                                   bloomIntensity, bloomUpsampleWeight)
-
-    void PostLoad() {
-        if (tonemap == "Reinhard" || tonemap == "reinhard")
-            TonemapOperatorEnum = 1;
-        else if (tonemap == "Clamp" || tonemap == "clamp" || tonemap == "None" || tonemap == "none")
-            TonemapOperatorEnum = 2;
-        else
-            TonemapOperatorEnum = 0; // ACES（默认）
-    }
-};
-
-// ========================================================================
 // TAA 配置（2026-12-02）：关闭时投影不抖动、系统不注册
 // ========================================================================
 
@@ -198,15 +146,13 @@ struct RendererConfig {
     MSAAConfig msaa;
     FormatConfig formats;
     ViewportConfig viewport;
-    HdrConfig hdr;
     TaaConfig taa;
 
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE(RendererConfig, device, swapChain, msaa, formats, viewport, hdr, taa)
+    NLOHMANN_DEFINE_TYPE_INTRUSIVE(RendererConfig, device, swapChain, msaa, formats, viewport, taa)
 
     void PostLoad() {
         device.PostLoad();
         formats.PostLoad();
-        hdr.PostLoad();
     }
 };
 

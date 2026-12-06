@@ -10,7 +10,7 @@ namespace DX12Engine::Resource {
 // ========================================================================
 
 void AssetManager::RegisterMaterialLoader() {
-    RegisterLoader(".mat", AssetType::Material, [this](const std::string &p, AssetCallback cb, uint8_t pr) {
+    RegisterLoader(".mat", [this](const std::string &p, AssetCallback cb, uint8_t pr) {
         return LoadMaterialImpl(p, std::move(cb), pr);
     });
 }
@@ -33,7 +33,6 @@ uint32_t AssetManager::LoadMaterialImpl(const std::string &path, AssetCallback o
 
         // 再执行 AssetManager 的缓存
         AssetResult res;
-        res.type = AssetType::Material;
         res.path = *sharedPath;
         res.success = assetResult->handle.IsValid();
         if (assetResult->handle.IsValid())

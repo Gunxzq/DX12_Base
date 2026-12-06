@@ -3,6 +3,10 @@
 > 日期：2026-07-22
 > 状态：📋 新设计
 > 关联：`SceneManager.md`、`EditorSceneManager`、`EditorStateFile`（即将废弃）
+>
+> ⚠️ **职责收窄（2026-12-05，仅标注、原文保留）**：环境状态（天空盒/环境光/雾/天气/HDR）**不再进快照**——
+> 它们归属 `SceneEnvironment`（与 `World` 并列的场景数据），换场景即换数据，结构上不需要"存→切走→恢复"。
+> 快照只保留**文档 UI 状态**（相机、选中、滚动等）。详见 `SceneDataAndController.md` §八（切换矩阵）、§11.2（保留降级）。
 
 ---
 

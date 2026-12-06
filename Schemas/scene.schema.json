@@ -7,11 +7,19 @@
     "required": ["version", "entities"],
 
     "properties": {
+        "$schema": {
+            "description": "场景文件自身引用的 Schema（SaveToJSON 写出，惯例置于首位）",
+            "type": "string"
+        },
         "version": {
-            "description": "场景格式版本号，用于格式迁移",
+            "description": "场景格式版本号，用于格式迁移（数据主权在 Metadata.version，写出的键位于顶层）",
             "type": "integer",
             "minimum": 1,
             "maximum": 1
+        },
+        "hash": {
+            "description": "场景内容 hash（FNV-1a 64-bit 十六进制，可选；数据主权在 Metadata.hash，写出的键位于顶层）",
+            "type": "string"
         },
         "baseURL": {
             "description": "场景内引用路径的前缀，作为**虚拟目录**解析（相对虚拟根，本项目虚拟根 = 项目根），如 \"Content/City\"。缺省时以**场景文件所在目录**为基准（文件自描述）。路径解析三规则：①盘符/UNC 绝对路径原样使用；②以 '/' 开头 = 虚拟绝对路径（相对虚拟根）；③其他 = 相对本字段（缺省为场景文件目录）。实现见 Engine/Core/Vfs.h",
@@ -68,8 +76,54 @@
                 "description": { "type": "string", "description": "场景描述" }
             }
         },
-        "environment": {
-            "description": "世界级环境参数（旧格式，推荐使用 sceneEnvironment）",
+        "entityMotionPolicy": {
+            "description": "场景动静比例：未显式声明静态/动态的实体按此默认分配（SceneDescription.entityMotionPolicy，**顶层键**——不属于 sceneEnvironment 块，对齐 SceneConstructData 的成员划分）",
+            "type": "string",
+            "enum": ["static", "dynamic"],
+            "default": "static"
+        },
+        "precomputed": {
+            "description": "静态实体烘焙数据（PrecomputedStaticData——save 时全量重算写入；加载时一次消费上传长期缓冲，每帧零重算；无则运行时逐实体计算兜底）。**顶层键**——不属于 sceneEnvironment 块。",
+            "type": "object",
+            "properties": {
+                "nonUniformScale": {
+                    "type": "boolean",
+                    "description": "场景是否含非均匀缩放（save 时给定标记——true 时 instances 存储 worldInvTranspose）"
+                },
+                "instances": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "persistentId": {
+                                "type": "string",
+                                "description": "实体 persistentId（fnv1a hex，关联 key）"
+                            },
+                            "world": {
+                                "type": "array",
+                                "items": { "type": "number" },
+                                "minItems": 16,
+                                "maxItems": 16,
+                                "description": "世界矩阵（16 floats，行主序）"
+                            },
+                            "worldInvTranspose": {
+                                "type": "array",
+                                "items": { "type": "number" },
+                                "minItems": 16,
+                                "maxItems": 16,
+                                "description": "逆变换转置（仅 nonUniformScale=true 时存储）"
+                            }
+                        },
+                        "required": ["persistentId", "world"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["nonUniformScale", "instances"],
+            "additionalProperties": false
+        },
+        "sceneEnvironment": {
+            "description": "场景环境块（**扁平**布局，对应 Resource::SceneEnvironment）：ambientLight / skybox / fog / weather / hdr。不进入 ECS Registry；**整块与每个子块都可缺失**——缺失 = 该块**不下发**（运行期保持引擎现值，不是“填默认值”），只有文件里真的出现的子块才算“已提供”（提供掩码 `*Provided`，2026-12-06）。注意与编排器侧运行时重组的 World::WorldEnvironmentData（ConstructData.h）不是同一类型——字段排列一致但互不复用。",
             "type": "object",
             "properties": {
                 "ambientLight": {
@@ -77,67 +131,20 @@
                     "items": { "type": "number" },
                     "minItems": 4,
                     "maxItems": 4,
-                    "description": "环境光颜色 [r, g, b, a]"
-                },
-                "directionalLight": { "$ref": "#/definitions/LightComponent" }
-            }
-        },
-        "sceneEnvironment": {
-            "description": "管理器全局场景数据（环境光、天空盒等），不进入 ECS Registry",
-            "type": "object",
-            "properties": {
-                "ambient": {
-                    "type": "object",
-                    "properties": {
-                        "ambientLight": {
-                            "type": "array",
-                            "items": { "type": "number" },
-                            "minItems": 4,
-                            "maxItems": 4,
-                            "description": "环境光颜色 [r, g, b, a]"
-                        }
-                    }
+                    "default": [0.25, 0.25, 0.35, 1.0],
+                    "description": "环境光颜色 [r, g, b, a]（块内直接给出，不再包一层 ambient 对象）"
                 },
                 "skybox": { "$ref": "#/definitions/SkyboxDesc" },
-                "precomputed": {
-                    "description": "静态实体烘焙数据（PrecomputedStaticData——save 时全量重算写入 JSON；加载时一次消费上传长期缓冲，每帧零重算；无则运行时逐实体计算兜底）",
-                    "type": "object",
-                    "properties": {
-                        "nonUniformScale": {
-                            "type": "boolean",
-                            "description": "场景是否含非均匀缩放（save 时给定标记——true 时 instances 存储 worldInvTranspose）"
-                        },
-                        "instances": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "persistentId": {
-                                        "type": "string",
-                                        "description": "实体 persistentId（fnv1a hex，关联 key）"
-                                    },
-                                    "world": {
-                                        "type": "array",
-                                        "items": { "type": "number" },
-                                        "minItems": 16,
-                                        "maxItems": 16,
-                                        "description": "世界矩阵（16 floats，行主序）"
-                                    },
-                                    "worldInvTranspose": {
-                                        "type": "array",
-                                        "items": { "type": "number" },
-                                        "minItems": 16,
-                                        "maxItems": 16,
-                                        "description": "逆变换转置（仅 nonUniformScale=true 时存储）"
-                                    }
-                                },
-                                "required": ["persistentId", "world"],
-                                "additionalProperties": false
-                            }
-                        }
-                    },
-                    "required": ["nonUniformScale", "instances"],
-                    "additionalProperties": false
+                "fog": { "$ref": "#/definitions/FogDesc" },
+                "weather": { "$ref": "#/definitions/WeatherDesc" },
+                "hdr": { "$ref": "#/definitions/HdrDesc" },
+                "autoExposure": {
+                    "$ref": "#/definitions/AutoExposureDesc",
+                    "description": "自动曝光（**独立效果**：自己的管理与着色器，与 hdr 平级，不嵌在 HdrDesc 里）"
+                },
+                "bloom": {
+                    "$ref": "#/definitions/BloomDesc",
+                    "description": "泛光（**独立效果**：自己的管理与着色器，与 hdr 平级，不嵌在 HdrDesc 里）"
                 }
             }
         },
@@ -184,12 +191,12 @@
 
     "definitions": {
         "Entity": {
-            "description": "一个实体由其组件组合定义。不同的组件组合产生不同的实体类型。\n典型组合：\n  - 不透明网格: transform + mesh + opaque\n  - 透明网格:   transform + mesh + transparent\n  - 公告牌:     transform + billboard + transparent\n  - 地形:       transform + terrain + opaque\n  - 光源:       light（transform 可选）\n  - 相机:       transform + camera",
+            "description": "一个实体由其组件组合定义。不同的组件组合产生不同的实体类型。\n渲染路由由材质槽 shaderType 决定——实体**不再**带 opaque/transparent/tag 组件。\n典型组合：\n  - 网格:   transform + mesh\n  - 公告牌: transform + billboard\n  - 地形:   transform + terrain\n  - 蒙皮:   transform + mesh + skinned\n  - 角色:   transform + character（.character 复合资产，构造期由编排器展开）\n  - 光源:   light（transform 可选）\n  - 相机:   transform + camera",
             "type": "object",
             "required": ["components"],
             "properties": {
                 "name": { "type": "string", "description": "实体名称（调试用）" },
-                "persistentId": { "type": "integer", "minimum": 1, "description": "持久化 ID，单调递增，作为跨实体引用的唯一标识" },
+                "persistentId": { "type": "string", "description": "持久化 ID（fnv1a 64-bit 十六进制字符串），跨实体引用的唯一标识" },
                 "relationships": {
                     "type": "array",
                     "items": { "$ref": "#/definitions/Relationship" },
@@ -205,26 +212,22 @@
                         "light":       { "$ref": "#/definitions/LightComponent" },
                         "camera":      { "$ref": "#/definitions/CameraComponent" },
                         "skinned":     { "$ref": "#/definitions/SkinnedComponent" },
-                        "opaque":      { "$ref": "#/definitions/TagComponent" },
-                        "transparent": { "$ref": "#/definitions/TagComponent" },
-                        "skybox":      { "$ref": "#/definitions/TagComponent" },
-                        "reflection_probe": { "$ref": "#/definitions/ReflectionProbeComponent" }
+                        "character":   { "$ref": "#/definitions/CharacterRefComponent" },
+                        "reflection_probe": { "$ref": "#/definitions/ReflectionProbeComponent" },
+                        "water":       { "$ref": "#/definitions/WaterComponent" },
+                        "physics":     { "$ref": "#/definitions/PhysicsComponent" },
+                        "collider":    { "$ref": "#/definitions/ColliderComponent" }
                     },
                     "allOf": [
                         {
-                            "description": "不透明网格: transform + mesh + opaque",
-                            "if": { "required": ["mesh", "opaque"] },
+                            "description": "网格: transform + mesh（不透明/透明由材质槽 shaderType 路由，无标签组件）",
+                            "if": { "required": ["mesh"] },
                             "then": { "required": ["transform"] }
                         },
                         {
-                            "description": "透明网格: transform + mesh + transparent",
-                            "if": { "required": ["mesh", "transparent"] },
-                            "then": { "required": ["transform"] }
-                        },
-                        {
-                            "description": "地形: transform + terrain + opaque",
+                            "description": "地形: transform + terrain",
                             "if": { "required": ["terrain"] },
-                            "then": { "required": ["transform", "opaque"] }
+                            "then": { "required": ["transform"] }
                         },
                         {
                             "description": "公告牌: transform + billboard（tag 可选——公告牌由材质槽 shaderType=Billboard 路由渲染，不依赖 transparent 标签）",
@@ -232,7 +235,7 @@
                             "then": { "required": ["transform"] }
                         },
                         {
-                            "description": "蒙皮网格: transform + mesh + skinned + opaque/transparent",
+                            "description": "蒙皮网格: transform + mesh + skinned（透明/不透明由材质槽路由）",
                             "if": { "required": ["skinned"] },
                             "then": { "required": ["transform", "mesh"] }
                         },
@@ -290,6 +293,12 @@
                     "minItems": 3,
                     "maxItems": 3,
                     "default": [1, 1, 1]
+                },
+                "cullDistance": {
+                    "type": "number",
+                    "minimum": 0,
+                    "default": 0.0,
+                    "description": "剔除距离（世界空间基准；有效距离 = cullDistance × max(|scale|)，0 = 不限制）"
                 }
             }
         },
@@ -309,7 +318,13 @@
                 },
                 "receivesShadow": {
                     "type": "boolean",
-                    "default": true
+                    "default": false,
+                    "description": "接收阴影（光照阶段采样阴影贴图）"
+                },
+                "castsShadow": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "投射阴影（进入阴影剔除 → 阴影贴图渲染）；默认 false——投影必须由场景数据显式声明"
                 }
             }
         },
@@ -387,7 +402,11 @@
                 "intensity": { "type": "number", "minimum": 0, "default": 1.0 },
                 "range": { "type": "number", "minimum": 0, "description": "point/spot 光源衰减范围" },
                 "spotAngle": { "type": "number", "minimum": 0, "maximum": 180, "description": "spot 光源锥角" },
-                "castsShadow": { "type": "number", "minimum": 0, "maximum": 1, "default": 1.0 }
+                "castsShadow": { "type": "number", "minimum": 0, "maximum": 1, "default": 1.0 },
+                "falloffStart": { "type": "number", "minimum": 0, "description": "衰减起点距离（可选；缺省由 range 推导）" },
+                "falloffEnd": { "type": "number", "minimum": 0, "description": "衰减终点距离（可选）" },
+                "spotPower": { "type": "number", "minimum": 0, "description": "spot 锥内衰减指数（可选）" },
+                "shadowBias": { "type": "number", "description": "阴影偏移（可选；逐光源覆盖全局值）" }
             }
         },
 
@@ -438,16 +457,217 @@
             }
         },
 
-        "TagComponent": {
-            "description": "标记组件，无数据字段，仅表达存在/不存在（null JSON 即可表达存在）",
-            "type": "null"
+        "CharacterRefComponent": {
+            "type": "object",
+            "description": "角色复合资产引用（.character）。场景实体把「角色」整体当资产引用，构造期由编排器展开成与普通实体完全同构的 ECS 组件。",
+            "required": ["asset"],
+            "properties": {
+                "asset": {
+                    "type": "string",
+                    "description": ".character 文件路径（路径解析按虚拟路径三规则）"
+                },
+                "startClip": {
+                    "type": "string",
+                    "description": "初始剪辑名（缺省用资产里的 defaultClip）"
+                }
+            }
+        },
+
+        "WaterComponent": {
+            "type": "object",
+            "description": "水面波浪参数（几何与材质仍走 mesh + 材质槽，本组件只给波动参数）",
+            "properties": {
+                "amplitude": { "type": "number", "default": 0.5, "description": "波幅" },
+                "frequency": { "type": "number", "default": 1.0, "description": "波频" },
+                "speed": { "type": "number", "default": 0.5, "description": "波速" },
+                "direction": { "type": "number", "default": 0.0, "description": "波向（弧度）" }
+            }
+        },
+
+        "PhysicsComponent": {
+            "type": "object",
+            "description": "刚体参数（语义与 Engine/ECS/Core/Components/Physics.h 一一对应；Jolt 类型不出现在 Desc 里）",
+            "properties": {
+                "motion": { "type": "string", "enum": ["static", "kinematic", "dynamic"], "default": "dynamic" },
+                "mass": { "type": "number", "minimum": 0, "default": 1.0 },
+                "friction": { "type": "number", "minimum": 0, "default": 0.4 },
+                "restitution": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.0 },
+                "linearDamping": { "type": "number", "minimum": 0, "default": 0.05 },
+                "angularDamping": { "type": "number", "minimum": 0, "default": 0.05 },
+                "allowSleeping": { "type": "boolean", "default": true },
+                "useGravity": { "type": "boolean", "default": true },
+                "layer": { "type": "integer", "minimum": 0, "default": 1, "description": "0 = 静态层，1 = 可动层" }
+            }
+        },
+
+        "ColliderComponent": {
+            "type": "object",
+            "description": "碰撞体参数。尺寸来源由数据显式声明（fit 字段），引擎不做任何猜测。",
+            "properties": {
+                "shape": { "type": "string", "enum": ["box", "sphere"], "default": "box" },
+                "halfExtents": {
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "default": [0.5, 0.5, 0.5],
+                    "description": "Box 半尺寸"
+                },
+                "radius": { "type": "number", "minimum": 0, "default": 0.5, "description": "Sphere 半径" },
+                "localOffset": {
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "default": [0, 0, 0],
+                    "description": "相对 Transform 的局部偏移"
+                },
+                "layer": { "type": "integer", "minimum": 0, "default": 0, "description": "0 = 静态层，1 = 可动层" },
+                "isTrigger": { "type": "boolean", "default": false },
+                "fit": {
+                    "type": "string",
+                    "enum": ["", "mesh"],
+                    "default": "",
+                    "description": "尺寸来源：\"\" = 用 halfExtents/radius（缺省，向后兼容）；\"mesh\" = 由实体网格 localBounds 推导半尺寸与局部中心（含 |scale| 与旋转补偿）"
+                },
+                "fitBiasY": { "type": "number", "default": 0.0, "description": "fit=mesh 时的世界 Y 微调（米）——叠层地面高度不齐时把盒顶抬到统一高度" }
+            }
+        },
+
+        "FogDesc": {
+            "description": "雾配置（距离/高度解析雾；maxViewDistance 同时是剔除截断距离，必须 ≥ endDistance）",
+            "type": "object",
+            "properties": {
+                "enabled": { "type": "boolean", "default": true },
+                "color": {
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "default": [0.55, 0.6, 0.68],
+                    "description": "雾色（线性 RGB）"
+                },
+                "density": { "type": "number", "minimum": 0, "default": 0.025, "description": "基础密度 1/m" },
+                "startDistance": { "type": "number", "minimum": 0, "default": 10.0, "description": "雾起始距离 m" },
+                "endDistance": { "type": "number", "minimum": 0, "default": 250.0, "description": "雾终止距离 m（≈完全遮蔽）" },
+                "heightBase": { "type": "number", "default": 0.0, "description": "高度基准 y" },
+                "heightFalloff": { "type": "number", "minimum": 0, "default": 0.05, "description": "高度衰减 1/m" },
+                "heightDensityScale": { "type": "number", "minimum": 0, "default": 1.0, "description": "高度项权重" },
+                "sunScatter": { "type": "number", "minimum": 0, "default": 0.6, "description": "太阳前向散射强度" },
+                "anisotropy": { "type": "number", "minimum": -1, "maximum": 1, "default": 0.6, "description": "HG 各向异性 g" },
+                "maxViewDistance": { "type": "number", "minimum": 0, "default": 260.0, "description": "最大可见距离（= 剔除截断距离）" },
+                "mistEnabled": { "type": "boolean", "default": true, "description": "贴地水雾开关" },
+                "mistHeight": { "type": "number", "minimum": 0, "default": 2.5, "description": "高度带厚度 m（地面往上）" },
+                "mistDensity": { "type": "number", "minimum": 0, "default": 1.4, "description": "强度（0 = 关闭）" },
+                "mistNoiseScale": { "type": "number", "minimum": 0, "default": 0.35, "description": "噪声世界尺度（越大越细碎）" },
+                "mistLayerEnabled": { "type": "boolean", "default": true, "description": "第二层高度雾开关" },
+                "mistLayerDensity": { "type": "number", "minimum": 0, "default": 0.05, "description": "层密度 1/m" },
+                "mistLayerFalloff": { "type": "number", "minimum": 0, "default": 0.30, "description": "层衰减 1/m（越大越贴地）" },
+                "mistLayerColorMix": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.55, "description": "层色偏移权重（0=同主雾色，1=偏冷灰蓝）" }
+            }
+        },
+
+        "RainDesc": {
+            "description": "雨参数",
+            "type": "object",
+            "properties": {
+                "enabled": { "type": "boolean", "default": true, "description": "是否下雨" },
+                "intensity": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.6, "description": "0..1 实例比例（同时是性能开关）" },
+                "fallSpeed": { "type": "number", "minimum": 0, "default": 18.0, "description": "下落速度 m/s" },
+                "boxHeight": { "type": "number", "minimum": 0, "default": 24.0, "description": "竖直回绕范围 m" },
+                "boxHalfWidth": { "type": "number", "minimum": 0, "default": 22.0, "description": "水平半宽 m（覆盖相机周围）" },
+                "windAngle": { "type": "number", "default": 0.35, "description": "风倾角 rad（0 = 垂直下落）" },
+                "streakLength": { "type": "number", "minimum": 0, "default": 1.6, "description": "雨丝长度 m" },
+                "streakWidth": { "type": "number", "minimum": 0, "default": 0.035, "description": "雨丝宽度 m" },
+                "opacity": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.35 },
+                "fadeNDC": { "type": "number", "minimum": 0, "default": 0.02, "description": "soft particle 深度淡出范围（NDC 深度差）" }
+            }
+        },
+
+        "LightningDesc": {
+            "description": "闪电参数",
+            "type": "object",
+            "properties": {
+                "enabled": { "type": "boolean", "default": true },
+                "minInterval": { "type": "number", "minimum": 0, "default": 8.0, "description": "最短间隔 s" },
+                "maxInterval": { "type": "number", "minimum": 0, "default": 18.0, "description": "最长间隔 s" },
+                "flashDuration": { "type": "number", "minimum": 0, "default": 0.18, "description": "单次闪光持续 s" },
+                "intensityMul": { "type": "number", "minimum": 0, "default": 2.2, "description": "方向光峰值倍率（1.0 = 不闪）" },
+                "coolTint": { "type": "number", "minimum": 0, "default": 1.1, "description": "蓝通道额外系数（>1 偏冷）" }
+            }
+        },
+
+        "LensDesc": {
+            "description": "镜头雨效：水滴贴片 + 湿镜头暗角",
+            "type": "object",
+            "properties": {
+                "enabled": { "type": "boolean", "default": true },
+                "count": { "type": "integer", "minimum": 0, "default": 28, "description": "水滴数量" },
+                "size": { "type": "number", "minimum": 0, "default": 0.055, "description": "NDC 半径" },
+                "opacity": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.55 },
+                "vignette": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.55, "description": "湿镜头暗角/通光下降强度（0 = 关闭）" }
+            }
+        },
+
+        "WeatherDesc": {
+            "description": "天气配置（雨 / 湿润度 / 闪电 / 镜头雨效 / 积水阈值）",
+            "type": "object",
+            "properties": {
+                "rain": { "$ref": "#/definitions/RainDesc" },
+                "wetness": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.6, "description": "地表湿润度（与 rain.enabled 独立：雨停后路面还会湿一会儿）" },
+                "lightning": { "$ref": "#/definitions/LightningDesc" },
+                "lens": { "$ref": "#/definitions/LensDesc" },
+                "puddleThreshold": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.52, "description": "积水阈值（光照 PS 的 smoothstep 下界，越大积水越少）" }
+            }
+        },
+
+        "AutoExposureDesc": {
+            "description": "自动曝光参数",
+            "type": "object",
+            "properties": {
+                "enabled": { "type": "boolean", "default": false },
+                "key": { "type": "number", "minimum": 0, "default": 0.18, "description": "目标中灰" },
+                "minScale": { "type": "number", "minimum": 0, "default": 0.5 },
+                "maxScale": { "type": "number", "minimum": 0, "default": 2.0 },
+                "speedBrighten": { "type": "number", "minimum": 0, "default": 1.0 },
+                "speedDarken": { "type": "number", "minimum": 0, "default": 3.0 },
+                "deadbandEV": { "type": "number", "minimum": 0, "default": 0.1 },
+                "maxStepEV": { "type": "number", "minimum": 0, "default": 0.2 }
+            }
+        },
+
+        "BloomDesc": {
+            "description": "泛光参数",
+            "type": "object",
+            "properties": {
+                "enabled": { "type": "boolean", "default": true },
+                "threshold": { "type": "number", "minimum": 0, "default": 1.0 },
+                "softKnee": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
+                "intensity": { "type": "number", "minimum": 0, "default": 0.35 },
+                "upsampleWeight": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.85 }
+            }
+        },
+
+        "HdrDesc": {
+            "description": "色调映射 / 曝光（HDR 必开；TAA / SSR / 质量档属引擎全局，不在数据里）。自动曝光与泛光是**独立效果**，不在本结构内 —— 见 sceneEnvironment.autoExposure / .bloom",
+            "type": "object",
+            "properties": {
+                "exposure": { "type": "number", "default": 0.6 },
+                "ev": { "type": "number", "default": 1.0 },
+                "tonemap": { "type": "string", "enum": ["ACES", "Reinhard", "Clamp"], "default": "ACES" },
+                "saturation": { "type": "number", "minimum": 0, "default": 1.2 },
+                "contrast": { "type": "number", "minimum": 0, "default": 1.0 },
+                "srgbEncode": { "type": "boolean", "default": true },
+                "debugOverRange": { "type": "boolean", "default": false }
+            }
         },
 
         "ReflectionProbeComponent": {
             "type": "object",
             "properties": {
                 "range": { "type": "number", "default": 50.0 },
-                "resolution": { "type": "integer", "default": 256 }
+                "resolution": { "type": "integer", "default": 256 },
+                "updatePriority": { "type": "integer", "minimum": 0, "maximum": 255, "default": 1, "description": "更新优先级（uint8；越小越先更新）" }
             }
         },
 
@@ -473,6 +693,11 @@
                     "maxItems": 4,
                     "default": [1, 1, 1, 1],
                     "description": "兜底颜色（纹理加载失败时使用）"
+                },
+                "intensity": {
+                    "type": "number",
+                    "default": 1.0,
+                    "description": "天空盒亮度倍率"
                 }
             }
         },

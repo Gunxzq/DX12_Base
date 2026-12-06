@@ -1,14 +1,14 @@
 #pragma once
 
+#include "Common/Frustum.h"
 #include "ECS/Core/Registry.h"
 #include "IRenderItemBuilder.h"
 #include "OpaqueRenderItem.h"
 #include "Renderer/Core/LODSystem.h"
-#include "Renderer/CullingLayer/CullData.h"
-#include "Renderer/CullingLayer/CullingUtil.h"
 #include "Renderer/PipelineLayer/RenderSlotCache.h"
-#include "Renderer/Scene/Struct/Frustum.h"
 #include "TRenderQueue.h"
+#include "World/Runtime/CullingLayer/CullData.h"
+#include "World/Runtime/CullingLayer/CullingUtil.h"
 #include <d3d12.h>
 
 // 前向声明
@@ -18,11 +18,11 @@ class MaterialManager;
 class TextureManager;
 } // namespace DX12Engine::Resource
 
-// 2026-08-21 ECS→实例池同步：SceneManager 前向声明（嵌套命名空间类型需先声明命名空间——
-// 否则 `class DX12Engine::Scene::SceneManager` 解析失败 C3083/C2039）
-namespace DX12Engine::Scene {
-class SceneManager;
-} // namespace DX12Engine::Scene
+// 2026-08-21 ECS→实例池同步：WorldController 前向声明（嵌套命名空间类型需先声明命名空间——
+// 否则 `class DX12Engine::World::WorldController` 解析失败 C3083/C2039）
+namespace DX12Engine::World {
+class WorldController;
+} // namespace DX12Engine::World
 
 namespace DX12Engine::CullingLayer {
 struct CullData;
@@ -100,7 +100,7 @@ public:
     void SetGeometryManager(Resource::GeometryResourceManager *geoMgr) { m_geometryManager = geoMgr; }
     void SetRenderSlotCache(RenderSlotCache *cache) { m_cache = cache; }
 
-    void SetSceneManager(DX12Engine::Scene::SceneManager *sceneMgr) { m_sceneMgr = sceneMgr; }
+    void SetWorldController(DX12Engine::World::WorldController *worldCtl) { m_worldCtl = worldCtl; }
 
     /// 静态 batch 持久缓冲缓存（跨帧驻留；key = staticKey 见 BuildTyped）
 
@@ -129,15 +129,15 @@ private:
     Resource::TextureManager *m_textureManager;
     Resource::GeometryResourceManager *m_geometryManager = nullptr;
 
-    Frustum m_frustumStorage{};          // SetFrustum 的持久副本（避免保存调用方栈上地址）
+    Frustum m_frustumStorage{};         // SetFrustum 的持久副本（避免保存调用方栈上地址）
     const Frustum *m_frustum = nullptr; // 指向 m_frustumStorage（或 nullptr）
     const LODSystem *m_lodSystem = nullptr;
     DirectX::XMFLOAT3 m_cameraPos = {};
     float m_maxViewDistance = 0.0f; // 0 = 不做雾距离收紧（来自 FogManager::GetMaxViewDistance）
 
     std::vector<PendingBatch> m_pendingBatches;
-    RenderSlotCache *m_cache = nullptr;                    // §4.1d 分桶缓存（桶 = 渲染器，visible 由 Dispatch 标记）
-    DX12Engine::Scene::SceneManager *m_sceneMgr = nullptr; // 2026-08-21：实例池槽位同步（WriteInstanceData）
+    RenderSlotCache *m_cache = nullptr;                       // §4.1d 分桶缓存（桶 = 渲染器，visible 由 Dispatch 标记）
+    DX12Engine::World::WorldController *m_worldCtl = nullptr; // 2026-08-21：实例池槽位同步（WriteInstanceData）
     std::vector<CullingLayer::CullData>
         m_indirectCullData; // 间接剔除输入（2026-08-17：BuildOpaqueRenderItemIndirect 内部维护）
     std::vector<OpaqueIndirectCommand>

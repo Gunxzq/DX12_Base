@@ -4,23 +4,27 @@
 #include "ECS/Core/Entity.h"
 #include "GameTimer.h"
 #include "Logger/Logger.h"
-#include "Renderer/Core/VisibleRaycaster.h"
-#include "Renderer/Scene/CameraManager.h"
 #include "Resource/Struct/TextureHandle.h"
+#include "World/Runtime/Query/VisibleRaycaster.h"
+#include "World/Scene/CameraManager.h"
 
 // 前向声明 Renderer 命名空间中的类型
 namespace DX12Engine::Renderer {
 class D3D12DeviceContext;
-class CameraManager;
 class AmbientOcclusionManager;
 class LODSystem;
 class VisibleRaycaster;
 class RenderSlotCache;
-class ReflectionProbeManager;
 template <D3D12_COMMAND_LIST_TYPE Type> class CommandAllocatorPool;
 template <D3D12_COMMAND_LIST_TYPE Type> class CommandListPool;
 class CommandList;
 } // namespace DX12Engine::Renderer
+
+// 前向声明 World 命名空间中的类型（环境/场景管理器已迁入）
+namespace DX12Engine::World {
+class CameraManager;
+class ReflectionProbeManager;
+} // namespace DX12Engine::World
 
 // 前向声明 DebugUI 命名空间中的类型（引擎 CORE 监控，2026-12-03）
 namespace DX12Engine::DebugUI {
@@ -71,8 +75,8 @@ namespace Platform {
 class Window;
 }
 
-namespace Scene {
-class SceneManager;
+namespace World {
+class WorldController;
 }
 
 namespace Boot {
@@ -110,7 +114,7 @@ public:
     // ── 调度与数据层指针 ──
     Scheduler::FrameDriver *FrameDriver = nullptr;
     Async::BackgroundExecutor *BackgroundExecutor = nullptr;
-    Scene::SceneManager *SceneMgr = nullptr;
+    World::WorldController *SceneMgr = nullptr; // 世界控制器（非拥有；Bootstrap 注入）
 
     // ── 引擎监控（只读；Bootstrap 初始化后注入，Editor/Game 共用同一个单例）──
     //   与 CullingLayer 同款「引擎级单例 + 上下文指针」做法：采样在 FrameDriver/TaskGraphBuilder 内部，
@@ -119,7 +123,12 @@ public:
 
     // ── 渲染子系统指针 ──
     Renderer::D3D12DeviceContext *DeviceContext = nullptr;
-    Renderer::CameraManager *CameraMgr = nullptr;
+    World::CameraManager *CameraMgr = nullptr;
+
+    /// 反射探针管理器（2026-12-05 Step 3）：此前只能经
+    ///   `WorldController::GetRenderScene()->GetReflectionProbeManager()` 转发访问。
+    ///   实例由 Bootstrap 持有（`m_reflectionProbeManager`，非单例），上下文只暴露指针。
+    World::ReflectionProbeManager *ReflectionProbeMgr = nullptr;
 
     Renderer::FrameResourceManager *FrameResourceManager = nullptr;
 

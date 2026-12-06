@@ -8,7 +8,6 @@
 #include "Renderer/RHI/Command/CommandList/CommandList.h"
 #include "Renderer/RHI/Command/CommandManager.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
-#include "Renderer/Scene/TerrainManager/TerrainManager.h"
 #include "Scheduler/TaskGraphBuilder.h"
 #include <Common/Common.h>
 #include <Common/d3dx12.h>
@@ -27,37 +26,63 @@ namespace {
 // 阶段名（供监控面板显示；未知值给 "?"，不影响采样）
 const char *RenderPhaseName(RenderPhase phase) {
     switch (phase) {
-    case RenderPhase::Dispatch: return "Dispatch";
-    case RenderPhase::DerivedCollect: return "DerivedCollect";
-    case RenderPhase::PrePass: return "PrePass";
-    case RenderPhase::Opaque: return "Opaque";
-    case RenderPhase::HZB_Build: return "HZB_Build";
-    case RenderPhase::DynamicAOcclusion: return "DynamicAOcclusion";
-    case RenderPhase::Lighting: return "Lighting";
-    case RenderPhase::SSR: return "SSR";
-    case RenderPhase::Billboard: return "Billboard";
-    case RenderPhase::Transparent: return "Transparent";
-    case RenderPhase::PostProcess: return "PostProcess";
-    case RenderPhase::TAA: return "TAA";
-    case RenderPhase::LdrProcess: return "LdrProcess";
-    case RenderPhase::FSR3_Upscale: return "FSR3_Upscale";
-    case RenderPhase::UI: return "UI";
-    default: return "RenderPhase?";
+    case RenderPhase::Dispatch:
+        return "Dispatch";
+    case RenderPhase::DerivedCollect:
+        return "DerivedCollect";
+    case RenderPhase::PrePass:
+        return "PrePass";
+    case RenderPhase::Opaque:
+        return "Opaque";
+    case RenderPhase::HZB_Build:
+        return "HZB_Build";
+    case RenderPhase::DynamicAOcclusion:
+        return "DynamicAOcclusion";
+    case RenderPhase::Lighting:
+        return "Lighting";
+    case RenderPhase::SSR:
+        return "SSR";
+    case RenderPhase::Billboard:
+        return "Billboard";
+    case RenderPhase::Transparent:
+        return "Transparent";
+    case RenderPhase::PostProcess:
+        return "PostProcess";
+    case RenderPhase::TAA:
+        return "TAA";
+    case RenderPhase::LdrProcess:
+        return "LdrProcess";
+    case RenderPhase::FSR3_Upscale:
+        return "FSR3_Upscale";
+    case RenderPhase::UI:
+        return "UI";
+    default:
+        return "RenderPhase?";
     }
 }
 
 const char *TaskPhaseName(TaskPhase phase) {
     switch (phase) {
-    case TaskPhase::EarlyUpdate: return "EarlyUpdate";
-    case TaskPhase::Update: return "Update";
-    case TaskPhase::LateUpdate: return "LateUpdate";
-    case TaskPhase::PreCulling: return "PreCulling";
-    case TaskPhase::PostCulling: return "PostCulling";
-    case TaskPhase::PreRender: return "PreRender";
-    case TaskPhase::FrameSync: return "FrameSync";
-    case TaskPhase::Render: return "Render";
-    case TaskPhase::PostRender: return "PostRender";
-    default: return "TaskPhase?";
+    case TaskPhase::EarlyUpdate:
+        return "EarlyUpdate";
+    case TaskPhase::Update:
+        return "Update";
+    case TaskPhase::LateUpdate:
+        return "LateUpdate";
+    case TaskPhase::PreCulling:
+        return "PreCulling";
+    case TaskPhase::PostCulling:
+        return "PostCulling";
+    case TaskPhase::PreRender:
+        return "PreRender";
+    case TaskPhase::FrameSync:
+        return "FrameSync";
+    case TaskPhase::Render:
+        return "Render";
+    case TaskPhase::PostRender:
+        return "PostRender";
+    default:
+        return "TaskPhase?";
     }
 }
 } // namespace
@@ -222,10 +247,6 @@ bool FrameDriver::Tick() {
         uint64_t completedFence = m_gameContext->GetCompletedFence();
         uint64_t nextFence = m_gameContext->GetNextFence();
         m_gameContext->FrameResourceManager->BeginFrame(completedFence, nextFence);
-
-        // TerrainManager 的 Reclaim 已移到 UpdateAndUpload 内部（匹配 LightManager 模式）
-        // 这里只清空 pending 缓存
-        TerrainManager::GetInstance().BeginFrame(completedFence);
     }
     markStage(2, "帧资源 BeginFrame");
 

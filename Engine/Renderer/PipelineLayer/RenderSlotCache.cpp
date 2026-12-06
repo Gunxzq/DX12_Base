@@ -68,6 +68,10 @@ void RenderSlotCache::Dispatch(ECS::Registry &registry, const CulledSet &culledS
     }
 
     for (const auto &entry : culledSet.entries) {
+        // 2026-12-03 崩溃修复：粗筛集合是构建期快照，实体可能已被销毁
+        //   （典型：切换/关闭预览文档时移除预览实体）→ 在这里就过滤掉，避免下游构建器对死实体 Deref。
+        if (!registry.IsValid(entry.entity))
+            continue;
         if (filter && !filter(entry.entity))
             continue;
 
@@ -117,13 +121,47 @@ void RenderSlotCache::Dispatch(ECS::Registry &registry, const CulledSet &culledS
     }
 }
 
-void RenderSlotCache::DispatchAll(const EntityFilter &filter) {
+void RenderSlotCache::DispatchAll(ECS::Registry *registry, const EntityFilter &filter) {
     for (auto &bucket : m_buckets)
         bucket.clear();
 
+    // ====================================================================
+    // 2026-12-05 修复：本函数此前与 `Dispatch` **不同构**，四个问题叠在一起
+    //   （触发面 = `cullingEnabled == false` 的 Preview 上下文 = 角色/资产预览会话，
+    //     场景/Game 走 `Dispatch` 所以看不到 —— 实测"只有打开角色长期运行才丢实体"）。
+    //
+    //   ① 没有 `m_dispatchEntries.clear()`：桶里存的是它的元素地址（下图 `&back()`），
+    //      只清桶不清容器 → 每帧只追加不回收 → 内存线性增长（角色 8 槽位/帧）。
+    //   ② 没有 `reserve`：`push_back` 扩容会让**本帧早先入桶的 Entry*** 悬垂 →
+    //      构建器读到野指针，`registry.IsValid(垃圾 entity)` 把条目静默跳过 →
+    //      表现为"某些实体逐个不再渲染"，偶发崩溃。
+    //   ③ Entry 用聚合初始化 `Entry{entity, slot}`，`meshComp/transformComp/staticComp/
+    //      billboardComp` 全为 nullptr；而 Opaque/Water/Shadow 构建器直接读这些指针
+    //      （只有 Billboard 有 null 回退、Skinned 自己查组件）→ 预览路径条目被静默丢弃。
+    //   ④ 不过滤已销毁实体（`m_slotTable` 是脏时才重建的快照）。
+    // ====================================================================
+    m_dispatchEntries.clear();
+    {
+        size_t reserveHint = 0;
+        for (const auto &kv : m_slotTable)
+            reserveHint += kv.second.size();
+        m_dispatchEntries.reserve(reserveHint);
+    }
+
     for (const auto &[entity, slots] : m_slotTable) {
+        // ④ 已销毁实体（脏标记尚未触发 Rebuild 的窗口内）直接跳过
+        if (registry && !registry->IsValid(entity))
+            continue;
         if (filter && !filter(entity))
             continue;
+
+        // ③ 组件指针按 `Dispatch`（:98-101）同口径填充，Builder 零 TryGetComponent
+        const ECS::MeshComponent *meshComp = registry ? registry->TryGetComponent<ECS::MeshComponent>(entity) : nullptr;
+        const ECS::TransformComponent *transformComp =
+            registry ? registry->TryGetComponent<ECS::TransformComponent>(entity) : nullptr;
+        ECS::StaticComponent *staticComp = registry ? registry->TryGetComponent<ECS::StaticComponent>(entity) : nullptr;
+        const ECS::BillboardComponent *billboardComp =
+            registry ? registry->TryGetComponent<ECS::BillboardComponent>(entity) : nullptr;
 
         for (const auto &slot : slots) {
 
@@ -135,7 +173,14 @@ void RenderSlotCache::DispatchAll(const EntityFilter &filter) {
             if (bucketIdx >= m_buckets.size())
                 bucketIdx = static_cast<size_t>(ShaderType::Unknown);
 
-            m_dispatchEntries.push_back(Entry{entity, slot});
+            Entry e;
+            e.entity = entity;
+            e.slot = slot;
+            e.meshComp = meshComp;
+            e.transformComp = transformComp;
+            e.staticComp = staticComp;
+            e.billboardComp = billboardComp;
+            m_dispatchEntries.push_back(e);
             m_buckets[bucketIdx].push_back(&m_dispatchEntries.back());
         }
     }
@@ -170,6 +215,12 @@ void RenderSlotCache::ForEachBucket(const char *rendererName,
 
         fn(st, m_buckets[i]);
     }
+}
+
+void RenderSlotCache::ClearBuckets() {
+    for (auto &bucket : m_buckets)
+        bucket.clear();
+    m_dispatchEntries.clear();
 }
 
 void RenderSlotCache::Clear() {

@@ -34,8 +34,10 @@ public:
 
         // cpuWork（后台线程）：只做文件读取 + JSON 解析（不调非线程安全的 Manager）
         task.cpuWork = [data, path]() {
-            if (!Resource::ParseBoneFile(*path, *data)) {
-                OutputDebugStringA(("[SkeletonLoadTask] FAILED to parse: " + *path + "\n").c_str());
+            std::string parseError;
+            if (!Resource::ParseSkeletonFile(*path, *data, parseError)) {
+                OutputDebugStringA(
+                    ("[SkeletonLoadTask] FAILED to parse: " + *path + " | " + parseError + "\n").c_str());
             }
         };
 

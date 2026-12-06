@@ -14,13 +14,16 @@
 //   · 纹理 UAV 必须用描述符（根 UAV 只支持 buffer）
 // ============================================================================
 
+#include "Asset/Definitions/EnvironmentDescs.h"
 #include "Common/d3dUtil.h"
 #include "Resource/Core/DescriptorHeapCollection.h"
 
 namespace DX12Engine::Renderer {
-
 class D3D12DeviceContext;
 class CommandList;
+} // namespace DX12Engine::Renderer
+
+namespace DX12Engine::World {
 
 class BloomManager {
 public:
@@ -29,22 +32,25 @@ public:
     BloomManager(const BloomManager &) = delete;
     BloomManager &operator=(const BloomManager &) = delete;
 
-    bool Initialize(D3D12DeviceContext *context, Resource::DescriptorHeapCollection *heaps, Resource::HeapTag heapTag);
+    bool Initialize(Renderer::D3D12DeviceContext *context, Resource::DescriptorHeapCollection *heaps, Resource::HeapTag heapTag);
     void Shutdown();
     bool IsInitialized() const { return m_initialized; }
 
-    /// 参数（来自 hdr.bloom）
-    struct Params {
-        float threshold = 1.0f;       // 亮度阈值（HDR 单位；天空 2~5 时 1.0 合适）
-        float softKnee = 0.5f;        // 软膝宽度
-        float intensity = 0.35f;      // Tonemap 合成权重（0 = 关闭）
-        float upsampleWeight = 0.85f; // 逐级累加权重（越大光晕越强）
-    };
-    void SetParams(const Params &p) { m_params = p; }
-    const Params &GetParams() const { return m_params; }
+    /// 覆盖模式：`intensity < 0` = 未提供（哨兵）→ 保持现值不动
+    void SetParams(const Resource::BloomDesc &p) {
+        if (p.intensity < 0.0f)
+            return;
+        m_params = p;
+    }
+    const Resource::BloomDesc &GetParams() const { return m_params; }
 
     /// 每帧调用（Tonemap 之前）：重建尺寸（若变化）+ 生成 bloom 链
-    void Execute(CommandList &cmdList, D3D12_GPU_DESCRIPTOR_HANDLE sceneColorSRV, uint32_t width, uint32_t height);
+    void Execute(Renderer::CommandList &cmdList, D3D12_GPU_DESCRIPTOR_HANDLE sceneColorSRV, uint32_t width, uint32_t height);
+
+    /// 尺寸就绪时**只建不写**（预热用，`PipelineWarmup.md` §三）：
+    ///   建/重建 bloom 链（资源 + 描述符槽），**不产生任何像素写入**；内容仍在首次 `Execute` 时生成。
+    ///   与 `Execute` 内部的 `EnsureChain` 幂等 —— 由视口在尺寸落定时调用，把"链创建"从首次绘制提前。
+    bool Prepare(uint32_t width, uint32_t height);
 
     /// bloom mip0 的 SRV（Tonemap 的 t2）
     D3D12_GPU_DESCRIPTOR_HANDLE GetBloomSRV() const { return m_srv; }
@@ -60,7 +66,7 @@ private:
     bool CreatePipelines();
     void ReleaseChain();
 
-    D3D12DeviceContext *m_context = nullptr;
+    Renderer::D3D12DeviceContext *m_context = nullptr;
     Resource::DescriptorHeapCollection *m_heaps = nullptr;
     Resource::HeapTag m_heapTag = Resource::HeapTag::Default;
 
@@ -85,7 +91,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12RootSignature> m_upRootSig;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> m_upPso;
 
-    Params m_params;
+    Resource::BloomDesc m_params;
     bool m_initialized = false;
     // 守卫诊断（每个原因只报一次，避免刷屏）：用于区分"系统存在但没有命令"的具体拦截点
     bool m_warnedNotInitialized = false;
@@ -95,4 +101,4 @@ private:
     bool m_warnedChainFailed = false;
 };
 
-} // namespace DX12Engine::Renderer
+} // namespace DX12Engine::World

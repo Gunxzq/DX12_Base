@@ -1,11 +1,11 @@
 #pragma once
 
 #include "ECS/Core/Registry.h"
-#include "Renderer/FrameResources/Struct/FrameResourceTypes.h"
 #include "IRenderItemBuilder.h"
-#include "Renderer/CullingLayer/CullingUtil.h"
 #include "Renderer/Core/LODSystem.h"
-#include "Renderer/Scene/Struct/Frustum.h"
+#include "Renderer/World/Runtime/CullingLayer/CullingUtil.h"
+#include "Renderer/FrameResources/FrameResourceTypes.h"
+#include "Common/Frustum.h"
 #include "TRenderQueue.h"
 #include "TransparentRenderItem.h"
 
@@ -19,15 +19,18 @@ struct RenderSlot;
 struct RenderSlotComponent;
 } // namespace DX12Engine::ECS
 
+namespace DX12Engine::World {
+class CameraManager;
+} // namespace DX12Engine::World
+
 namespace DX12Engine::Renderer {
 
-class CameraManager;
 class FrameResourceManager;
 
 class TransparentRenderItemBuilder : public TRenderItemBuilder<TRenderQueue<TransparentRenderItem>> {
 public:
     TransparentRenderItemBuilder(FrameResourceManager *frameResources, Resource::MaterialManager *materialManager,
-                                 Resource::TextureManager *textureManager, CameraManager *cameraManager);
+                                 Resource::TextureManager *textureManager, World::CameraManager *cameraManager);
 
     void SetFrustum(const Frustum *frustum) { m_frustum = frustum; }
     void SetCameraPos(const DirectX::XMFLOAT3 &pos) { m_cameraPos = pos; }
@@ -54,7 +57,7 @@ private:
     FrameResourceManager *m_frameResourceManager;
     Resource::MaterialManager *m_materialManager;
     Resource::TextureManager *m_textureManager;
-    CameraManager *m_cameraManager;
+    World::CameraManager *m_cameraManager;
 
     const Frustum *m_frustum = nullptr;
     const LODSystem *m_lodSystem = nullptr;

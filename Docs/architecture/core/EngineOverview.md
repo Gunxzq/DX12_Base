@@ -57,7 +57,7 @@ OnDependenciesLoaded
   ├─ 材质 buffer GPU 上传（同步 submit + flush）
   └─ SceneConstructData → SharedDataStore
        ↓ PostEvent(GeneratorTaskCompleteEvent, payload=genType<<32|sceneId)
-SceneConstructSystem → ConstructEntity → ECS 实体
+装配器 AssembleScene → ECS 实体
 ```
 
 ### 渲染帧
@@ -168,7 +168,7 @@ WaterManager (单例)                                     ───→  WaterRen
 |:-----|:------|:------|
 | 天空盒不经过 ECS | 全局属性，Manager 直接持有 | `SkyboxManager` |
 | 水体走 ECS + Manager | 复数实体 + 全局波浪模拟 | `WaterSystemArchitecture.md` |
-| 材质 buffer 异步创建 | SceneConstructor onComplete 中分配 | `AsyncPipelineResponsibilities.md` |
+| 材质 buffer 异步创建 | 编排器（场景/角色）在依赖批的 `onComplete` 中作为子任务提交，GPU 就绪后才发事件 | `AssetPipeline.md` |
 | 公告牌无 MeshComponent | Sprite/GS 渲染，不经过 Opaque 管线 | `BillboardSystemArchitecture.md` |
 | 异步加载 Allocator fence 值 | `Acquire` 用 `GetCompletedFenceValue`，`Release` 用 `GetNextSequence` | `AllocatorAndEnttFixes.md` |
 | entt 存储池主线程预触 | 避免 Worker 线程首次 assure() 竞态 | `AllocatorAndEnttFixes.md` |
@@ -179,7 +179,7 @@ WaterManager (单例)                                     ───→  WaterRen
 
 | 文档 | 内容 |
 |:-----|:------|
-| `AsyncPipelineResponsibilities.md` | 异步加载管线角色职责 |
+| `AssetPipeline.md` | 异步加载管线角色职责 |
 | `WaterSystemArchitecture.md` | 水系统架构（Manager + ECS + Builder） |
 | `BillboardSystemArchitecture.md` | 公告牌三种方案 |
 | `SceneFileAndLoading.md` | 场景文件格式与加载流程 |

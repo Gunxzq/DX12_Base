@@ -24,7 +24,7 @@
                ↓
      GeneratorTaskCompleteEvent
                ↓
-[SceneConstructSystem] 构造 ECS
+[装配器 AssembleScene] 构造 ECS
      └─ ConstructEntity → WaterComponent
                ↓
           每帧

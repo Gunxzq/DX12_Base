@@ -4,12 +4,12 @@
 #include "ECS/Core/Registry.h"
 #include "IRenderItemBuilder.h"
 #include "Renderer/Core/LODSystem.h"
-#include "Renderer/CullingLayer/CullData.h"          // CullData（CS 剔除输入，与不透明共用）
-#include "Renderer/CullingLayer/CullingUtil.h"
-#include "Renderer/FrameResources/Struct/FrameResourceTypes.h" // InstanceData（统一实例结构）
+#include "Renderer/World/Runtime/CullingLayer/CullData.h" // CullData（CS 剔除输入，与不透明共用）
+#include "Renderer/World/Runtime/CullingLayer/CullingUtil.h"
+#include "Renderer/FrameResources/FrameResourceTypes.h"  // InstanceData（统一实例结构）
+#include "Renderer/PipelineLayer/RenderSlotCache.h"             // 桶消费（规则 24：禁止 ECS view 直接遍历）
 #include "Renderer/RenderItemBuilder/OpaqueRenderItemBuilder.h" // OpaqueIndirectCommand（56B 间接命令）
-#include "Renderer/PipelineLayer/RenderSlotCache.h" // 桶消费（规则 24：禁止 ECS view 直接遍历）
-#include "Renderer/Scene/Struct/Frustum.h"
+#include "Common/Frustum.h"
 #include "TRenderQueue.h"
 #include <vector>
 
@@ -61,7 +61,7 @@ private:
     Resource::TextureManager *m_textureManager;
     Resource::MaterialManager *m_materialManager;
 
-    Frustum m_frustumStorage{};         // SetFrustum 的持久副本
+    Frustum m_frustumStorage{}; // SetFrustum 的持久副本
     const Frustum *m_frustum = nullptr;
     DirectX::XMFLOAT3 m_cameraPos = {};
     RenderSlotCache *m_cache = nullptr; // 材质槽桶（shaderType=Billboard 的桶）

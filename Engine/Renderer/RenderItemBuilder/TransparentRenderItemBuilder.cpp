@@ -1,9 +1,9 @@
 #include "TransparentRenderItemBuilder.h"
 #include "ECS/Core/Components.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
-#include "Renderer/Material/MaterialManager.h"
-#include "Renderer/Scene/CameraManager.h"
+#include "Resource/Material/MaterialManager.h"
 #include "Resource/Texture/TextureManager.h"
+#include "Renderer/World/Scene/CameraManager.h"
 
 using namespace DX12Engine::Renderer;
 using namespace DX12Engine::Resource;
@@ -13,7 +13,8 @@ namespace DX12Engine::Renderer {
 
 TransparentRenderItemBuilder::TransparentRenderItemBuilder(FrameResourceManager *frameResources,
                                                            MaterialManager *materialManager,
-                                                           TextureManager *textureManager, CameraManager *cameraManager)
+                                                           TextureManager *textureManager,
+                                                           World::CameraManager *cameraManager)
     : m_frameResourceManager(frameResources), m_materialManager(materialManager), m_textureManager(textureManager),
       m_cameraManager(cameraManager) {}
 
@@ -120,8 +121,8 @@ float TransparentRenderItemBuilder::CalculateDepth(const DirectX::XMFLOAT3 &pos,
     return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-const ECS::RenderSlot *TransparentRenderItemBuilder::FindTransparentSlot(
-    const ECS::RenderSlotComponent &slotComp) const {
+const ECS::RenderSlot *
+TransparentRenderItemBuilder::FindTransparentSlot(const ECS::RenderSlotComponent &slotComp) const {
     // 仅匹配透明槽位（shaderType == Transparent）——不得 fallback 首个有效槽，
     // 否则普通 PBR 实体（无 Transparent 槽）会误入透明队列（替代原 TransparentTag 过滤）
     for (const auto &slot : slotComp.slots) {

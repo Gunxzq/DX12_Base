@@ -2,101 +2,151 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "$id": "https://dx12engine.dev/schemas/character.schema.json",
     "title": "Character File",
-    "description": "角色复合资产（.character）格式定义。一个角色 = 网格 + 骨架 + 材质槽 + 可选动画剪辑，解析后由 CharacterTaskOrchestrator 合成为单个实体（Mesh + RenderSlot(skinned) + Skinned）。\n\n【路径解析·文件自描述】本文件内部的全部路径（mesh.geometry / skeleton / materials[].textures / materialPaths / clips）一律**相对本 .character 文件自身所在目录**解析；以 '/' 开头则表示虚拟绝对路径（相对虚拟根，本项目虚拟根 = 项目根）。实现见 Engine/Core/Vfs.h。",
+    "description": "角色配方（.character）v4：顶层平表 + 整数下标。被结构位置引用的原子资产（网格/骨架/材质）集中在顶层数组，parts[] 只存下标；字符串仅作标签（部件名），clips 与锚点例外按名字键。文件内不出现句柄、播放状态、实体位置。全部路径相对本文件所在目录解析，'/' 开头为虚拟绝对路径。格式规范见 Docs/architecture/assets/CharacterAsset.md，展开与共享规则见 CompositeAssetExpansion.md。",
     "type": "object",
-    "required": ["mesh", "skeleton"],
-
+    "required": ["version", "parts"],
+    "additionalProperties": false,
     "properties": {
         "version": {
-            "description": "角色资产格式版本号",
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 2
+            "description": "格式版本，本版固定为 4（v2/v3 旧写法不再接受）",
+            "const": 4
         },
         "name": {
-            "description": "角色显示名（可选；缺省用网格名）",
-            "type": "string"
-        },
-        "mesh": {
-            "description": "网格引用。字符串形式 = 只给几何路径；对象形式可额外带材质槽顺序与阴影开关。路径相对本文件所在目录。",
-            "oneOf": [
-                {
-                    "type": "string",
-                    "description": "几何路径，如 \"kd-03.dxmesh\""
-                },
-                { "$ref": "#/definitions/MeshRef" }
-            ]
-        },
-        "skeleton": {
-            "description": "骨架文件路径（必填），如 \"kd-03.bone\"。相对本文件所在目录。",
+            "description": "角色名；缺省 = 文件名去扩展名（用于根部件实体名）",
             "type": "string",
             "minLength": 1
         },
-        "materials": {
-            "description": "材质定义。两种写法：A) 对象 map（推荐）——键与 mesh.materials 的名字对应，值为内联材质定义，不产生 .mat 文件 IO；B) 数组（旧写法）——元素为 .mat 路径，按 slot 顺序加载。",
-            "oneOf": [
-                {
-                    "type": "array",
-                    "description": "旧写法：[ \"*.mat\", ... ]，与子网格按序对应",
-                    "items": { "type": "string" }
-                },
-                {
-                    "type": "object",
-                    "description": "内联写法：材质键 → 内联材质定义",
-                    "additionalProperties": { "$ref": "#/definitions/InlineMaterial" }
-                }
-            ]
-        },
-        "materialPaths": {
-            "description": "旧写法兼容字段：当 materials 为对象但实际写的是材质路径列表时使用",
+        "metadata": { "$ref": "#/definitions/Metadata" },
+        "meshes": {
+            "description": "网格平表（.dxmesh 路径）。由 parts[].mesh 下标引用；工具按路径字典序生成、表内去重",
             "type": "array",
-            "items": { "type": "string" }
+            "items": { "type": "string", "minLength": 1 }
+        },
+        "skeletons": {
+            "description": "骨架平表（.bone 路径）。角色通常 1 条仍保留表：与场景同构、便于表合并、未来换骨架变体可用",
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+        },
+        "materials": {
+            "description": "材质平表。元素为内联定义或 { path } 引用（互斥，由 additionalProperties:false 强制区分）；多个槽位引用同一下标即共享句柄",
+            "type": "array",
+            "items": {
+                "anyOf": [
+                    { "$ref": "#/definitions/InlineMaterial" },
+                    { "$ref": "#/definitions/MaterialRef" }
+                ]
+            }
+        },
+        "skeleton": {
+            "description": "→ skeletons[] 的下标；缺省表示非蒙皮角色。全角色共用一份骨架",
+            "type": "integer",
+            "minimum": 0
+        },
+        "parts": {
+            "description": "部件表：至少 1 项，parts[0] 为根部件（不得有 parent/socket）。一个部件装配后 = 一个实体",
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/definitions/Part" }
         },
         "clips": {
-            "description": "动画剪辑表（可选）：剪辑名 → .anim 路径，相对本文件所在目录",
+            "description": "剪辑表：剪辑名 → .anim 路径（名字键是 F2a 例外：动画名是 gameplay 的稳定领域键）",
             "type": "object",
-            "additionalProperties": { "type": "string" }
+            "additionalProperties": { "type": "string", "minLength": 1 }
         },
         "defaultClip": {
-            "description": "默认剪辑名（可选；必须是 clips 的键）",
-            "type": "string"
+            "description": "默认剪辑名，必须是 clips 的键；缺省取 clips 首项",
+            "type": "string",
+            "minLength": 1
         }
     },
-
     "definitions": {
-        "MeshRef": {
+        "Metadata": {
+            "description": "资产元数据块（所有资产共用；全部字段可选，缺键取默认值）。格式版本仍写顶层 version。",
             "type": "object",
-            "required": ["geometry"],
+            "additionalProperties": false,
             "properties": {
-                "geometry": {
-                    "description": "几何路径，如 \"kd-03.dxmesh\"。相对本文件所在目录。",
+                "version": { "description": "资产内容版本（可选；与顶层格式版本不同）", "type": "integer", "minimum": 0 },
+                "name": { "description": "资产显示名", "type": "string" },
+                "description": { "description": "说明", "type": "string" },
+                "hash": { "description": "内容 hash（工具链填充，加载时可为空）", "type": "string" },
+                "baseURL": { "description": "容器内引用路径的虚拟目录前缀", "type": "string" },
+                "source": { "description": "源文件路径（工具链回填）", "type": "string" },
+                "sourceFormat": { "description": "源格式标识（hod / ani / gltf / fbx 等）", "type": "string" }
+            }
+        },
+        "Part": {
+            "description": "部件：结构信息（网格下标 + 槽位下标 + 挂接），不含任何资产路径。挂接三选一：根（无 parent/socket）、子部件（parent）、挂骨骼（socket）",
+            "type": "object",
+            "required": ["name", "mesh"],
+            "additionalProperties": false,
+            "not": { "required": ["parent", "socket"] },
+            "properties": {
+                "name": {
+                    "description": "部件名，文件内唯一",
                     "type": "string",
                     "minLength": 1
                 },
-                "materials": {
-                    "description": "材质槽名字数组，顺序与子网格一一对应（槽位 i ↔ 子网格 i）",
-                    "type": "array",
-                    "items": { "type": "string" }
+                "mesh": {
+                    "description": "→ meshes[] 下标",
+                    "type": "integer",
+                    "minimum": 0
                 },
-                "receivesShadow": {
-                    "description": "是否接收阴影（缺省 true）",
-                    "type": "boolean"
+                "slots": {
+                    "description": "→ materials[] 下标数组；下标越大越靠后。**数组顺序 = 子网格槽位顺序**（槽位 i ↔ 子网格 i）",
+                    "type": "array",
+                    "items": { "type": "integer", "minimum": 0 }
+                },
+                "anchors": {
+                    "description": "部件级锚点（L1）：父坐标系 = 部件自身；与骨架级同名即覆盖骨架级。格式保留，暂不实现",
+                    "type": "array",
+                    "items": { "$ref": "#/definitions/Anchor" }
+                },
+                "parent": {
+                    "description": "父部件名：跟随父部件变换。必须指向数组中更靠前的部件。与 socket 互斥",
+                    "type": "string",
+                    "minLength": 1
+                },
+                "socket": {
+                    "description": "挂到骨架的锚点名（或骨骼名简写）。与 parent 互斥",
+                    "type": "string",
+                    "minLength": 1
+                },
+                "group": {
+                    "description": "互斥变体组名：同组内最多一个部件激活（换装 / 断肢 / 隐藏）",
+                    "type": "string",
+                    "minLength": 1
+                },
+                "variant": {
+                    "description": "组内序号，缺省 0；同组内必须唯一",
+                    "type": "integer",
+                    "minimum": 0
                 },
                 "castsShadow": {
-                    "description": "是否投射阴影（缺省 true）",
-                    "type": "boolean"
+                    "description": "是否投射阴影，缺省 true（装配必须显式写入组件：MeshComponent 自身缺省为 false）",
+                    "type": "boolean",
+                    "default": true
+                },
+                "receivesShadow": {
+                    "description": "是否接收阴影，缺省 true（同上）",
+                    "type": "boolean",
+                    "default": true
                 }
-            },
-            "additionalProperties": false
+            }
         },
         "InlineMaterial": {
-            "description": "内联材质定义（与 .mat / scene.json 的 MaterialDesc 同构）",
+            "description": "内联材质：与 .mat / scene 的 MaterialDesc 同构，无文件 IO",
             "type": "object",
             "required": ["shader"],
+            "additionalProperties": false,
             "properties": {
+                "name": {
+                    "description": "材质标签（仅调试/属性面板显示，不参与匹配）",
+                    "type": "string"
+                },
                 "shader": {
                     "description": "着色器路由标识，如 \"PBR/Standard\"",
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                 },
                 "params": { "$ref": "#/definitions/MaterialParams" },
                 "textures": { "$ref": "#/definitions/MaterialTextures" },
@@ -105,25 +155,75 @@
                     "type": "object"
                 },
                 "hash": {
-                    "description": "材质内容 hash（工具链填充，加载时可为空）",
+                    "description": "材质内容 hash（工具链填充；加载时可为空）",
                     "type": "string"
                 }
-            },
-            "additionalProperties": false
+            }
+        },
+        "MaterialRef": {
+            "description": "材质引用：指向一个 .mat 文件。多个槽位引用同一文件时复用同一材质句柄",
+            "type": "object",
+            "required": ["path"],
+            "additionalProperties": false,
+            "properties": {
+                "path": {
+                    "description": ".mat 路径",
+                    "type": "string",
+                    "minLength": 1
+                }
+            }
+        },
+        "Anchor": {
+            "description": "部件级锚点（L1）：相对部件自身坐标系的局部 TRS。可被武器、特效、IK、相机按名消费",
+            "type": "object",
+            "required": ["name"],
+            "additionalProperties": false,
+            "properties": {
+                "name": {
+                    "description": "锚点名；与骨架级（.bone sockets[]）同名时本项覆盖骨架级",
+                    "type": "string",
+                    "minLength": 1
+                },
+                "position": {
+                    "description": "局部平移 [x, y, z]",
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "default": [0, 0, 0]
+                },
+                "rotation": {
+                    "description": "局部旋转四元数 [x, y, z, w]",
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "default": [0, 0, 0, 1]
+                },
+                "scale": {
+                    "description": "局部缩放 [x, y, z]",
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "default": [1, 1, 1]
+                }
+            }
         },
         "MaterialParams": {
             "description": "PBR 值类型参数（缺省值见 Engine/Asset/Definitions/Material/MaterialDesc.h）",
             "type": "object",
+            "additionalProperties": false,
             "properties": {
                 "baseColor": {
-                    "description": "基础色 RGBA，4 个分量",
+                    "description": "基础色 RGBA",
                     "type": "array",
                     "items": { "type": "number" },
                     "minItems": 4,
                     "maxItems": 4
                 },
                 "emissive": {
-                    "description": "自发光 RGBA，4 个分量",
+                    "description": "自发光 RGBA",
                     "type": "array",
                     "items": { "type": "number" },
                     "minItems": 4,
@@ -138,20 +238,19 @@
                     "minimum": 0,
                     "maximum": 1
                 }
-            },
-            "additionalProperties": false
+            }
         },
         "MaterialTextures": {
-            "description": "纹理槽引用（路径相对本 .character 文件所在目录；以 '/' 开头 = 虚拟绝对路径）",
+            "description": "纹理槽引用：存路径（不单独提表，由 TextureManager 加载期按路径去重）；路径相对本文件所在目录，'/' 开头为虚拟绝对",
             "type": "object",
+            "additionalProperties": false,
             "properties": {
                 "baseColor": { "type": "string" },
                 "normal": { "type": "string" },
                 "metallicRoughness": { "type": "string" },
                 "ao": { "type": "string" },
                 "emissive": { "type": "string" }
-            },
-            "additionalProperties": false
+            }
         }
     }
 }

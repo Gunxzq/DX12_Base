@@ -4,7 +4,7 @@
 #include "IRenderer.h"
 #include "Renderer/RHI/Command/CommandList/CommandList.h"
 #include "Renderer/RenderItemBuilder/TerrainRenderItem.h"
-#include "Renderer/Scene/TerrainManager/TerrainManager.h"
+#include "Renderer/World/Scene/TerrainManager/TerrainManager.h"
 #include "Resource/Struct/GeometryHandle.h"
 #include <wrl/client.h>
 

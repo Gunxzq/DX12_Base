@@ -5,11 +5,13 @@
 #include "Renderer/RHI/Command/CommandList/CommandList.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Utils/ShaderUtils.h"
-#include <d3dx12.h>
+#include "Common/d3dx12.h"
 #include <algorithm>
 #include <chrono>
 
-namespace DX12Engine::Renderer {
+using namespace DX12Engine::Renderer; // 本文件仍使用 Renderer 侧类型（设备上下文/命令列表等）
+
+namespace DX12Engine::World {
 
 namespace {
 
@@ -236,7 +238,7 @@ bool AutoExposureManager::CreatePipelines() {
     return true;
 }
 
-void AutoExposureManager::Execute(CommandList &cmdList, D3D12_GPU_DESCRIPTOR_HANDLE sceneColorSRV, uint32_t width,
+void AutoExposureManager::Execute(Renderer::CommandList &cmdList, D3D12_GPU_DESCRIPTOR_HANDLE sceneColorSRV, uint32_t width,
                                   uint32_t height, float deltaTime) {
     if (!m_initialized || !m_heaps || width == 0 || height == 0 || sceneColorSRV.ptr == 0)
         return;
@@ -370,4 +372,4 @@ void AutoExposureManager::Shutdown() {
     m_heaps = nullptr;
 }
 
-} // namespace DX12Engine::Renderer
+} // namespace DX12Engine::World

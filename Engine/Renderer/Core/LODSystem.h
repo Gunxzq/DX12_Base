@@ -2,8 +2,8 @@
 
 #include "ECS/Core/Registry.h"
 #include "Renderer/Core/LODConfig.h"
-#include "Renderer/Scene/CameraManager.h"
 #include "Renderer/Core/LODMesh.h"
+#include "Renderer/World/Scene/CameraManager.h"
 #include "Resource/Manager/GeometryResourceManager.h"
 #include "Resource/Struct/LODMeshHandle.h"
 
@@ -22,7 +22,7 @@ public:
     LODSystem &operator=(const LODSystem &) = delete;
 
     void SetLODConfig(const LODConfig &config) { m_lodConfig = config; }
-    void SetCameraManager(CameraManager *mgr) { m_cameraManager = mgr; }
+    void SetCameraManager(World::CameraManager *mgr) { m_cameraManager = mgr; }
     void SetGeometryManager(Resource::GeometryResourceManager *mgr) { m_geometryManager = mgr; }
 
     // ========================================================================
@@ -39,7 +39,7 @@ public:
 
 private:
     LODConfig m_lodConfig;
-    CameraManager *m_cameraManager = nullptr;
+    World::CameraManager *m_cameraManager = nullptr;
     Resource::GeometryResourceManager *m_geometryManager = nullptr;
 
     std::unordered_map<Resource::LODMeshHandle, Resource::LODMesh> m_lodMeshes;

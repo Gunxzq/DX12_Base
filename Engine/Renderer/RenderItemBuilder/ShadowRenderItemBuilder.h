@@ -2,9 +2,9 @@
 
 #include "ECS/Core/Registry.h"
 #include "Renderer/Core/LODSystem.h"
-#include "Renderer/CullingLayer/CullData.h"
-#include "Renderer/CullingLayer/CullingUtil.h"
-#include "Renderer/FrameResources/Struct/FrameResourceTypes.h" // InstanceData（统一实例结构）
+#include "Renderer/World/Runtime/CullingLayer/CullData.h"
+#include "Renderer/World/Runtime/CullingLayer/CullingUtil.h"
+#include "Renderer/FrameResources/FrameResourceTypes.h" // InstanceData（统一实例结构）
 #include "Renderer/PipelineLayer/RenderSlotCache.h"           // 桶消费（规则 24）
 #include "Renderer/RenderItemBuilder/OpaqueRenderItemBuilder.h" // OpaqueIndirectCommand（56B 间接命令）
 #include <cstdint>

@@ -2,10 +2,15 @@
 
 > 日期：2026-12-03　状态：**已回退（同日）→ 2026-12-05 重新落地**
 >
+> ⚠️ **口径延伸（2026-12-05，仅标注、原文保留）**：本文落地的「每会话成对创建 `World` + `SceneManager`」中，
+> **前半（每会话独立 `World`）继续有效**；后半（会话持有 `SceneManager` 实例）**降级为可选优化**——
+> 只要控制器确实无状态，会话多持一个指针不构成架构问题，优先保证"服务/控制器无状态"。
+> 详见 `SceneDataAndController.md` §一（推论 C）、§9.2（S4）。
+>
 > **现状（2026-12-05，以代码为准）**：每会话独立 `World` + `SceneManager` 已由
 > `EditorDocs::SessionRegistry::CreateSession` 成对创建，`Activate` 只切换 `GameContext::SceneMgr` 引用
 > （33 处消费者自动跟随）；实体级 `SceneTagComponent` 与所有 sceneId 过滤已随之退役
-> （详见 `ConstructPipeline.md` §四）。本文的设计记录与"回归教训"仍有效，历史"已回退"仅指当时那一版实施。
+> （隔离契约见 `AssetPipeline.md` §三）。本文的设计记录与"回归教训"仍有效，历史"已回退"仅指当时那一版实施。
 >
 > **回退注记（2026-12-03）**：按本文实现的"每场景独立 World/Registry"在实机暴露三项回归——
 > ①多出一个默认场景 Tab；②切换后渲染不出任何内容；③多次切换闪退。

@@ -2,7 +2,7 @@
 #include "ECS/Core/Components.h"
 #include "Math/BoundingVolume.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
-#include "Renderer/Material/MaterialManager.h"
+#include "Resource/Material/MaterialManager.h"
 #include "Resource/Texture/TextureManager.h"
 
 using namespace DX12Engine::ECS;
@@ -104,14 +104,21 @@ void ProbeBuilder::Build(const ProbeCaptureInfo *probes, uint32_t probeCount, EC
             if (distSq > combined * combined)
                 continue;
 
-            uint32_t materialIdx = m_materialManager->GetGPUIndex(
-                meshComp->materialSlots.empty() ? Resource::MaterialHandle::Invalid() : meshComp->materialSlots[0]);
+            // §4.1b/c/d：材质槽位来自 RenderSlotComponent（首个有效槽；无槽位 fallback 无效句柄）
+            uint32_t materialIdx = m_materialManager->GetGPUIndex(Resource::MaterialHandle::Invalid());
+            if (auto *slotComp = registry.TryGetComponent<RenderSlotComponent>(entity)) {
+                for (const auto &slot : slotComp->slots) {
+                    if (slot.IsValid()) {
+                        materialIdx = m_materialManager->GetGPUIndex(slot.material);
+                        break;
+                    }
+                }
+            }
 
             InstanceData instData = {};
             DirectX::XMMATRIX worldInvTranspose = DirectX::XMMatrixTranspose(DirectX::XMMatrixInverse(nullptr, world));
             DirectX::XMStoreFloat4x4(&instData.World, world);
             DirectX::XMStoreFloat4x4(&instData.WorldInvTranspose, worldInvTranspose);
-            instData.MaterialIndex = materialIdx;
             instData.ReceiveShadow = meshComp->receivesShadow ? 1 : 0;
             instData.ProbeIndex = probe.probeIndex;
 
@@ -121,8 +128,8 @@ void ProbeBuilder::Build(const ProbeCaptureInfo *probes, uint32_t probeCount, EC
 
         for (auto &[key, entry] : batches) {
             auto &instances = entry.instances;
-            D3D12_GPU_VIRTUAL_ADDRESS instanceBuffer = m_frameResourceManager->Allocate("Instance",
-                instances.data(), static_cast<uint32_t>(instances.size() * sizeof(InstanceData)));
+            D3D12_GPU_VIRTUAL_ADDRESS instanceBuffer = m_frameResourceManager->Allocate(
+                "Instance", instances.data(), static_cast<uint32_t>(instances.size() * sizeof(InstanceData)));
 
             OpaqueRenderItem item = OpaqueRenderItem::Create(key.geometry, key.materialIdx, instanceBuffer,
                                                              (uint32_t)instances.size(), probe.probeIndex);

@@ -174,7 +174,7 @@ on GeneratorTaskCompleteEvent:
 
 | 文档 | 关系 |
 |:--|:--|
-| `AsyncPipelineResponsibilities.md` §B.3 / §7 | **不变**。本文不改"loader 解析、构造器编排、依赖用计数聚合"这三条定案；只统一"完成后怎么投递"这一段 |
+| `AssetPipeline.md` §二.2 / §五 | **不变**。本文不改"loader 解析、构造器编排、依赖用计数聚合"这三条定案；只统一"完成后怎么投递"这一段 |
 | `EventSystemAndDataLayer.md` §方向 B | 相关但不同：那里的待办是"**地形**改用 `StoreTypedData` 替代 `shared_ptr` lambda capture"；本文是"**生成器侧**统一投递通道"。两者可一并做，也可分开 |
 | `EditorDocumentModel.md` §六 / §六点八 | 刀序不变。本文的 Step 1 是纯重构，不阻塞编辑器管线改造 |
 | 根 `README.md:124` | 本文是其"事件带索引、数据放池"原则的具体化 |

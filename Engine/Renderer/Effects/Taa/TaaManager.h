@@ -63,6 +63,14 @@ public:
     D3D12_GPU_DESCRIPTOR_HANDLE GetResultSRV() const { return m_srv[m_writeIndex]; }
     ID3D12Resource *GetResultResource() const { return m_history[m_writeIndex].Get(); }
 
+    /// 尺寸就绪时**只建不写**（预热用，`PipelineWarmup.md` §三）：建/重建历史纹理，**不写内容**。
+    ///   新建后 `m_historyValid=false` → 首帧 `Execute` 走无历史分支（当前帧直出）。
+    bool Prepare(uint32_t width, uint32_t height);
+
+    /// 切换场景 / 会话时调用：**历史内容作废（不销毁资源）**，下一帧重新累积。
+    ///   与 `Execute` 的 `resetHistory` 参数同源，但不需要在渲染系统里传标志。
+    void InvalidateHistory() { m_historyValid = false; }
+
 private:
     TaaManager() = default;
     ~TaaManager() = default;

@@ -10,20 +10,20 @@
 #include "GameTimer.h"
 #include "Platform/Windows/Window.h"
 #include "Renderer/Core/LODSystem.h"
-#include "Renderer/Core/VisibleRaycaster.h"
+#include "Renderer/World/Runtime/Query/VisibleRaycaster.h"
 #include "Renderer/Effects/AO/AmbientOcclusionManager.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
-#include "Renderer/Material/MaterialManager.h"
+#include "Resource/Material/MaterialManager.h"
 #include "Renderer/PipelineLayer/RenderSlotCache.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
-#include "Renderer/Scene/ReflectionProbeManager/ReflectionProbeManager.h"
+#include "Renderer/World/Scene/ReflectionProbeManager/ReflectionProbeManager.h"
 #include "Resource/Core/DescriptorHeapCollection.h"
 #include "Resource/Manager/AnimationManager.h"
 #include "Resource/Manager/GeometryResourceManager.h"
 #include "Resource/Manager/SkeletonManager.h"
 #include "Resource/Texture/TextureManager.h"
-#include "Scene/SceneManager.h"
 #include "Scheduler/FrameDriver.h"
+#include "Renderer/World/WorldController.h"
 #include <filesystem>
 
 namespace DX12Engine {
@@ -86,7 +86,7 @@ private:
     std::unique_ptr<Renderer::D3D12DeviceContext> m_deviceContext;   // D3D12 设备上下文
     std::unique_ptr<Scheduler::FrameDriver> m_frameDriver;           // FrameDriver（由 Bootstrap 直接管理）
     std::unique_ptr<Async::BackgroundExecutor> m_backgroundExecutor; // 后台任务执行器
-    Scene::SceneManager m_sceneManager;                              // 场景管理器
+    // 世界控制器：C6 起为 CORE 进程级单例（World::WorldController::GetInstance()），Bootstrap 不再持有实例
     ECS::World m_world;                                              // ECS 绝对源头
 
     // 配置数据（由 ConfigManager 托管注册，Register 时自动加载）
@@ -106,7 +106,7 @@ private:
     Renderer::LODSystem m_lodSystem;
     Renderer::RenderSlotCache m_renderSlotCache; // §4.1b/c/d 渲染槽位缓存表（CRUD 驱动）
     Renderer::VisibleRaycaster m_visibleRaycaster;
-    Renderer::ReflectionProbeManager m_reflectionProbeManager;
+    World::ReflectionProbeManager m_reflectionProbeManager;
     Renderer::AmbientOcclusionManager m_ambientOcclusionManager;
 
     bool m_isInitialized = false;

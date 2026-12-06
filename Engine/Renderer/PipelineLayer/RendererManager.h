@@ -59,8 +59,7 @@ public:
 
     /// 绑定设备上下文（转发给 PSOFactory）
     void SetDeviceContext(D3D12DeviceContext *ctx) { m_psoFactory.SetDeviceContext(ctx); }
-    /// 设置项目根目录（转发给 PSOFactory，描述文件解析基准）
-    void SetContentRoot(const std::string &root) { m_psoFactory.SetContentRoot(root); }
+
 
     /// 读取配置 → 初始化 → 驻留（§2.2b 核心流程）
     /// @param name 渲染器名（Content/Renderers/{name}.renderer.json）

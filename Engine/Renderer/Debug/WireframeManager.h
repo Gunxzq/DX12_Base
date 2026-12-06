@@ -1,7 +1,7 @@
 #pragma once
 
-#include "Renderer/Scene/Camera.h"
-#include "Renderer/Scene/Struct/Frustum.h"
+#include "Common/Camera.h"
+#include "Common/Frustum.h"
 #include "Resource/Core/GpuHandlePool.h"
 #include <DirectXMath.h>
 #include <d3d12.h>
@@ -100,7 +100,7 @@ private:
         float screenWidth;          // gParams.x
         float screenHeight;         // gParams.y
         float lineWidth;            // gParams.z
-        float referenceDistance; // gParams.w — 距离自适应线宽的参考距离（此距离处线宽=基础宽）
+        float referenceDistance;    // gParams.w — 距离自适应线宽的参考距离（此距离处线宽=基础宽）
     };
 
     void CreateRootSignature();
@@ -127,7 +127,7 @@ private:
     // ── 绘制参数 ──
     float m_screenWidth = 1920.0f;
     float m_screenHeight = 1080.0f;
-    float m_lineWidth = 3.0f; // 基础线宽（像素）——2.0f 太细，3.0f 配合距离自适应远处加粗
+    float m_lineWidth = 3.0f;           // 基础线宽（像素）——2.0f 太细，3.0f 配合距离自适应远处加粗
     float m_referenceDistance = 100.0f; // 距离自适应参考距离：此距离内保持基础宽，越远越粗（上限见 shader distScale）
 
     ID3D12Device *m_device = nullptr;

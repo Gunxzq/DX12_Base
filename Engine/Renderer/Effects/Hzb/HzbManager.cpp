@@ -8,7 +8,7 @@
 #include "Renderer/RHI/Command/CommandManager.h"
 #include "Resource/Core/DescriptorHeapCollection.h"
 #include "Resource/GpuResourceManager.h"
-#include <d3dx12.h>
+#include "Common/d3dx12.h"
 
 using namespace DX12Engine::Resource;
 
@@ -369,6 +369,18 @@ void HzbManager::ReleaseChainResources(Chain &chain) {
 // 内容初始化（安全退化值——按 reduction 取值，见 DegenerateInitValue；
 // 无效默认值纹理，对齐 BlankTextureProvider 回退模式）
 // ========================================================================
+
+// `PipelineWarmup.md` §三（2026-12-06）：切换场景 / 会话时把**已写入内容**作废。
+//   资源不销毁（A 类跨场景复用），只重填退化值：
+//     Farthest（保守剔除）→ 0.0 = Reversed-Z 的「远」→ 不剔任何东西
+//     Nearest （射线跳过）→ 1.0 = 「近」→ 射线永不跳过
+void HzbManager::ResetChainContent() {
+    if (!m_initialized)
+        return;
+    for (auto &chain : m_chains)
+        InitializeChainContent(chain);
+    Logger::Logger::GetInstance()->Info("[HzbManager] 内容重置为退化值（切换兜底）: chains={}", m_chains.size());
+}
 
 void HzbManager::InitializeChainContent(Chain &chain) {
     // cmdMgr 缺失（Game 端未传）时跳过——调用方保证此时不消费 HZB

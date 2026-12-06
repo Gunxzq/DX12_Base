@@ -6,7 +6,7 @@
 > `SceneEditor::SetNonSceneConstructSink`、`CharacterEditor::OnPreviewConstructReady` **均已删除**；
 > 双击预览类资产（`.dxmesh/.obj/.mat/.dds/.png/...`）现在只记一条"未注册的格式"日志、不产实体。
 > **重新规划的约束**：预览涉及的是**原子资产**（Mesh / Material / Texture），其"描述 + 编排器 + 装配器"
-> 必须自成一套（不得复用场景/角色的构建产物），落点见 `architecture/scene/ConstructPipeline.md` §六。
+> 必须自成一套（不得复用场景/角色的构建产物），落点见 `AssetPipeline.md` §六。
 > 本文保留为设计历史（离线预览、`PreviewPBRRenderer` 等早已废止的方案）。
 
 ## 概述
@@ -390,4 +390,4 @@ struct AnimationPreviewState {
 
 - 参见 `Docs/architecture/editor/Editor.md` 编辑器架构
 - 参见 `Docs/architecture/core/SnapshotSystem.md` 文件变更检测
-- 参见 `Docs/architecture/core/AsyncPipelineResponsibilities.md`（异步加载职责；原引用的 `asyncResource.md` 笔记从未存在）
+- 参见 `Docs/architecture/core/AssetPipeline.md`（异步加载职责；原引用的 `asyncResource.md` 笔记从未存在）

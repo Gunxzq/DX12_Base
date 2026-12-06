@@ -97,6 +97,7 @@ SkeletonHandle LoadFromM3d(const std::string &filepath);
 
 // ❌ 缺少
 SkeletonHandle LoadFromJSON(const std::string &bonePath);  // ~200 行，数据映射已有（hod.json 解析结果 → .bone）
+// 2026-12-06：本入口已删除 —— 现为 LoadSkeletonFile(path, data, error) → RegisterSkeleton(data)
 ```
 
 **2. GPU 骨骼缓冲未接通**

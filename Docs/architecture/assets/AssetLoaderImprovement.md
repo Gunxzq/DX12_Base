@@ -1,5 +1,11 @@
 # 资产加载器改进方案（定案）
 
+> **[2026-12-06 状态注记 · 部分结论已作废]** 注册表模式（按后缀注册 `LoaderFunc`、`Load(path)` 只传路径）**仍然有效**；
+> 但本文两处结论已被推翻：①"**类型由 Loader 声明**（`LoaderEntry.type` + `InferType`）" —— `AssetType` 连同这两个接口
+> 已于 2026-12-06 从 CORE 删除（理由：不参与分派、限制扩展性）；②§"`AssetType` **不移除**"及其依赖清单已不成立；
+> ③文中出现的 `SceneConstructor` 角色也已不存在（现为编排器 + 装配器）。现行管线形态见 `AssetPipeline.md`。
+> 下文保留为历史方案记录。
+
 > 状态：📋 设计定案（2026-08-02，依据 remaining_issues.md #8 推进）
 > 关联：`Docs/todos/archived/remaining_issues.md` #8、`Docs/architecture/assets/AssetArchitecture.md`、`Docs/snapshots/AnimationSystem_Snapshot_20260801.md` 阶段 3（Character 聚合独立化）
 > 结论：采用 **Godot ResourceFormatLoader 注册表模式**：`LoaderFunc` 按文件后缀注册，类型由 Loader 声明，`Load(path)` 只传路径不传类型。

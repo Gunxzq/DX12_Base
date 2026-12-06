@@ -76,12 +76,6 @@ public:
     /// 绑定设备上下文（Initialize 前调用）
     void SetDeviceContext(D3D12DeviceContext *ctx) { m_deviceContext = ctx; }
 
-    /// 设置项目根目录（资源相对路径解析，如 "D:/project/DX12_Base"）。
-    /// 描述文件约定位于 {contentRoot}/Content/Renderers/{name}.renderer.json
-    void SetContentRoot(const std::string &root) { m_contentRoot = root; }
-
-    /// 获取项目根目录（供调用方拼接描述文件路径，如 RendererManager）
-    const std::string &GetContentRoot() const { return m_contentRoot; }
 
     /// 解析 renderer.schema.json 描述文件（支持绝对路径或相对项目根）
     /// @param jsonPath 描述文件路径
@@ -124,7 +118,6 @@ private:
     void BuildInputLayout(bool requireSkinned, D3D12_INPUT_ELEMENT_DESC *outLayout, uint32_t &outCount);
 
     D3D12DeviceContext *m_deviceContext = nullptr;
-    std::string m_contentRoot; // 项目根目录（描述文件解析基准）
     std::unordered_map<std::string, Microsoft::WRL::ComPtr<ID3D12PipelineState>> m_psoCache;    // key: "renderer/variant"
     std::unordered_map<std::string, Microsoft::WRL::ComPtr<ID3D12RootSignature>> m_rootSigCache; // key: rendererName
 };

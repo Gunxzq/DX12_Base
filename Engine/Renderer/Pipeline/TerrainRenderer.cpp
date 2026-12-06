@@ -1,7 +1,7 @@
 // TerrainRenderer.cpp
 #include "TerrainRenderer.h"
 #include "Common/d3dUtil.h"
-#include "Renderer/Material/MaterialManager.h"
+#include "Resource/Material/MaterialManager.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/Utils/ShaderUtils.h"
 #include "Resource/Geometry/PatchMesh.h"

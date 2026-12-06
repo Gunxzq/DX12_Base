@@ -3,12 +3,12 @@
 #include "ECS/Core/Components/Misc.h" // StaticComponent（静态实体烘焙矩阵，Step3）
 #include "Logger/Logger.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
-#include "Renderer/Material/MaterialManager.h"
+#include "Resource/Material/MaterialManager.h"
 #include "Resource/Geometry/TriangleMesh.h"
 #include "Resource/GpuResourceManager.h"
 #include "Resource/Manager/GeometryResourceManager.h"
 #include "Resource/Texture/TextureManager.h"
-#include "Scene/SceneManager.h" // 2026-08-21：m_sceneMgr->WriteInstanceData（ECS→实例池同步——完整类型调用方法）
+#include "Renderer/World/WorldController.h" // 2026-08-21：m_worldCtl->WriteInstanceData（ECS→实例池同步——完整类型调用方法）
 #include <cassert>
 #include <unordered_map> // BatchKey 合批聚合（2026-08-18：batchToCmdIndex——BatchKey → 合批命令索引）
 
@@ -341,7 +341,6 @@ void OpaqueRenderItemBuilder::BuildOpaqueRenderItemIndirect() {
     // 注：CullData.groupId 为段内命令索引（单构建器 = 全局索引），可直接索引 m_indirectDrawCommands。
     for (auto &cd : m_indirectCullData)
         cd.srcSlot += m_indirectDrawCommands[cd.groupId].startInst;
-
 }
 
 // ========================================================================
