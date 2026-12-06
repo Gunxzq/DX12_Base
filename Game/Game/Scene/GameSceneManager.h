@@ -1,13 +1,13 @@
 #pragma once
 
-#include "Scene/SceneManager.h"
+#include "Renderer/World/WorldController.h"
 #include "Scene/SceneConstructor.h"
 #include <memory>
 #include <string>
 
-namespace DX12Engine::Scene {
+namespace DX12Engine::Construct {
 struct SceneConstructData;
-} // namespace DX12Engine::Scene
+} // namespace DX12Engine::Construct
 
 // ========================================================================
 // GameSceneManager — 游戏场景管理器
@@ -39,7 +39,7 @@ public:
     /// 初始化（绑定被包装的 SceneManager）
     /// @param sceneMgr 由 Bootstrap 创建的 SceneManager 实例
     /// @param context  GameContext 指针
-    void Initialize(DX12Engine::Scene::SceneManager* sceneMgr,
+    void Initialize(DX12Engine::World::WorldController* sceneMgr,
                     DX12Engine::Boot::GameContext* context);
 
     /// 销毁
@@ -50,10 +50,17 @@ public:
     // ====================================================================
 
     /// 获取被包装的 SceneManager 指针
-    DX12Engine::Scene::SceneManager* GetSceneManager() const { return m_sceneMgr; }
+    DX12Engine::World::WorldController* GetSceneManager() const { return m_sceneMgr; }
 
-    /// 创建空实体
-    uint64_t CreateEntity() { return m_sceneMgr ? m_sceneMgr->CreateEntity() : UINT64_MAX; }
+    /// 创建空实体（2026-12-05 Step 4a：实体 CRUD 直接走 World，SceneManager 只提供缓存失效通知）
+    uint64_t CreateEntity() {
+        auto *world = m_sceneMgr ? m_sceneMgr->GetWorld() : nullptr;
+        if (!world)
+            return UINT64_MAX;
+        const uint64_t handle = static_cast<uint64_t>(world->CreateEntity());
+        m_sceneMgr->NotifyWorldChanged();
+        return handle;
+    }
 
     /// 获取内部 Registry 指针（供 Builder 系统获取 ECS 上下文）
     DX12Engine::ECS::Registry* GetRegistry() const { return m_sceneMgr ? m_sceneMgr->GetRegistry() : nullptr; }
@@ -82,10 +89,10 @@ private:
     // ====================================================================
 
     /// 场景构造完成后的处理（从 SceneConstructData 创建实体）
-    void OnSceneConstructReady(const DX12Engine::Scene::SceneConstructData& sceneData);
+    void OnSceneConstructReady(const DX12Engine::Construct::SceneConstructData& sceneData);
 
 private:
-    DX12Engine::Scene::SceneManager* m_sceneMgr = nullptr;
+    DX12Engine::World::WorldController* m_sceneMgr = nullptr;
     DX12Engine::Boot::GameContext* m_context = nullptr;
 
     // 场景构造器（异步加载用）

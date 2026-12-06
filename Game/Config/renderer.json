@@ -25,6 +25,34 @@
       "backBufferFormat": "R8G8B8A8_UNORM",
       "depthStencilFormat": "D32_FLOAT"
     },
+    "hdr": {
+      "exposure": 1.0,
+      "tonemap": "ACES",
+      "saturation": 1.0,
+      "contrast": 1.0,
+      "srgbEncode": true,
+      "debugOverRange": false,
+      "ev": 0.0,
+      "autoExposure": false,
+      "autoKey": 0.18,
+      "autoMinScale": 0.5,
+      "autoMaxScale": 2.0,
+      "autoSpeedBrighten": 1.0,
+      "autoSpeedDarken": 3.0,
+      "autoDeadbandEV": 0.1,
+      "autoMaxStepEV": 0.2,
+      "bloom": false,
+      "bloomThreshold": 1.0,
+      "bloomSoftKnee": 0.5,
+      "bloomIntensity": 0.35,
+      "bloomUpsampleWeight": 0.85
+    },
+    "taa": {
+      "blendWeight": 0.3,
+      "sharpen": 0.3,
+      "varianceGamma": 1.0,
+      "normalThreshold": 0.9
+    },
     "viewport": {
       "minDepth": 0.0,
       "maxDepth": 1.0

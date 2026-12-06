@@ -8,9 +8,9 @@
 #include "Platform/Input/InputManager.h"
 #include "Platform/Input/InputSystem.h"
 #include "Platform/Windows/Window.h"
-#include "Renderer/Core/CullingSystem.h"
-#include "Renderer/Core/VisibleRaycaster.h"
-#include "Renderer/Scene/CameraManager.h"
+#include "Renderer/World/Runtime/CullingLayer/CullingSystem.h"
+#include "Renderer/World/Runtime/Query/VisibleRaycaster.h"
+#include "Renderer/World/Scene/CameraManager.h"
 #include "Scheduler/FrameDriver.h"
 #include <DirectXMath.h>
 
@@ -19,6 +19,7 @@ using namespace Microsoft::WRL;
 using namespace DX12Engine::Boot;
 using namespace DX12Engine::ECS;
 using namespace DX12Engine::Renderer;
+using namespace DX12Engine::World; // 环境/场景管理器已迁入 World
 using namespace DX12Engine::Scheduler;
 using namespace DX12Engine::Input;
 using namespace DX12Engine;

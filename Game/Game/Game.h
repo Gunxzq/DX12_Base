@@ -2,10 +2,10 @@
 
 #include "Boot/GameContext.h"
 #include "Input/GameInputHandler.h"
-#include "Renderer/Core/CullingSystem.h"
+#include "Renderer/World/Runtime/CullingLayer/CullingSystem.h"
 #include "Renderer/Core/LODSystem.h"
 #include "Renderer/Pipeline/OpaqueRenderer.h"
-#include "Renderer/Scene/LightManager/LightManager.h"
+#include "Renderer/World/Scene/LightManager/LightManager.h"
 #include "Scene/GameWorld.h"
 #include <memory>
 

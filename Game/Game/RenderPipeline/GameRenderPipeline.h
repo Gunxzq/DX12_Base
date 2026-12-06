@@ -1,8 +1,7 @@
 #pragma once
 
 #include "ECS/Core/Entity.h"
-#include "Renderer/ApplicationRenderTargets.h"
-#include "Renderer/Material/MaterialHandle.h"
+#include "Resource/Struct/MaterialHandle.h"
 #include "Renderer/Pipeline/LightingRenderer.h"
 #include "Renderer/Pipeline/ReflectionProbeRenderer.h"
 #include "Renderer/Pipeline/ShadowRenderer.h"
@@ -10,6 +9,7 @@
 #include "Renderer/Pipeline/SkyRenderer.h"
 #include "Renderer/Pipeline/TerrainRenderer.h"
 #include "Renderer/Pipeline/WaterRenderer.h"
+#include "Renderer/PipelineLayer/RenderSlotCache.h"
 #include "Renderer/RenderItemBuilder/BillboardRenderItemBuilder.h"
 #include "Renderer/RenderItemBuilder/OpaqueRenderItemBuilder.h"
 #include "Renderer/RenderItemBuilder/ProbeBuilder.h"
@@ -18,6 +18,7 @@
 #include "Renderer/RenderItemBuilder/TerrainRenderItemBuilder.h"
 #include "Renderer/RenderItemBuilder/TransparentRenderItemBuilder.h"
 #include "Renderer/RenderItemBuilder/WaterRenderItemBuilder.h"
+#include "Renderer/FrameResources/WindowFrameResources.h"
 #include "Resource/Manager/SkeletonManager.h"
 #include "Resource/Struct/GeometryHandle.h"
 #include "Resource/Struct/TextureHandle.h"
@@ -107,7 +108,7 @@ public:
     DX12Engine::Renderer::SkinnedRenderer *GetSkinnedRenderer() const { return m_skinnedRenderer.get(); }
     DX12Engine::Renderer::LightingRenderer *GetLightingRenderer() const { return m_lightingRenderer.get(); }
     DX12Engine::Renderer::ReflectionProbeRenderer *GetProbeRenderer() const { return m_probeRenderer.get(); }
-    DX12Engine::Renderer::ApplicationRenderTargets *GetAppRenderTargets() const { return m_appRTs.get(); }
+    DX12Engine::Renderer::WindowFrameResources *GetWindowResources() const { return m_windowResources.get(); }
 
     // ====================================================================
     // 系统注册
@@ -157,6 +158,7 @@ private:
     std::unique_ptr<DX12Engine::Renderer::WaterRenderItemBuilder> m_waterBuilder;
     std::unique_ptr<DX12Engine::Renderer::SkinnedRenderItemBuilder> m_skinnedBuilder;
     std::unique_ptr<DX12Engine::Renderer::ProbeBuilder> m_probeBuilder;
+    // 渲染槽位缓存表（§4.1b/c/d：CRUD 驱动重建，挂 GameContext，Builder 每帧检查脏）
 
     // 渲染队列
     DX12Engine::Renderer::TRenderQueue<DX12Engine::Renderer::OpaqueRenderItem> m_opaqueQueue;
@@ -168,6 +170,6 @@ private:
     DX12Engine::Renderer::ProbeCaptureInfo m_probeCaptureInfo[64];
     uint32_t m_activeProbeCount = 0;
 
-    // 视口帧缓冲
-    std::unique_ptr<DX12Engine::Renderer::ApplicationRenderTargets> m_appRTs;
+    // 窗口帧资源（G-buffer、SceneColor、DepthStencil）
+    std::unique_ptr<DX12Engine::Renderer::WindowFrameResources> m_windowResources;
 };

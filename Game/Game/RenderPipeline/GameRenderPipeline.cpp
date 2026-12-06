@@ -7,9 +7,9 @@
 #include "Renderer/Core/LODSystem.h"
 #include "Renderer/Effects/AO/AmbientOcclusionManager.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
-#include "Renderer/FrameResources/Struct/FrameResourceTypes.h"
-#include "Renderer/Material/MaterialManager.h"
-#include "Renderer/Material/MaterialResource.h"
+#include "Renderer/FrameResources/FrameResourceTypes.h"
+#include "Resource/Material/MaterialManager.h"
+#include "Resource/Material/MaterialResource.h"
 #include "Renderer/Pipeline/OpaqueRenderer.h"
 #include "Renderer/Pipeline/ShadowRenderer.h"
 #include "Renderer/Pipeline/SkyRenderer.h"
@@ -18,22 +18,27 @@
 #include "Renderer/RHI/Command/CommandManager.h"
 #include "Renderer/RHI/Command/Fence/FenceManager.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
+#include "Renderer/RHI/DepthConvention.h" // Reversed-Z 投影封装（禁止直接调 XMMatrix*LH）
 #include "Renderer/RenderItemBuilder/OpaqueRenderItemBuilder.h"
 #include "Renderer/RenderItemBuilder/TerrainRenderItemBuilder.h"
 #include "Renderer/RenderItemBuilder/TransparentRenderItemBuilder.h"
-#include "Renderer/Scene/LightManager/LightManager.h"
-#include "Renderer/Scene/ReflectionProbeManager/ReflectionProbeManager.h"
-#include "Renderer/Scene/SkyboxManager.h"
-#include "Renderer/Scene/TerrainManager/TerrainManager.h"
-#include "Renderer/Scene/WaterManager.h"
+#include "Renderer/World/Scene/LightManager/LightManager.h"
+#include "Renderer/World/Scene/ReflectionProbeManager/ReflectionProbeManager.h"
+#include "Renderer/World/Environment/Sky/SkyboxManager.h"
+#include "Renderer/World/Scene/TerrainManager/TerrainManager.h"
+#include "Renderer/World/Environment/Fog/FogManager.h"
+#include "Renderer/World/Environment/Weather/WeatherManager.h"
+#include "Renderer/World/Environment/Hdr/HdrManager.h"
+#include "Renderer/World/Scene/Water/WaterManager.h" // 大气环境层（统一入口：水/雾/天气）
+#include "Renderer/World/Scene/Water/WaterManager.h" // 水：完整类型（GetWaterCBAddress / SetWater）
 #include "Resource/Core/DescriptorHeapCollection.h"
 #include "Resource/GpuResourceManager.h"
 #include "Resource/Pool/DepthStencilPool.h"
 #include "Resource/Pool/RenderTargetPool.h"
 #include "Resource/Texture/TextureManager.h"
-#include "Scene/RenderScene.h"
-#include "Scene/SceneManager.h"
+#include "Renderer/World/WorldController.h"
 #include "Scene/SceneConstructor.h"
+#include "Renderer/World/WorldController.h"
 #include "Scheduler/FrameDriver.h"
 #include <DirectXMath.h>
 #include <cmath>
@@ -43,6 +48,7 @@ using namespace DX12Engine::Async;
 using namespace DX12Engine::Boot;
 using namespace DX12Engine::ECS;
 using namespace DX12Engine::Renderer;
+using namespace DX12Engine::World; // 环境/场景管理器已迁入 World
 using namespace DX12Engine::Resource;
 using namespace DX12Engine::Scheduler;
 
@@ -56,8 +62,8 @@ void GameRenderPipeline::Initialize(Boot::GameContext *context, OpaqueRenderer *
     m_context = context;
     m_renderer = renderer;
 
-    m_opaqueBuilder = std::make_unique<OpaqueRenderItemBuilder>(
-        m_context->FrameResourceManager, m_context->MaterialMgr, m_context->TextureMgr);
+    m_opaqueBuilder = std::make_unique<OpaqueRenderItemBuilder>(m_context->FrameResourceManager, m_context->MaterialMgr,
+                                                                m_context->TextureMgr);
 
     m_transparentBuilder = std::make_unique<TransparentRenderItemBuilder>(
         m_context->FrameResourceManager, m_context->MaterialMgr, m_context->TextureMgr, m_context->CameraMgr);
@@ -81,19 +87,21 @@ void GameRenderPipeline::Initialize(Boot::GameContext *context, OpaqueRenderer *
 
     TerrainManager::GetInstance().Initialize(m_context->DeviceContext->GetDevice());
 
-    m_terrainBuilder = std::make_unique<TerrainRenderItemBuilder>(
-        m_context->FrameResourceManager, m_context->TextureMgr);
+    m_terrainBuilder =
+        std::make_unique<TerrainRenderItemBuilder>(m_context->FrameResourceManager, m_context->TextureMgr);
 
-    m_probeBuilder = std::make_unique<ProbeBuilder>(
-        m_context->FrameResourceManager, m_context->MaterialMgr, m_context->TextureMgr);
+    m_probeBuilder =
+        std::make_unique<ProbeBuilder>(m_context->FrameResourceManager, m_context->MaterialMgr, m_context->TextureMgr);
     m_probeRenderer = std::make_unique<ReflectionProbeRenderer>();
     m_probeRenderer->SetDeviceContext(m_context->DeviceContext);
     m_probeRenderer->SetGeometryResourceManager(m_context->GeometryResourceManager);
     m_probeRenderer->SetMaterialManager(m_context->MaterialMgr);
     m_probeRenderer->Initialize();
 
-    m_skinnedBuilder = std::make_unique<SkinnedRenderItemBuilder>(
-        m_context->FrameResourceManager, m_context->MaterialMgr, m_context->SkeletonMgr);
+    m_skinnedBuilder = std::make_unique<SkinnedRenderItemBuilder>(m_context->FrameResourceManager,
+                                                                  m_context->MaterialMgr, m_context->SkeletonMgr);
+    // SubMesh 展开需要 GeometryResourceManager（获取 GetSubMeshInfo）
+    m_skinnedBuilder->SetGeometryManager(m_context->GeometryResourceManager);
 
     m_skinnedRenderer = std::make_unique<SkinnedRenderer>();
     m_skinnedRenderer->SetDeviceContext(m_context->DeviceContext);
@@ -102,8 +110,8 @@ void GameRenderPipeline::Initialize(Boot::GameContext *context, OpaqueRenderer *
     m_skinnedRenderer->Initialize();
 
     // 水构建器
-    m_waterBuilder = std::make_unique<WaterRenderItemBuilder>(
-        m_context->FrameResourceManager, m_context->MaterialMgr, m_context->CameraMgr);
+    m_waterBuilder = std::make_unique<WaterRenderItemBuilder>(m_context->FrameResourceManager, m_context->MaterialMgr,
+                                                              m_context->CameraMgr);
 
     // 天空盒渲染器
     m_skyRenderer = std::make_unique<SkyRenderer>();
@@ -116,20 +124,24 @@ void GameRenderPipeline::Initialize(Boot::GameContext *context, OpaqueRenderer *
     m_lightingRenderer->SetDeviceContext(m_context->DeviceContext);
     m_lightingRenderer->Initialize();
 
-    // 视口帧缓冲（G-buffer RT）
-    m_appRTs = std::make_unique<ApplicationRenderTargets>();
+    // 窗口帧资源（G-buffer RT、SceneColor、DepthStencil）
+    m_windowResources = std::make_unique<WindowFrameResources>();
     {
         auto *device = m_context->DeviceContext->GetDevice();
         auto *heaps = m_context->DescriptorHeaps;
         uint32_t w = m_context->DeviceContext->GetViewport().Width;
         uint32_t h = m_context->DeviceContext->GetViewport().Height;
-        m_appRTs->Initialize(device, heaps, w, h);
+        // 使用主交换链的深度格式
+        DXGI_FORMAT depthFormat = m_context->DeviceContext->GetDepthStencilFormat();
+        WindowFrameResources::Desc desc;
+        desc.depthFormat = depthFormat;
+        m_windowResources->Initialize(device, heaps, w, h, Resource::HeapTag::Default, desc);
     }
 }
 
 void GameRenderPipeline::OnResize(uint32_t width, uint32_t height) {
-    if (m_appRTs) {
-        m_appRTs->OnResize(width, height);
+    if (m_windowResources) {
+        m_windowResources->OnResize(width, height);
     }
 }
 
@@ -147,7 +159,7 @@ void FillCaptureCB(const DirectX::XMFLOAT3 &probePos, D3D12_GPU_VIRTUAL_ADDRESS 
         XMVECTOR dir = XMVectorSet(s_fd[f * 3], s_fd[f * 3 + 1], s_fd[f * 3 + 2], 0);
         XMVECTOR up = XMVectorSet(s_fu[f * 3], s_fu[f * 3 + 1], s_fu[f * 3 + 2], 0);
         XMMATRIX view = XMMatrixLookAtLH(pos, pos + dir, up);
-        XMMATRIX proj = XMMatrixPerspectiveFovLH(XM_PIDIV2, 1.0f, 0.1f, 1000.0f);
+        XMMATRIX proj = Depth::PerspectiveFovLH(XM_PIDIV2, 1.0f, 0.1f, 1000.0f);
         XMMATRIX viewProj = view * proj;
         XMStoreFloat4x4(&captureCB.faceViewProj[f], viewProj);
     }
@@ -170,15 +182,28 @@ void GameRenderPipeline::RegisterBuilderSystems() {
             const Frustum &frustum = m_context->CullingSystem->GetFrustum();
             auto camPos = m_context->CameraMgr->GetMainCamera().Position;
 
+            // §4.1b/c/d：缓存表 CRUD 驱动（实体增删改时 MarkDirty，见 SceneConstructor/SceneManager），
+            // BuilderUpload 每帧仅检查脏 → 脏才 Rebuild（缓存表驻留）。Game 端无八叉树粗筛管线，
+            // 用 DispatchAll 全量分发（粗筛 = 全量，精确视锥筛选由 Builder 内部完成）
+            auto *registry = m_context->SceneMgr->GetRegistry();
+            auto *cache = m_context->RenderSlotCache;
+            if (registry && cache) {
+                if (cache->IsDirty())
+                    cache->Rebuild(*registry);
+                cache->DispatchAll(registry);
+            }
+
             // 设置帧数据到各构建器
             m_opaqueBuilder->SetFrustum(&frustum);
             m_opaqueBuilder->SetCameraPos(camPos);
             m_opaqueBuilder->SetLODSystem(m_context->LODSystem);
+            m_opaqueBuilder->SetRenderSlotCache(cache);
 
             if (m_skinnedBuilder) {
                 m_skinnedBuilder->SetFrustum(&frustum);
                 m_skinnedBuilder->SetCameraPos(camPos);
                 m_skinnedBuilder->SetLODSystem(m_context->LODSystem);
+                m_skinnedBuilder->SetRenderSlotCache(cache);
             }
 
             m_transparentBuilder->SetFrustum(&frustum);
@@ -209,7 +234,8 @@ void GameRenderPipeline::RegisterBuilderSystems() {
     REGISTER_SYSTEM(BuildOpaque, PreRender, Worker)
         .Func([this](const MessageContext &) {
             auto *reg = m_context->SceneMgr->GetRegistry();
-            if (reg) m_opaqueBuilder->BuildTyped(*reg, m_opaqueQueue);
+            if (reg)
+                m_opaqueBuilder->BuildTyped(*reg, m_opaqueQueue);
         })
         .AlwaysRun()
         .DependsOn("BuilderUpload")
@@ -219,7 +245,8 @@ void GameRenderPipeline::RegisterBuilderSystems() {
         REGISTER_SYSTEM(BuildSkinned, PreRender, Worker)
             .Func([this](const MessageContext &) {
                 auto *reg = m_context->SceneMgr->GetRegistry();
-                if (reg) m_skinnedBuilder->BuildTyped(*reg, m_skinnedQueue);
+                if (reg)
+                    m_skinnedBuilder->BuildTyped(*reg, m_skinnedQueue);
             })
             .AlwaysRun()
             .DependsOn("BuilderUpload")
@@ -229,7 +256,8 @@ void GameRenderPipeline::RegisterBuilderSystems() {
     REGISTER_SYSTEM(BuildTransparent, PreRender, Worker)
         .Func([this](const MessageContext &) {
             auto *reg = m_context->SceneMgr->GetRegistry();
-            if (reg) m_transparentBuilder->BuildTyped(*reg, m_transparentQueue);
+            if (reg)
+                m_transparentBuilder->BuildTyped(*reg, m_transparentQueue);
         })
         .AlwaysRun()
         .DependsOn("BuilderUpload")
@@ -239,7 +267,8 @@ void GameRenderPipeline::RegisterBuilderSystems() {
         REGISTER_SYSTEM(BuildTerrain, PreRender, Worker)
             .Func([this](const MessageContext &) {
                 auto *reg = m_context->SceneMgr->GetRegistry();
-                if (reg) m_terrainBuilder->BuildTyped(*reg, m_terrainQueue);
+                if (reg)
+                    m_terrainBuilder->BuildTyped(*reg, m_terrainQueue);
             })
             .AlwaysRun()
             .DependsOn("BuilderUpload")
@@ -250,9 +279,9 @@ void GameRenderPipeline::RegisterBuilderSystems() {
         REGISTER_SYSTEM(BuildProbes, PreRender, Worker)
             .Func([this](const MessageContext &) {
                 auto *reg = m_context->SceneMgr->GetRegistry();
-                if (!reg) return;
-                auto *rs = reg ? m_context->SceneMgr->GetRenderScene() : nullptr;
-                auto *probeMgr = rs ? rs->GetReflectionProbeManager() : nullptr;
+                if (!reg)
+                    return;
+                auto *probeMgr = m_context->ReflectionProbeMgr;
                 uint32_t probeCount = probeMgr ? probeMgr->GetActiveProbeCount() : 0;
                 m_activeProbeCount = probeCount;
                 if (probeCount > 0) {
@@ -268,7 +297,8 @@ void GameRenderPipeline::RegisterBuilderSystems() {
     REGISTER_SYSTEM(BuildWater, PreRender, Worker)
         .Func([this](const MessageContext &) {
             auto *reg = m_context->SceneMgr->GetRegistry();
-            if (reg) m_waterBuilder->BuildTyped(*reg, m_waterQueue);
+            if (reg)
+                m_waterBuilder->BuildTyped(*reg, m_waterQueue);
         })
         .AlwaysRun()
         .DependsOn("BuilderUpload")
@@ -465,8 +495,7 @@ void GameRenderPipeline::RegisterTerrainImmediateCallback() {
 // ========================================================================
 
 void GameRenderPipeline::RegisterProbeSceneDataCallback() {
-    auto *rs = m_context ? m_context->SceneMgr->GetRenderScene() : nullptr;
-    auto *probeMgr = rs ? rs->GetReflectionProbeManager() : nullptr;
+    auto *probeMgr = m_context ? m_context->ReflectionProbeMgr : nullptr;
     if (!m_context || !m_context->FrameDriver || !probeMgr)
         return;
 
@@ -535,7 +564,7 @@ void GameRenderPipeline::RegisterClearSystem() {
                  const float clearColor[] = {0.0f, 0.2f, 0.4f, 1.0f};
                  cmdList.Get()->ClearRenderTargetView(rtvHandle, clearColor, 0, nullptr);
                  cmdList.Get()->ClearDepthStencilView(dsvHandle, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL,
-                                                      1.0f, 0, 0, nullptr);
+                                                      0.0f, 0, 0, nullptr); // Reversed-Z：远值 = 0
 
                  D3D12_RESOURCE_BARRIER endBarrier = {};
                  endBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -669,10 +698,10 @@ void GameRenderPipeline::RegisterWaterRenderSystem() {
                  D3D12_GPU_DESCRIPTOR_HANDLE materialBufferSRV = m_context->MaterialMgr->GetMaterialBufferSRV();
 
                  m_waterRenderer->BeginFrame(cmdList, passCBAddr, lightCBAddr, materialBufferSRV,
-                                             WaterManager::GetInstance().GetWaterCBAddress());
+                                             DX12Engine::World::WaterManager::GetInstance().GetWaterCBAddress());
 
                  // 消费 WaterRenderItem 队列（由 WaterRenderItemBuilder 在 PreRender 阶段构建）
-                 auto &waterMgr = WaterManager::GetInstance();
+                 auto &waterMgr = DX12Engine::World::WaterManager::GetInstance();
                  D3D12_GPU_DESCRIPTOR_HANDLE envMapSRV = waterMgr.GetEnvironmentMap();
 
                  // 按深度排序（远到近）
@@ -719,7 +748,7 @@ void GameRenderPipeline::RegisterTerrainRenderSystem() {
         {.name = "TerrainRenderSystem",
          .func =
              [this](const MessageContext &ctx) {
-                 if (m_terrainQueue.Empty() || !m_appRTs) {
+                 if (m_terrainQueue.Empty() || !m_windowResources) {
                      return;
                  }
 
@@ -731,18 +760,17 @@ void GameRenderPipeline::RegisterTerrainRenderSystem() {
                  auto *nativeCL = cmd.Get();
 
                  // 屏障：G-buffer RTs COMMON → RENDER_TARGET
-                 auto &rtPool = RenderTargetPool::GetInstance();
                  auto barrierRT = [&](ID3D12Resource *res) {
                      auto b = CD3DX12_RESOURCE_BARRIER::Transition(res, D3D12_RESOURCE_STATE_COMMON,
                                                                    D3D12_RESOURCE_STATE_RENDER_TARGET);
                      nativeCL->ResourceBarrier(1, &b);
                  };
-                 barrierRT(rtPool.GetResource(m_appRTs->GetGBufferAlbedo()));
-                 barrierRT(rtPool.GetResource(m_appRTs->GetGBufferNormal()));
-                 barrierRT(rtPool.GetResource(m_appRTs->GetGBufferMaterial()));
-                 barrierRT(rtPool.GetResource(m_appRTs->GetGBufferWorldPos()));
+                 barrierRT(m_windowResources->GetGBufferResource(0));
+                 barrierRT(m_windowResources->GetGBufferResource(1));
+                 barrierRT(m_windowResources->GetGBufferResource(2));
+                 barrierRT(m_windowResources->GetGBufferResource(3));
 
-                 auto dsvHandle = m_context->DeviceContext->GetDepthStencilView();
+                 auto dsvHandle = m_windowResources->GetDSV();
                  const auto &vp = m_context->DeviceContext->GetViewport();
                  const auto &sr = m_context->DeviceContext->GetScissorRect();
                  nativeCL->RSSetViewports(1, &vp);
@@ -754,10 +782,10 @@ void GameRenderPipeline::RegisterTerrainRenderSystem() {
 
                  // 绑定 G-buffer RTs
                  D3D12_CPU_DESCRIPTOR_HANDLE rtvs[4] = {
-                     rtPool.GetRtvHandle(m_appRTs->GetGBufferAlbedo()),
-                     rtPool.GetRtvHandle(m_appRTs->GetGBufferNormal()),
-                     rtPool.GetRtvHandle(m_appRTs->GetGBufferMaterial()),
-                     rtPool.GetRtvHandle(m_appRTs->GetGBufferWorldPos()),
+                     m_windowResources->GetGBufferRTV(0),
+                     m_windowResources->GetGBufferRTV(1),
+                     m_windowResources->GetGBufferRTV(2),
+                     m_windowResources->GetGBufferRTV(3),
                  };
                  nativeCL->OMSetRenderTargets(4, rtvs, FALSE, &dsvHandle);
 
@@ -776,10 +804,10 @@ void GameRenderPipeline::RegisterTerrainRenderSystem() {
                                                                    D3D12_RESOURCE_STATE_COMMON);
                      nativeCL->ResourceBarrier(1, &b);
                  };
-                 barrierBack(rtPool.GetResource(m_appRTs->GetGBufferAlbedo()));
-                 barrierBack(rtPool.GetResource(m_appRTs->GetGBufferNormal()));
-                 barrierBack(rtPool.GetResource(m_appRTs->GetGBufferMaterial()));
-                 barrierBack(rtPool.GetResource(m_appRTs->GetGBufferWorldPos()));
+                 barrierBack(m_windowResources->GetGBufferResource(0));
+                 barrierBack(m_windowResources->GetGBufferResource(1));
+                 barrierBack(m_windowResources->GetGBufferResource(2));
+                 barrierBack(m_windowResources->GetGBufferResource(3));
 
                  cmd.Close();
                  m_context->FrameDriver->SubmitRenderCommand(RenderPhase::Opaque, cmdH);
@@ -806,10 +834,8 @@ void GameRenderPipeline::RegisterOpaqueRenderSystem() {
                      return;
 
                  // G-buffer RT 必须已分配
-                 if (!m_appRTs || !m_appRTs->IsInitialized())
+                 if (!m_windowResources || !m_windowResources->IsInitialized())
                      return;
-
-                 auto &rtPool = RenderTargetPool::GetInstance();
 
                  uint64_t fence = m_context->GetFenceValue(D3D12_COMMAND_LIST_TYPE_DIRECT);
                  auto allocH = m_context->GetAllocatorHandle<D3D12_COMMAND_LIST_TYPE_DIRECT>(fence);
@@ -818,10 +844,10 @@ void GameRenderPipeline::RegisterOpaqueRenderSystem() {
                  auto cmd = m_context->GetCommandList<D3D12_COMMAND_LIST_TYPE_DIRECT>(cmdH);
 
                  D3D12_CPU_DESCRIPTOR_HANDLE rtvs[4] = {
-                     rtPool.GetRtvHandle(m_appRTs->GetGBufferAlbedo()),
-                     rtPool.GetRtvHandle(m_appRTs->GetGBufferNormal()),
-                     rtPool.GetRtvHandle(m_appRTs->GetGBufferMaterial()),
-                     rtPool.GetRtvHandle(m_appRTs->GetGBufferWorldPos()),
+                     m_windowResources->GetGBufferRTV(0),
+                     m_windowResources->GetGBufferRTV(1),
+                     m_windowResources->GetGBufferRTV(2),
+                     m_windowResources->GetGBufferRTV(3),
                  };
 
                  // 资源屏障：COMMON → RENDER_TARGET
@@ -830,10 +856,10 @@ void GameRenderPipeline::RegisterOpaqueRenderSystem() {
                                                                    D3D12_RESOURCE_STATE_RENDER_TARGET);
                      cmd.Get()->ResourceBarrier(1, &b);
                  };
-                 barrierRT(m_appRTs->GetGBufferAlbedoResource());
-                 barrierRT(m_appRTs->GetGBufferNormalResource());
-                 barrierRT(m_appRTs->GetGBufferMaterialResource());
-                 barrierRT(m_appRTs->GetGBufferWorldPosResource());
+                 barrierRT(m_windowResources->GetGBufferResource(0));
+                 barrierRT(m_windowResources->GetGBufferResource(1));
+                 barrierRT(m_windowResources->GetGBufferResource(2));
+                 barrierRT(m_windowResources->GetGBufferResource(3));
 
                  // 设置视口
                  const auto &vp = m_context->DeviceContext->GetViewport();
@@ -846,8 +872,8 @@ void GameRenderPipeline::RegisterOpaqueRenderSystem() {
                      m_context->DescriptorHeaps->GetHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)};
                  cmd.Get()->SetDescriptorHeaps(1, heaps);
 
-                 // 绑定 4 个 G-buffer RT + 主深度缓冲
-                 auto dsvHandle = m_context->DeviceContext->GetDepthStencilView();
+                 // 绑定 4 个 G-buffer RT + 深度缓冲
+                 auto dsvHandle = m_windowResources->GetDSV();
                  cmd.Get()->OMSetRenderTargets(4, rtvs, FALSE, &dsvHandle);
 
                  // 清除 RT 和深度缓冲
@@ -856,7 +882,8 @@ void GameRenderPipeline::RegisterOpaqueRenderSystem() {
                  cmd.Get()->ClearRenderTargetView(rtvs[1], clearColor, 0, nullptr);
                  cmd.Get()->ClearRenderTargetView(rtvs[2], clearColor, 0, nullptr);
                  cmd.Get()->ClearRenderTargetView(rtvs[3], clearColor, 0, nullptr);
-                 cmd.Get()->ClearDepthStencilView(dsvHandle, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+                 cmd.Get()->ClearDepthStencilView(dsvHandle, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0,
+                                                  nullptr); // Reversed-Z：远值 = 0
 
                  // G-buffer 渲染（使用 OpaqueRenderer 的 G-buffer 通道）
                  D3D12_GPU_VIRTUAL_ADDRESS passCBAddr = m_context->FrameResourceManager->GetPassCBAddress();
@@ -869,8 +896,11 @@ void GameRenderPipeline::RegisterOpaqueRenderSystem() {
                  for (const auto &item : m_opaqueQueue) {
                      if (!item.IsValid())
                          continue;
+                     // §4.2 渲染项自包含：传入 Builder 固化的 VB/IB 字段（Draw 阶段零查询）
                      m_renderer->DrawInstancedGBuffer(cmd, item.geometryHandle, item.instanceBuffer, item.instanceCount,
-                                                      item.startIndex, item.startVertex, item.indexCount);
+                                                      item.startIndex, item.startVertex, item.indexCount,
+                                                      item.vbAddress, item.vbStride, item.vbSizeBytes, item.ibAddress,
+                                                      item.ibSizeBytes, item.indexFormat, item.topology);
                  }
 
                  m_renderer->EndFrameGBuffer();
@@ -881,10 +911,10 @@ void GameRenderPipeline::RegisterOpaqueRenderSystem() {
                                                                    D3D12_RESOURCE_STATE_COMMON);
                      cmd.Get()->ResourceBarrier(1, &b);
                  };
-                 barrierBack(m_appRTs->GetGBufferAlbedoResource());
-                 barrierBack(m_appRTs->GetGBufferNormalResource());
-                 barrierBack(m_appRTs->GetGBufferMaterialResource());
-                 barrierBack(m_appRTs->GetGBufferWorldPosResource());
+                 barrierBack(m_windowResources->GetGBufferResource(0));
+                 barrierBack(m_windowResources->GetGBufferResource(1));
+                 barrierBack(m_windowResources->GetGBufferResource(2));
+                 barrierBack(m_windowResources->GetGBufferResource(3));
 
                  cmd.Close();
                  m_context->FrameDriver->SubmitRenderCommand(RenderPhase::Opaque, cmdH);
@@ -919,16 +949,15 @@ void GameRenderPipeline::RegisterLightingPass() {
                  auto backBuffer = m_context->GetBackBuffer();
 
                  // 屏障：G-buffer RTs COMMON → PIXEL_SHADER_RESOURCE
-                 auto &rtPool = RenderTargetPool::GetInstance();
                  auto barrierToSRV = [&](ID3D12Resource *res) {
                      auto b = CD3DX12_RESOURCE_BARRIER::Transition(res, D3D12_RESOURCE_STATE_COMMON,
                                                                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
                      cmd.Get()->ResourceBarrier(1, &b);
                  };
-                 barrierToSRV(m_appRTs->GetGBufferAlbedoResource());
-                 barrierToSRV(m_appRTs->GetGBufferNormalResource());
-                 barrierToSRV(m_appRTs->GetGBufferMaterialResource());
-                 barrierToSRV(m_appRTs->GetGBufferWorldPosResource());
+                 barrierToSRV(m_windowResources->GetGBufferResource(0));
+                 barrierToSRV(m_windowResources->GetGBufferResource(1));
+                 barrierToSRV(m_windowResources->GetGBufferResource(2));
+                 barrierToSRV(m_windowResources->GetGBufferResource(3));
 
                  // 屏障：交换链 PRESENT → RENDER_TARGET
                  D3D12_RESOURCE_BARRIER bbBarrier = {};
@@ -954,20 +983,20 @@ void GameRenderPipeline::RegisterLightingPass() {
 
                  // 渲染
                  D3D12_GPU_DESCRIPTOR_HANDLE envMapSRV = SkyboxManager::GetInstance().GetCubeSRV();
-                 auto *rs = m_context->SceneMgr->GetRenderScene();
-                 auto *probeMgr = rs ? rs->GetReflectionProbeManager() : nullptr;
-                 D3D12_GPU_DESCRIPTOR_HANDLE cubemapArraySRV = probeMgr ? probeMgr->GetProbeCubemapArraySRV() : D3D12_GPU_DESCRIPTOR_HANDLE{};
+                 auto *probeMgr = m_context->ReflectionProbeMgr;
+                 D3D12_GPU_DESCRIPTOR_HANDLE cubemapArraySRV =
+                     probeMgr ? probeMgr->GetProbeCubemapArraySRV() : D3D12_GPU_DESCRIPTOR_HANDLE{};
 
                  auto &lightMgr = LightManager::GetInstance();
                  D3D12_GPU_DESCRIPTOR_HANDLE shadowDataSRV = lightMgr.GetShadowDataSRV();
                  D3D12_GPU_DESCRIPTOR_HANDLE shadowMapSRV = lightMgr.GetShadowMapSRV();
 
-                 m_lightingRenderer->BeginFrame(cmd, m_context->FrameResourceManager->GetPassCBAddress(),
-                                                LightManager::GetInstance().GetLightCBAddress(),
-                                                m_appRTs->GetGBufferAlbedoSRV(), m_appRTs->GetGBufferNormalSRV(),
-                                                m_appRTs->GetGBufferMaterialSRV(), m_appRTs->GetGBufferWorldPosSRV(),
-                                                AmbientOcclusionManager::GetInstance().GetAmbientMapSRV(), envMapSRV,
-                                                cubemapArraySRV, shadowDataSRV, shadowMapSRV);
+                 m_lightingRenderer->BeginFrame(
+                     cmd, m_context->FrameResourceManager->GetPassCBAddress(),
+                     LightManager::GetInstance().GetLightCBAddress(), m_windowResources->GetGBufferSRV(0),
+                     m_windowResources->GetGBufferSRV(1), m_windowResources->GetGBufferSRV(2),
+                     m_windowResources->GetGBufferSRV(3), AmbientOcclusionManager::GetInstance().GetAmbientMapSRV(),
+                     envMapSRV, cubemapArraySRV, shadowDataSRV, shadowMapSRV);
                  m_lightingRenderer->Draw(cmd);
                  m_lightingRenderer->EndFrame();
 
@@ -977,10 +1006,10 @@ void GameRenderPipeline::RegisterLightingPass() {
                                                                    D3D12_RESOURCE_STATE_COMMON);
                      cmd.Get()->ResourceBarrier(1, &b);
                  };
-                 barrierToCommon(m_appRTs->GetGBufferAlbedoResource());
-                 barrierToCommon(m_appRTs->GetGBufferNormalResource());
-                 barrierToCommon(m_appRTs->GetGBufferMaterialResource());
-                 barrierToCommon(m_appRTs->GetGBufferWorldPosResource());
+                 barrierToCommon(m_windowResources->GetGBufferResource(0));
+                 barrierToCommon(m_windowResources->GetGBufferResource(1));
+                 barrierToCommon(m_windowResources->GetGBufferResource(2));
+                 barrierToCommon(m_windowResources->GetGBufferResource(3));
 
                  // 屏障：交换链 RENDER_TARGET → PRESENT
                  bbBarrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -1008,7 +1037,7 @@ void GameRenderPipeline::RegisterSkinnedOpaqueRenderSystem() {
         {.name = "SkinnedOpaqueRenderSystem",
          .func =
              [this](const MessageContext &ctx) {
-                 if (!m_skinnedRenderer || m_skinnedQueue.Empty() || !m_appRTs)
+                 if (!m_skinnedRenderer || m_skinnedQueue.Empty() || !m_windowResources)
                      return;
 
                  uint64_t fence = m_context->GetFenceValue(D3D12_COMMAND_LIST_TYPE_DIRECT);
@@ -1019,18 +1048,17 @@ void GameRenderPipeline::RegisterSkinnedOpaqueRenderSystem() {
                  auto *nativeCL = cmd.Get();
 
                  // 屏障：G-buffer RTs COMMON → RENDER_TARGET
-                 auto &rtPool = RenderTargetPool::GetInstance();
                  auto barrierRT = [&](ID3D12Resource *res) {
                      auto b = CD3DX12_RESOURCE_BARRIER::Transition(res, D3D12_RESOURCE_STATE_COMMON,
                                                                    D3D12_RESOURCE_STATE_RENDER_TARGET);
                      nativeCL->ResourceBarrier(1, &b);
                  };
-                 barrierRT(rtPool.GetResource(m_appRTs->GetGBufferAlbedo()));
-                 barrierRT(rtPool.GetResource(m_appRTs->GetGBufferNormal()));
-                 barrierRT(rtPool.GetResource(m_appRTs->GetGBufferMaterial()));
-                 barrierRT(rtPool.GetResource(m_appRTs->GetGBufferWorldPos()));
+                 barrierRT(m_windowResources->GetGBufferResource(0));
+                 barrierRT(m_windowResources->GetGBufferResource(1));
+                 barrierRT(m_windowResources->GetGBufferResource(2));
+                 barrierRT(m_windowResources->GetGBufferResource(3));
 
-                 auto dsvHandle = m_context->DeviceContext->GetDepthStencilView();
+                 auto dsvHandle = m_windowResources->GetDSV();
 
                  // 设置视口 + 描述符堆
                  const auto &vp = m_context->DeviceContext->GetViewport();
@@ -1043,10 +1071,10 @@ void GameRenderPipeline::RegisterSkinnedOpaqueRenderSystem() {
 
                  // 绑定 G-buffer RTs
                  D3D12_CPU_DESCRIPTOR_HANDLE rtvs[4] = {
-                     rtPool.GetRtvHandle(m_appRTs->GetGBufferAlbedo()),
-                     rtPool.GetRtvHandle(m_appRTs->GetGBufferNormal()),
-                     rtPool.GetRtvHandle(m_appRTs->GetGBufferMaterial()),
-                     rtPool.GetRtvHandle(m_appRTs->GetGBufferWorldPos()),
+                     m_windowResources->GetGBufferRTV(0),
+                     m_windowResources->GetGBufferRTV(1),
+                     m_windowResources->GetGBufferRTV(2),
+                     m_windowResources->GetGBufferRTV(3),
                  };
                  nativeCL->OMSetRenderTargets(4, rtvs, FALSE, &dsvHandle);
 
@@ -1066,10 +1094,10 @@ void GameRenderPipeline::RegisterSkinnedOpaqueRenderSystem() {
                                                                    D3D12_RESOURCE_STATE_COMMON);
                      nativeCL->ResourceBarrier(1, &b);
                  };
-                 barrierBack(rtPool.GetResource(m_appRTs->GetGBufferAlbedo()));
-                 barrierBack(rtPool.GetResource(m_appRTs->GetGBufferNormal()));
-                 barrierBack(rtPool.GetResource(m_appRTs->GetGBufferMaterial()));
-                 barrierBack(rtPool.GetResource(m_appRTs->GetGBufferWorldPos()));
+                 barrierBack(m_windowResources->GetGBufferResource(0));
+                 barrierBack(m_windowResources->GetGBufferResource(1));
+                 barrierBack(m_windowResources->GetGBufferResource(2));
+                 barrierBack(m_windowResources->GetGBufferResource(3));
 
                  cmd.Close();
                  m_context->FrameDriver->SubmitRenderCommand(RenderPhase::Opaque, cmdH);
@@ -1181,7 +1209,8 @@ void GameRenderPipeline::RegisterPointShadowRenderSystem() {
 
                      // 全数组 DSV 清除一次（6 slice 共享纹理）
                      D3D12_CPU_DESCRIPTOR_HANDLE arrayDsvHandle = dsPool.GetDsvHandle(shadowRes.arrayHandle);
-                     cmd.Get()->ClearDepthStencilView(arrayDsvHandle, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+                     cmd.Get()->ClearDepthStencilView(arrayDsvHandle, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0,
+                                                      nullptr); // Reversed-Z：远值 = 0
 
                      D3D12_VIEWPORT vp = {0, 0, (float)res, (float)res, 0, 1};
                      D3D12_RECT scissor = {0, 0, (LONG)res, (LONG)res};
@@ -1327,7 +1356,7 @@ void GameRenderPipeline::RegisterSsaoSystem() {
          .func =
              [this](const MessageContext &ctx) {
                  auto &aoMgr = AmbientOcclusionManager::GetInstance();
-                 if (!aoMgr.IsInitialized() || !m_appRTs)
+                 if (!aoMgr.IsInitialized() || !m_windowResources)
                      return;
 
                  uint64_t completedFence = m_context->GetFenceValue(D3D12_COMMAND_LIST_TYPE_DIRECT);
@@ -1339,7 +1368,7 @@ void GameRenderPipeline::RegisterSsaoSystem() {
 
                  // 从 G-buffer 读取法线 + 主深度缓冲
                  D3D12_GPU_DESCRIPTOR_HANDLE depthSRV = m_context->DeviceContext->GetDepthSRV();
-                 D3D12_GPU_DESCRIPTOR_HANDLE normalSRV = m_appRTs->GetGBufferNormalSRV();
+                 D3D12_GPU_DESCRIPTOR_HANDLE normalSRV = m_windowResources->GetGBufferSRV(1); // normal = index 1
                  ID3D12Resource *depthRes = m_context->DeviceContext->GetSwapChainManager().GetDepthStencilBuffer();
 
                  auto *ambient0 = aoMgr.GetAmbientResource0();
@@ -1354,7 +1383,7 @@ void GameRenderPipeline::RegisterSsaoSystem() {
                  // 屏障：主深度 DEPTH_WRITE → PIXEL_SHADER_RESOURCE
                  barrier(depthRes, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
                  // 屏障：G-buffer 法线 COMMON → PIXEL_SHADER_RESOURCE
-                 barrier(m_appRTs->GetGBufferNormalResource(), D3D12_RESOURCE_STATE_COMMON,
+                 barrier(m_windowResources->GetGBufferResource(1), D3D12_RESOURCE_STATE_COMMON,
                          D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
                  // 屏障：AO 环境贴图 COMMON → RENDER_TARGET（RenderTargetPool 初始状态为 COMMON）
                  barrier(ambient0, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -1373,7 +1402,7 @@ void GameRenderPipeline::RegisterSsaoSystem() {
                  barrier(ambient0, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
                  barrier(ambient1, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
                  // 屏障：G-buffer 法线 PIXEL_SHADER_RESOURCE → COMMON
-                 barrier(m_appRTs->GetGBufferNormalResource(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                 barrier(m_windowResources->GetGBufferResource(1), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                          D3D12_RESOURCE_STATE_COMMON);
                  // 屏障：主深度 PIXEL_SHADER_RESOURCE → DEPTH_WRITE
                  barrier(depthRes, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);

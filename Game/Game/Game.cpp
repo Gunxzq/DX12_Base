@@ -6,14 +6,19 @@
 #include "Framework/SystemRegistry.h"
 #include "Platform/Input/InputSystem.h"
 #include "Platform/Windows/Window.h"
+#include "Renderer/World/Runtime/Physics/PhysicsWorld.h" // 物理（2026-12-03 接入首段：固定步进 + ECS 双向同步）
 #include "Renderer/Effects/AO/AmbientOcclusionManager.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
-#include "Renderer/Scene/CameraManager.h"
-#include "Renderer/Scene/ReflectionProbeManager/ReflectionProbeManager.h"
-#include "Renderer/Scene/SkyboxManager.h"
-#include "Renderer/Scene/Struct/Frustum.h"
-#include "Renderer/Scene/WaterManager.h"
+#include "Renderer/World/Scene/CameraManager.h"
+#include "Renderer/World/Scene/ReflectionProbeManager/ReflectionProbeManager.h"
+#include "Renderer/World/Environment/Sky/SkyboxManager.h"
+#include "Common/Frustum.h"
+#include "Renderer/World/Environment/Fog/FogManager.h"
+#include "Renderer/World/Environment/Weather/WeatherManager.h"
+#include "Renderer/World/Environment/Hdr/HdrManager.h"
+#include "Renderer/World/Scene/Water/WaterManager.h" // 大气环境层（层负责内部模块初始化：雾/天气/水）
+#include "Renderer/World/Scene/Water/WaterManager.h" // 水：完整类型（CollectFromECS / UpdateAndUpload）
 #include "Resource/Core/DescriptorHeapCollection.h"
 #include "Resource/GpuResourceManager.h"
 #include "Resource/Manager/GeometryResourceManager.h"
@@ -25,8 +30,10 @@ using namespace DX12Engine;
 using namespace DX12Engine::DebugUI;
 using namespace DX12Engine::Scheduler;
 using namespace DX12Engine::Renderer;
+using namespace DX12Engine::World; // 环境/场景管理器已迁入 World
 using namespace DX12Engine::Input;
 using namespace DX12Engine::Renderer;
+using namespace DX12Engine::World; // 环境/场景管理器已迁入 World
 using namespace DX12Engine::Math;
 using namespace DX12Engine::ECS;
 
@@ -48,6 +55,7 @@ bool Game::Initialize() {
     // 1. 创建渲染器
     m_opaqueRenderer = std::make_unique<OpaqueRenderer>();
     m_opaqueRenderer->SetDeviceContext(m_context->DeviceContext);
+
     m_opaqueRenderer->SetGeometryResourceManager(m_context->GeometryResourceManager);
     m_opaqueRenderer->SetMaterialManager(m_context->MaterialMgr);
     m_opaqueRenderer->Initialize();
@@ -73,8 +81,8 @@ bool Game::Initialize() {
     SkyboxManager::GetInstance().Initialize(m_context->DeviceContext->GetDevice(), m_context->DescriptorHeaps);
     m_context->Logging->Info("[Game] SkyboxManager initialized");
 
-    // 初始化 WaterManager（水体由 SceneConstructor 异步加载后通过 SetWater 注入）
-    WaterManager::GetInstance().Initialize(m_context->DeviceContext->GetDevice());
+    // 初始化大气环境层（层负责内部模块：雾/天气/水；Game 端无需逐个初始化）
+    DX12Engine::World::WaterManager::GetInstance().Initialize(m_context->DeviceContext->GetDevice());
     m_context->Logging->Info("[Game] WaterManager initialized");
 
     // 初始化环境光遮蔽管理器（SSAO 资源分配 + SsaoRenderer）
@@ -98,10 +106,9 @@ bool Game::Initialize() {
     // 为聚光灯预创建阴影贴图（1024x1024）
     LightManager::GetInstance().CreateShadowMapForSpotLight(0, 1024, m_context->GetNextFence());
 
-    // 反射探针管理器 — 已在 Bootstrap::CreateContext 中初始化，通过 RenderScene 子模块访问
+    // 反射探针管理器 — 已在 Bootstrap::CreateContext 中初始化，经 GameContext 直接访问
     {
-        auto *rs = m_context->SceneMgr->GetRenderScene();
-        auto *probeMgr = rs ? rs->GetReflectionProbeManager() : nullptr;
+        auto *probeMgr = m_context->ReflectionProbeMgr;
         if (probeMgr) {
             // 创建测试探针（256x256, 普通优先级），位置与反射测试立方体重合
             probeMgr->AddProbe({10.0f, 32.0f, 3.0f}, 50.0f, 256, 1);
@@ -175,14 +182,86 @@ bool Game::Initialize() {
                 passConstants.AspectRatio = camera.AspectRatio;
                 passConstants.FrameCount = m_context->FrameDriver->GetFrameStats().frameNumber;
 
-                // ========================================================================
-                // 上传光源数据到 GPU（通过 RenderScene 子模块访问）
-                auto *renderScene = m_context->SceneMgr->GetRenderScene();
-                if (renderScene && renderScene->GetLightManager())
-                    renderScene->GetLightManager()->UpdateAndUpload(m_context->GetNextFence(), camera);
+                // 物理（2026-12-03 接入首段）：与 Editor 侧同一套调用（固定步在 PhysicsWorld 内部）。
+                //   注意：仿真**默认是暂停**（给编辑器摆位用），Game 端没有工具栏开关 →
+                //   这里开局显式启用一次，否则 Game 里物理永远不跑。
+                if (m_context->SceneMgr) {
+                    auto &physicsWorld = DX12Engine::Physics::PhysicsWorld::Get();
+                    physicsWorld.Initialize();
+                    static bool s_simulationEnabledOnce = false;
+                    if (!s_simulationEnabledOnce) {
+                        physicsWorld.SetSimulationEnabled(true);
+                        s_simulationEnabledOnce = true;
+                    }
+                    if (auto *physRegistry = m_context->SceneMgr->GetRegistry()) {
+                        physicsWorld.SyncFromECS(*physRegistry);
+                        physicsWorld.Step(m_context->MainTimer ? m_context->MainTimer->GetDeltaTime() : 0.0f);
+                        physicsWorld.SyncToECS(*physRegistry);
+                    }
+                }
 
-                // 上传水常量到 GPU（WaterManager 自管 RingBuffer）
-                WaterManager::GetInstance().UpdateAndUpload(m_context->GetNextFence());
+                // ========================================================================
+                // 从 ECS 收集光源数据并填充到 LightManager（Game 端无需 sceneId 过滤）
+                auto *lightMgr = &DX12Engine::World::LightManager::GetInstance();
+                if (lightMgr) {
+                    auto *registry = m_context->SceneMgr->GetRegistry();
+                    if (registry) {
+                        lightMgr->Clear();
+
+                        auto view = registry->view<ECS::LightComponent, ECS::TransformComponent>();
+                        for (auto entity : view) {
+                            const auto &lc = view.get<ECS::LightComponent>(entity);
+                            const auto &tc = view.get<ECS::TransformComponent>(entity);
+
+                            DX12Engine::World::Light light = {};
+                            // 着色器使用 light.Strength.xyz 作为辐射度，忽略 .w
+                            DirectX::XMFLOAT3 radiance;
+                            radiance.x = lc.strength.x * lc.strength.w;
+                            radiance.y = lc.strength.y * lc.strength.w;
+                            radiance.z = lc.strength.z * lc.strength.w;
+                            light.Strength = DirectX::XMFLOAT4(radiance.x, radiance.y, radiance.z, 1.0f);
+                            light.FalloffStart = lc.falloffStart;
+                            light.FalloffEnd = lc.falloffEnd;
+                            light.SpotPower = lc.spotPower;
+                            light.Range = lc.range;
+                            light.CastShadow = lc.castShadow;
+                            light.ShadowBias = lc.shadowBias;
+
+                            if (lc.type < 0.5f) { // Directional
+                                DirectX::XMVECTOR forward = DirectX::XMVectorSet(0.0f, 0.0f, 1.0f, 0.0f);
+                                DirectX::XMVECTOR quat = DirectX::XMLoadFloat4(&tc.rotation);
+                                DirectX::XMVECTOR dir = DirectX::XMVector3Rotate(forward, quat);
+                                DirectX::XMStoreFloat4(&light.Direction, dir);
+                                light.Type = 0.0f;
+                                lightMgr->SetDirectionalLight(light, 0);
+                            } else if (lc.type < 1.5f) { // Point
+                                light.Position = DirectX::XMFLOAT4(tc.position.x, tc.position.y, tc.position.z, 0.0f);
+                                light.Type = 1.0f;
+                                lightMgr->AddPointLight(light);
+                            } else { // Spot
+                                light.Position = DirectX::XMFLOAT4(tc.position.x, tc.position.y, tc.position.z, 0.0f);
+                                DirectX::XMVECTOR forward = DirectX::XMVectorSet(0.0f, 0.0f, 1.0f, 0.0f);
+                                DirectX::XMVECTOR quat = DirectX::XMLoadFloat4(&tc.rotation);
+                                DirectX::XMVECTOR dir = DirectX::XMVector3Rotate(forward, quat);
+                                DirectX::XMStoreFloat4(&light.Direction, dir);
+                                light.Type = 2.0f;
+                                lightMgr->AddSpotLight(light);
+                            }
+                        }
+                    }
+                    // 从场景环境恢复环境光（Clear 后 ambient 被清零）
+                    auto env = m_context->SceneMgr->GetEnvironment();
+                    if (!env.ambientLight.empty()) {
+                        lightMgr->SetAmbientLight(
+                            {env.ambientLight[0], env.ambientLight[1], env.ambientLight[2], env.ambientLight[3]});
+                    }
+                    lightMgr->UpdateAndUpload(m_context->GetNextFence(), camera);
+                }
+
+                // 上传水常量到 GPU（水的环缓冲由 WaterManager 自管）
+                auto &water = DX12Engine::World::WaterManager::GetInstance();
+                water.CollectFromECS(m_context->SceneMgr->GetRegistry());
+                water.UpdateAndUpload(m_context->GetNextFence());
 
                 m_context->FrameResourceManager->UpdatePassConstants();
             },
@@ -221,9 +300,9 @@ bool Game::Initialize() {
     // ── Reflection Probe 面板 ──
     DebugUIManager::Get().RegisterPanel(
         {.name = "ReflectionProbes", .group = "Debug", .drawFunc = [this](float dt, uint32_t frame) {
-             auto *rs = m_context->SceneMgr->GetRenderScene();
-             auto *probeMgr = rs ? rs->GetReflectionProbeManager() : nullptr;
-             if (!probeMgr) return;
+             auto *probeMgr = m_context->ReflectionProbeMgr;
+             if (!probeMgr)
+                 return;
              ImGui::Text("Active probes: %u", probeMgr->GetActiveProbeCount());
              ImGui::Separator();
              ImGui::Text("Probe array SRV: 0x%llx", probeMgr->GetProbeCubemapArraySRV().ptr);
@@ -362,10 +441,9 @@ void Game::Shutdown() {
 
     Resource::GpuResourceManager::GetInstance().Shutdown();
 
-    // 清理反射探针资源（通过 RenderScene 子模块访问）
+    // 清理反射探针资源（经 GameContext 直接访问）
     {
-        auto *rs = m_context->SceneMgr->GetRenderScene();
-        auto *probeMgr = rs ? rs->GetReflectionProbeManager() : nullptr;
+        auto *probeMgr = m_context->ReflectionProbeMgr;
         if (probeMgr)
             probeMgr->Shutdown();
     }

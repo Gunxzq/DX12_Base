@@ -1,7 +1,7 @@
 #include "GameResources.h"
 #include "Boot/GameContext.h"
 #include "ECS/Core/Registry.h"
-#include "Scene/SceneManager.h"
+#include "Renderer/World/WorldController.h"
 #include "Renderer/FrameResources/FrameResourceManager.h"
 #include "Renderer/RHI/Command/CommandManager.h"
 #include "Renderer/RHI/Command/Fence/FenceManager.h"

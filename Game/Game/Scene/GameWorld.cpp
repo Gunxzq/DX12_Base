@@ -18,6 +18,7 @@
 using namespace DX12Engine;
 using namespace DX12Engine::Boot;
 using namespace DX12Engine::Renderer;
+using namespace DX12Engine::World; // 环境/场景管理器已迁入 World
 using namespace DX12Engine::Scheduler;
 
 // ========================================================================
