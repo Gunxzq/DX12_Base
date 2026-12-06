@@ -2,7 +2,7 @@
 #include "Boot/Bootstrap.h"
 #include "Boot/GameContext.h"
 #include "ProjectConfigGenerated.h"
-#include "Core/Editor.h"
+#include "Editor.h"
 #include "framework.h"
 
 using namespace DX12Engine::Boot;

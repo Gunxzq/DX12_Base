@@ -8,11 +8,16 @@
 #include <unordered_map>
 #include <vector>
 
-namespace DX12Engine::Scene {
+namespace DX12Engine::Construct {
 struct CharacterConstructData;
 class CharacterTaskOrchestrator;
+} // namespace DX12Engine::Construct
+namespace DX12Engine::Scene {
 class SceneManager;
 } // namespace DX12Engine::Scene
+namespace DX12Engine::World {
+class WorldController;
+} // namespace DX12Engine::World
 namespace DX12Engine::Boot {
 class GameContext;
 }
@@ -65,7 +70,7 @@ public:
     /// 会话 → 场景管理器解析器（W1）：按 ownerSessionId 找回**该会话自己的** SceneManager。
     ///   构建是异步的，事件到达时用户可能已切到别的会话，全局指针此时指向别人 →
     ///   实体会落进错误的 World。**解析失败即丢弃**（不回退全局）。
-    void SetSceneManagerResolver(std::function<DX12Engine::Scene::SceneManager *(uint64_t)> resolver) {
+    void SetSceneManagerResolver(std::function<DX12Engine::World::WorldController *(uint64_t)> resolver) {
         m_resolveSceneMgr = std::move(resolver);
     }
 
@@ -76,7 +81,7 @@ public:
 
     /// 角色产物（genType=1）→ 装配实体 + 默认方向光 + MarkDirty + 回报归属
     ///   @return 是否建出实体
-    bool OnConstructReady(const DX12Engine::Scene::CharacterConstructData &data);
+    bool OnConstructReady(const DX12Engine::Construct::CharacterConstructData &data);
 
     // [2026-12-05 清理] `OnPreviewConstructReady` 已移除：资产预览链路整体拆除
     //   （`AssetPreviewTaskOrchestrator` / 预览 handler / 预览 sink 一并删除），待重新规划后再接入。
@@ -110,20 +115,20 @@ private:
     ///   原 `Scene/CharacterAssembler.cpp` 于 2026-12-05 并入 —— 不再有独立的 xxxxAssembler）。
     ///   只装配角色需要的组件（与场景实体同构）：Name / Transform / Mesh / RenderSlot / Skinned；
     ///   不碰场景环境、雾、天气、HDR，也不做静态烘焙。
-    std::vector<DX12Engine::ECS::Entity> Construct(const DX12Engine::Scene::CharacterConstructData &data,
+    std::vector<DX12Engine::ECS::Entity> Construct(const DX12Engine::Construct::CharacterConstructData &data,
                                                    DX12Engine::ECS::Registry *registry,
                                                    DX12Engine::Boot::GameContext *context);
 
     /// 一次在飞的构建（FStreamableHandle 模式：按请求创建、登记可查、完成后摘除）
     struct PendingBuild {
-        std::shared_ptr<DX12Engine::Scene::CharacterTaskOrchestrator> task;
+        std::shared_ptr<DX12Engine::Construct::CharacterTaskOrchestrator> task;
         uint32_t epoch = 0; ///< 会话 buildEpoch 快照：同一会话重开时，旧 epoch 的产物一律丢弃
     };
 
     DX12Engine::Boot::GameContext *m_context = nullptr;
     std::function<void(uint64_t, const std::vector<DX12Engine::ECS::Entity> &)> m_onEntitiesBuilt;
 
-    std::function<DX12Engine::Scene::SceneManager *(uint64_t)> m_resolveSceneMgr; ///< W1：会话 → 自己的 SceneManager
+    std::function<DX12Engine::World::WorldController *(uint64_t)> m_resolveSceneMgr; ///< W1：会话 → 自己的 SceneManager
     EditorDocs::EditorDocumentManager *m_docMgr = nullptr;                        ///< 会话宿主（剪辑 / 会话查询）
 
     std::unordered_map<uint64_t, PendingBuild> m_pendingBuilds; ///< key = ownerSessionId

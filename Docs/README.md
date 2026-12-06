@@ -12,11 +12,11 @@
 | 要找的东西 | 去看 |
 |:--|:--|
 | 引擎分层与总体结构 | `architecture/core/EngineOverview.md`、`DirectoryStructure.md`、`EngineConstraints.md` |
-| **构建管线（Loader → 编排器 → 产物 → 装配）** | **`architecture/scene/ConstructPipeline.md`**（2026-12-05 现状） |
+| **资源管线四角色（Loader → 编排器 → AssetManager → 装配）** | **`architecture/assets/AssetPipeline.md`**（2026-12-06 现状） |
 | 渲染管线五层模型 / 材质槽 / 桶 | `architecture/rendering/RenderPipelineSpecification.md`、`SubMeshMaterialSlots.md` |
 | 剔除（空间索引 / HZB / 阴影段） | `architecture/culling/CullingPipeline.md` + `S1` / `S5` / `S7` |
-| 编辑器（会话 / 打开服务 / 面板 / 拾取） | **`architecture/editor/FileOpenAndSessionRouting.md`**（统一入口规范）、`EditorDocumentModel.md`、`EditorPanelSystem.md`、`Picking.md` |
-| 资产体系（原子资产三元组 / 复合资产） | `architecture/assets/AssetSpecification.md`、`AssetArchitecture.md` |
+| 编辑器（会话 / 打开服务 / 面板 / 拾取） | **`architecture/editor/documents/FileOpenAndSessionRouting.md`**（统一入口规范）、`EditorDocumentModel.md`、`EditorPanelSystem.md`、`Picking.md` |
+| 资产体系（标准与定义 / 复合资产展开） | **`architecture/assets/AssetDefinition.md`**（总纲）、`AssetPipeline.md`、`CompositeAssetExpansion.md` |
 | 某个 bug 的根因 | `bugs/BugFix_Themes_*.md` → 原文在 `bugs/archived/` |
 | 现在该做什么 | `todos/TODO.md` |
 | 硬性约束（D3D12 / API 规则） | `API_Constraints.md` + 仓库根 `.atomcode.md` |
@@ -25,15 +25,15 @@
 
 ## 📐 architecture/ — 架构现状与功能方向
 
-### core/ — 基础设施（19 份）
+### core/ — 基础设施（16 份）
 
 `EngineOverview` · `EngineConstraints` · `DirectoryStructure` · `InitializationOrder` · `Frame` ·
-`SingleFrameStep` · `EngineMonitor` · `SnapshotSystem` · `EventSystemAndDataLayer` ·
-`AsyncPipelineResponsibilities` · `GeneratorDispatchAndDataPool` · `ProjectConfigSystem` · `config` ·
+`EngineMonitor` · `EventSystemAndDataLayer` ·
+`GeneratorDispatchAndDataPool` · `ProjectConfigSystem` · `config` ·
 `ConfigSystem` · `MemoryAllocStrategy` · `TimerManager` · `InputSystem` · `PhysicsAndParallelCaches` ·
 `CallbackTokenPattern`
 
-### rendering/ — 渲染管线（37 份）
+### rendering/ — 渲染管线（40 份）
 
 - **主文档**：`RenderPipelineSpecification`（五层模型）· `SubMeshMaterialSlots`（材质槽约定）·
   `RendererDataDriven` · `PipelineLayer` · `PipelineStateLifecycle` · `ReversedZMigration` ·
@@ -41,42 +41,54 @@
   `FrameResourceManager` · `ThreePassCompact` · `BlockBaking` · `StaticEntityPersistentBuffer`
 - **特性**：`HdrPipeline` · `TemporalAA` · `AmbientOcclusion` · `Reflection` · `HzbChainModel` ·
   `FogSystem` · `EnvironmentLayer` · `WaterSystemArchitecture` · `LOD` · `BillboardSystemArchitecture` ·
-  `ProceduralGeometryPipeline` · `AdaptiveFarPlane` · `PipelineWarmup`（预热与首帧稳定）· `shadow` · `pass`
+  `ProceduralGeometryPipeline` · `AdaptiveFarPlane` · `PipelineWarmup`（预热与首帧稳定）·
+  `SkinnedAnimation`（运行时骨骼动画 System/Builder/Renderer）· `AnimationBindingAndSharing`（`.anim` 句柄绑定与共享·设计草案）·
+  `shadow` · `pass`
 - **性能 / 数据**：`EngineCoreFixedOverhead` · `AdaptivePerformance`
 - **储备与技术笔记（2026-12-05 并入）**：`VfxRoadmap` · `ScreenSpaceDistortion` · `VoxelShadingLook` ·
   `WaterRenderingTechniques` · `InstanceDataMaterials` · `TextureArrayVsMaterialArray`
 
-### culling/ — 剔除（7 份）
+### world/culling/ — 剔除（7 份）
 
 `README`（阶段图 S1~S7 + 文件映射）· `CullingBlueprint`（S0 蓝图）· `CullingPipeline`（总览）·
 `S1_SpatialCulling` · `S5_HZBOcclusion` · `S7_ShadowCulling` · `PerViewResources`（多视口资源隔离）
 
-### assets/ — 资产体系（10 份）
+### assets/ — 资产体系（5 份 + `animation/` 子目录 3 份）
 
-`AssetSpecification`（原子资产三元组 + 复合资产）· `AssetArchitecture` · `AssetTypeDefinition`（**已失效 2026-12-06**，仅存历史） ·
-`AssetFormatStrategy` · `AssetLoaderImprovement` · `ResourceManager` · `CharacterAsset` ·
-`SkeletalMeshAssetPipeline` · `TexGeoMat`（纹理·几何·材质关系）·
-`AssetPreviewSystem`（⚠️ 预览链路已整体拆除，仅存设计历史）
+**`AssetDefinition`（标准与定义总纲，建议首读）** · **`AssetPipeline`（管线四角色流程）** ·
+`CompositeAssetExpansion`（展开发生在哪 / 任务归谁）· `AssetSpecification`（各原子格式字段级规范）·
+`AssetPathResolution`（路径解析口径）
 
-### scene/ — 场景与实体（14 份）
+**`animation/` 子目录 = 动画/骨骼/角色的资产设计 + 转 ECS 形态**：
+`CharacterAsset`（`.bone`/`.character`/`.anim` 格式 + 装配映射 → ECS）· `AnimationAsset`（`.anim` 格式与转换）·
+`SkeletalMeshAssetPipeline`（dxmesh 子网格 + Blender→AssetTool→引擎管线 + 挂点）
+> 运行时实现（骨骼动画 System / 句柄绑定与共享）已移到 `rendering/`；编辑器侧动画视口在 `editor/`。
 
-**`ConstructPipeline`（构建管线现状，建议首读）** · **`SceneDataAndController`（数据/控制分离 · 设计草案）** ·
+> **2026-12-06 删并记录**：`AssetArchitecture` / `AssetFormatStrategy` / `AssetLoaderImprovement` /
+> `AssetPreviewSystem` / `AssetTypeDefinition` / `ResourceManager` / `TexGeoMat` 七份已删除（内容已收口到上述主体，
+> 或属已失效/已拆除方向）；角色与骨骼相关的两份已移入 `animation/`。需要原文用 git 回顾。
+
+### world/scene/ — 场景与实体（12 份）
+
+**`SceneDataAndController`（数据/控制分离 · 设计草案）** ·
 **`WorldControllerAndAssembler`（世界控制器唯一实例 + 装配器迁出 · 设计草案）** ·
 **`WorldDataLayering`（World ⊃ Background / Scene / Character 数据分层 · 设计草案）** ·
 `SceneFileAndLoading` · `SceneManager` ·
-`SceneWorldIsolation`（每会话 World）· `SceneIsolation` · `SceneStateMachine` · `SceneSnapshot` ·
+`SceneWorldIsolation`（每会话 World）· `SceneIsolation` · `SceneStateMachine` ·
 `World` · `RelationshipModel` · `EntityTemplates` · `PrefabAndGenerator`
 
-### editor/ — 编辑器（11 份）
+### editor/ — 编辑器（15 份，按能力分子目录）
 
-`Editor` · **`FileOpenAndSessionRouting`（统一打开入口与会话路由 · 规范）** · `EditorDocumentModel`（会话 + 打开服务）·
-`EditorPanelSystem`（面板体系）· `EditorAbstraction` · **`EditorSnapshotAndViewState`（状态分层 / 快照边界 · 设计定案未实施）**·
-`ComponentEditorSystem` · `Picking`（筛选与更新分离）· `EnvironmentPanel` · `ViewportToolbar` · `WireframeDebugDraw` ·
-`IconResourceManager`
+`Editor`（编辑器总览）
 
-### animation/ — 动画（4 份，当前管线搁置）
+- **`documents/`（5）**：`EditorDocumentModel`（会话 + 打开服务）· **`FileOpenAndSessionRouting`（统一打开入口与会话路由 · 规范）** ·
+  **`EditorSnapshotAndViewState`（状态分层 / 快照边界）** · `SnapshotSystem`（工作区→暂存→提交 的版本化事务） · `SceneSnapshot`（场景快照）
+- **`panels/`（4）**：`EditorPanelSystem`（面板体系）· `ComponentEditorSystem`（属性卡）· `EnvironmentPanel` · `IconResourceManager`
+- **`viewports/`（4）**：`EditorAbstraction`（编辑器抽象 / 视口位置化）· `ViewportToolbar` · `Picking`（筛选与更新分离） · `AnimationViewport`
+- **`debug/`（1）**：`SingleFrameStep`（单帧步进调试）
 
-`AnimationAsset` · `SkinnedAnimation` · `AnimationViewport` · `AnimationBindingAndSharing`（句柄绑定与共享·设计草案，未实施）
+> 2026-12-06 迁移：`SingleFrameStep`（原 `core/`）、`SnapshotSystem`（原 `core/`）、`SceneSnapshot`（原 `world/scene/`）按"编辑器能力"归入此处；
+> `EngineMonitor`（自述为 CORE 只读监控）与 `WireframeDebugDraw`（渲染器实现）留在原处。
 
 ---
 

@@ -1,7 +1,7 @@
 # 项目配置系统 — `ProjectConfig.ini`
 
 > 日期：2026-07-06
-> 关联：`Core/Paths.h`、`AssetFormatStrategy.md`
+> 关联：`Core/Paths.h`、`AssetDefinition.md`
 
 ---
 

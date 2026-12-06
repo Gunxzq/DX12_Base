@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Core/IEditorPanel.h"
+#include "Panels/IEditorPanel.h"
 #include "ThirdParty/imgui/imgui.h"
 #include <d3d12.h>
 #include <filesystem>
@@ -32,7 +32,7 @@ class GameContext;
 //   - 双击 .dxmesh 等资产文件时触发回调
 // ========================================================================
 
-class EditorAssetManager : public IEditorPanel {
+class EditorAssetManager : public EditorUI::IEditorPanel {
 public:
     /// 资产文件双击回调：void(const std::string& filePath)
     using AssetDoubleClickCallback = std::function<void(const std::string &)>;
@@ -50,8 +50,8 @@ public:
     // ── IEditorPanel ──
     const char *GetWindowName() const override { return "Asset Manager###AssetManager"; }
     const char *GetWindowLabelKey() const override { return "asset_manager"; }
-    DockWindowId GetDockWindowId() const override { return DockWindowId::AssetManager; }
-    DockZone GetDockZone() const override { return DockZone::CenterBottom; }
+    EditorUI::DockWindowId GetDockWindowId() const override { return EditorUI::DockWindowId::AssetManager; }
+    EditorUI::DockZone GetDockZone() const override { return EditorUI::DockZone::CenterBottom; }
     void Draw(float deltaTime) override; // deltaTime 当前未使用，保留接口签名一致性
 
     bool IsVisible() const { return m_visible; }

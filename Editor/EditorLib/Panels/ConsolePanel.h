@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Core/IEditorPanel.h"
+#include "Panels/IEditorPanel.h"
 #include "EditorConsoleSink.h"
 #include <deque>
 #include <memory>
@@ -15,7 +15,7 @@
 //   - 支持自动滚动跟随
 // ========================================================================
 
-class ConsolePanel : public IEditorPanel {
+class ConsolePanel : public EditorUI::IEditorPanel {
 public:
     ConsolePanel() = default;
     ~ConsolePanel() override = default;
@@ -26,8 +26,8 @@ public:
     // ── IEditorPanel ──
     const char *GetWindowName() const override { return "Console###Console"; }
     const char *GetWindowLabelKey() const override { return "console"; }
-    DockWindowId GetDockWindowId() const override { return DockWindowId::Console; }
-    DockZone GetDockZone() const override { return DockZone::CenterBottom; }
+    EditorUI::DockWindowId GetDockWindowId() const override { return EditorUI::DockWindowId::Console; }
+    EditorUI::DockZone GetDockZone() const override { return EditorUI::DockZone::CenterBottom; }
     void Draw(float deltaTime) override;
 
     bool IsVisible() const override { return m_visible; }
@@ -39,7 +39,7 @@ public:
     // ── 控制台特有接口 ──
 
     /// 获取日志条目（供外部消费）
-    std::vector<DX12Engine::Logger::ConsoleLogEntry> ConsumeEntries();
+    std::vector<EditorUI::ConsoleLogEntry> ConsumeEntries();
 
     /// 清空日志
     void Clear();
@@ -54,7 +54,7 @@ private:
     void DrawFilterBar();
     void DrawLogList();
 
-    std::shared_ptr<DX12Engine::Logger::editor_console_sink_mt> m_sink;
+    std::shared_ptr<EditorUI::editor_console_sink_mt> m_sink;
 
     // 筛选状态
     char m_filterBuffer[128] = {};
@@ -64,6 +64,6 @@ private:
     bool m_visible = true;
 
     // 缓冲
-    std::deque<DX12Engine::Logger::ConsoleLogEntry> m_entries;
+    std::deque<EditorUI::ConsoleLogEntry> m_entries;
     size_t m_maxEntries = 5000;
 };

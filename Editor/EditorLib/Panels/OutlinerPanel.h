@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Core/IEditorPanel.h"
+#include "Panels/IEditorPanel.h"
 #include "ECS/Core/Entity.h"
 #include <memory>
 #include <string>
@@ -29,7 +29,11 @@ class EditorDocumentManager;
 //   - 提供 Outliner 焦点状态供输入上下文切换
 // ========================================================================
 
-class OutlinerPanel : public IEditorPanel {
+namespace DX12Engine::World {
+class WorldController;
+} // namespace DX12Engine::World
+
+class OutlinerPanel : public EditorUI::IEditorPanel {
 public:
     OutlinerPanel() = default;
     ~OutlinerPanel() override = default;
@@ -40,8 +44,8 @@ public:
     // ── IEditorPanel ──
     const char *GetWindowName() const override { return "Outliner###Outliner"; }
     const char *GetWindowLabelKey() const override { return "outliner"; }
-    DockWindowId GetDockWindowId() const override { return DockWindowId::Outliner; }
-    DockZone GetDockZone() const override { return DockZone::Left; }
+    EditorUI::DockWindowId GetDockWindowId() const override { return EditorUI::DockWindowId::Outliner; }
+    EditorUI::DockZone GetDockZone() const override { return EditorUI::DockZone::Left; }
     void Draw(float deltaTime) override;
 
     bool IsVisible() const override { return m_visible; }
@@ -84,7 +88,7 @@ public:
 
 private:
     /// 从模板创建 ECS 实体
-    void CreateEntityFromTemplate(int templateIndex, DX12Engine::Scene::SceneManager *sceneMgr);
+    void CreateEntityFromTemplate(int templateIndex, DX12Engine::World::WorldController *sceneMgr);
 
 private:
     DX12Engine::Boot::GameContext *m_context = nullptr;

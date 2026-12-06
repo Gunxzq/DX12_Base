@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Common/d3dUtil.h"
-#include "Renderer/Material/MaterialHandle.h"
+#include "Resource/Struct/MaterialHandle.h"
 #include "Resource/Core/GpuHandlePool.h"
 #include "Resource/Struct/Descriptor.h"
 #include "Resource/Struct/DescriptorHandle.h"

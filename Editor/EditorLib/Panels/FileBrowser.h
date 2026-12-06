@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Core/IEditorPanel.h"
+#include "Panels/IEditorPanel.h"
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -16,7 +16,7 @@
 // 路径统一使用 PathUtils::Normalize() 处理（'/' 分隔符）
 // ========================================================================
 
-class EditorFileManager : public IEditorPanel {
+class EditorFileManager : public EditorUI::IEditorPanel {
 public:
     EditorFileManager();
     ~EditorFileManager() = default;
@@ -30,8 +30,8 @@ public:
     // ── IEditorPanel ──
     const char *GetWindowName() const override { return "Content Browser###ContentBrowser"; }
     const char *GetWindowLabelKey() const override { return "content_browser"; }
-    DockWindowId GetDockWindowId() const override { return DockWindowId::ContentBrowser; }
-    DockZone GetDockZone() const override { return DockZone::LeftBottom; }
+    EditorUI::DockWindowId GetDockWindowId() const override { return EditorUI::DockWindowId::ContentBrowser; }
+    EditorUI::DockZone GetDockZone() const override { return EditorUI::DockZone::LeftBottom; }
     void Draw(float deltaTime) override; // deltaTime 当前未使用，保留接口签名一致性
 
     /// 面板可见性

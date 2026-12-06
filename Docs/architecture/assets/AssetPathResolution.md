@@ -89,22 +89,7 @@ API（`namespace DX12Engine::Core::Vfs`）：
 
 ---
 
-## 6. 已删除的入口（历史）
-
-| 旧实现 | 基准 | 删除原因 |
-|---|---|---|
-| `Core::ResolveContentPath` | ContentRoot | 与场景 baseURL 基准分叉，两者无法同时成立 |
-| `AssetLoader::ResolveAssetPath` + `Initialize(contentRoot)` | 项目根（wstring） | 双份拼接逻辑 |
-| `SceneTaskOrchestrator::resolve` | `Root + baseURL` | 编排器做目录决策，职责错位 |
-| `GameContext::ResolvePath` | 项目根 | 同上（现转发 `ResolveFromRoot`） |
-| `PSOFactory` ×3 / `RendererManager` ×1 字符串硬拼 | `root + "/Content/Renderers/"` | 硬拼不可维护，改走虚拟路径 |
-
-`ProjectConfig.ContentRoot` 字段**保留**，但只用于编辑器 UI 的浏览根（`EditorAssetManager` / `EditorFileManager`），
-不参与任何资产解析。
-
----
-
-## 7. 校验与迁移
+## 6. 校验与迁移
 
 - schema：`Schemas/scene.schema.json`、`Schemas/character.schema.json`（路径字段均声明了解析基准）
 - 迁移/巡检脚本：`scripts/migrate_paths_to_vfs.mjs`
@@ -114,9 +99,9 @@ API（`namespace DX12Engine::Core::Vfs`）：
 
 ---
 
-## 8. 相关文档
+## 7. 相关文档
 
 - `Docs/architecture/core/ProjectConfigSystem.md` —— 项目配置与 Vfs 接口
-- `Docs/architecture/assets/CharacterAsset.md` §11.3 —— 角色资产的路径归属
+- `animation/CharacterAsset.md` §11.3 —— 角色资产的路径归属
 - `Docs/architecture/scene/SceneFileAndLoading.md` —— 场景 `baseURL` 语义
-- `Docs/architecture/editor/EditorDocumentModel.md` —— 文档层与 worker 线程约束
+- `Docs/architecture/editor/documents/EditorDocumentModel.md` —— 文档层与 worker 线程约束

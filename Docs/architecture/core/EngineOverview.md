@@ -183,7 +183,7 @@ WaterManager (单例)                                     ───→  WaterRen
 | `WaterSystemArchitecture.md` | 水系统架构（Manager + ECS + Builder） |
 | `BillboardSystemArchitecture.md` | 公告牌三种方案 |
 | `SceneFileAndLoading.md` | 场景文件格式与加载流程 |
-| `AssetLoaderImprovement.md` | AssetManager 注册表改进方案 |
+| `AssetPipeline.md` | AssetManager 注册表改进方案 |
 | `FrameResourceManager.md` | RingBuffer / FrameResource 管理 |
 | `Frame.md` | 帧生命周期、Phase 顺序 |
 | `RenderDataAccess.md` | 渲染数据访问模式 |

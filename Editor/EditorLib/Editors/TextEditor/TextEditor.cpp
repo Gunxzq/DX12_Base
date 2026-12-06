@@ -1,7 +1,7 @@
 #include "Editors/TextEditor/TextEditor.h"
 
-#include "Core/EditorSession.h"
-#include "Core/EditorStrings.h"
+#include "Document/EditorSession.h"
+#include "Config/EditorStrings.h"
 #include "ThirdParty/imgui/imgui.h"
 
 // 注意：本类只负责"画内容"，Begin/End 由容器（OutlinerPanel / EditorLayout）持有；

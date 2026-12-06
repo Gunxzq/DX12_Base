@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Asset/IO/Loader/SceneDescription.h" // 仅传递引用，不引入额外依赖
+#include "Asset/Definitions/SceneDescription.h" // 仅传递引用，不引入额外依赖
 #include <typeindex>
 
 namespace DX12Engine::ECS {

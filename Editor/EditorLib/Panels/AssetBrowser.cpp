@@ -1,11 +1,11 @@
 #include "AssetBrowser.h"
 #include "Boot/GameContext.h"
 #include "DebugUI/DebugUIManager.h"
-#include "EditorStrings.h"
+#include "Config/EditorStrings.h"
 #include "FileIconProvider.h"
 #include "Preview/ThumbnailArray.h"
 #include "Renderer/FrameResources/FrameScratchAllocator.h"
-#include "Renderer/Material/MaterialManager.h"
+#include "Resource/Material/MaterialManager.h"
 #include "Renderer/RHI/Command/CommandManager.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
 #include "Renderer/RHI/DepthConvention.h" // Reversed-Z 投影封装（禁止直接调 XMMatrix*LH）
@@ -28,6 +28,7 @@
 
 using namespace DX12Engine;
 using namespace DX12Engine::Renderer;
+using namespace DX12Engine::World; // 环境/场景管理器已迁入 World
 using namespace DX12Engine::Resource;
 using namespace DX12Engine::Scheduler;
 using namespace DX12Engine::System::Resource::Utils;
@@ -324,7 +325,7 @@ void EditorAssetManager::Draw(float /*deltaTime*/) {
     if (!m_visible)
         return;
     ImGui::Begin((std::string(EditorStrings::Get("asset_manager", "Asset Manager")) +
-                  DockWindowIdToStr(DockWindowId::AssetManager))
+                  EditorUI::DockWindowIdToStr(EditorUI::DockWindowId::AssetManager))
                      .c_str(),
                  &m_visible);
     if (m_contentRoot.empty()) {

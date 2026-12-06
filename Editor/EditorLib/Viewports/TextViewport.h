@@ -17,6 +17,8 @@
 // 纯 ImGui，不碰 GPU / ECS；位置与尺寸由容器（`EditorLayout::DrawViewport`）决定。
 // ========================================================================
 
+namespace EditorUI {
+
 class TextViewport {
 public:
     /// 在当前光标位置绘制只读文本内容（自动填满可用区域、可滚动）
@@ -24,3 +26,5 @@ public:
     /// @param truncated 是否因超过装载上限被截断（显示提示条）
     static void Draw(const std::string &content, bool truncated);
 };
+
+} // namespace EditorUI

@@ -1,7 +1,7 @@
 #include "OutlinerPanel.h"
-#include "UI/VirtualList.h" // O1：通用虚拟列表（滚动裁剪与行内容分离）
+#include "Widgets/VirtualList.h" // O1：通用虚拟列表（滚动裁剪与行内容分离）
 #include "Editors/EditorContentRouter.h" // #4：会话 → 编辑器（大纲内容注入）
-#include "Asset/IO/Loader/SceneDescription.h"
+#include "Asset/Definitions/SceneDescription.h"
 #include "Boot/GameContext.h"
 #include "ECS/Core/Components/Camera.h"
 #include "ECS/Core/Components/Light.h"
@@ -13,10 +13,10 @@
 #include "ECS/Core/Registry.h"
 #include "ECS/World.h"
 #include "Editors/SceneEditor/SceneEditor.h"
-#include "EditorStrings.h"
-#include "Core/EditorDocumentManager.h"       // 文档模型（容器化 P2：资产文档 → 骨骼层级）
+#include "Config/EditorStrings.h"
+#include "Document/EditorDocumentManager.h"       // 文档模型（容器化 P2：资产文档 → 骨骼层级）
 #include "Resource/Manager/SkeletonManager.h" // 骨架层级（BoneHierarchy / BoneNames）
-#include "Scene/SceneManager.h"
+#include "Renderer/World/WorldController.h"
 #include "ThirdParty/imgui/imgui.h"
 #include <algorithm>
 #include <cstdio>
@@ -211,7 +211,11 @@ void OutlinerPanel::Draw(float deltaTime) {
                 if (m_getSelectedEntity) {
                     auto sel = m_getSelectedEntity();
                     if (sel != ECS::INVALID_ENTITY) {
-                        sceneMgr->RemoveEntity(static_cast<uint64_t>(sel));
+                        // 2026-12-05 Step 4a：实体 CRUD 直接走 World（SceneManager 只提供缓存失效通知）
+                        if (auto *world = sceneMgr->GetWorld()) {
+                            world->DestroyEntity(sel);
+                            sceneMgr->NotifyWorldChanged();
+                        }
                         m_rowsDirty = true; // 实体删除 → 行缓存失效
                         if (m_selectEntity)
                             m_selectEntity(ECS::INVALID_ENTITY);
@@ -456,7 +460,7 @@ void OutlinerPanel::Draw(float deltaTime) {
 
 void OutlinerPanel::RestoreSelection(uint64_t persistentId) {
     // 场景构造完成后由 SceneEditor 调用 → 行缓存失效（实体已加载，重建列表）
-    // 根因修复：SwitchScene 先设 sceneId、实体后加载，缓存失效条件（sceneId 变化）无法
+    // 根因修复：旧 `SwitchScene`（2026-12-06 已删除）先设 sceneId、实体后加载，缓存失效条件（sceneId 变化）无法
     // 感知加载完成 → m_rows 恒空 → 大纲内容消失
     m_rowsDirty = true;
 
@@ -498,7 +502,7 @@ void OutlinerPanel::RestoreSelection(uint64_t persistentId) {
 // 从模板创建实体
 // ========================================================================
 
-void OutlinerPanel::CreateEntityFromTemplate(int templateIndex, DX12Engine::Scene::SceneManager *sceneMgr) {
+void OutlinerPanel::CreateEntityFromTemplate(int templateIndex, DX12Engine::World::WorldController *sceneMgr) {
     if (!sceneMgr || templateIndex < 0 || templateIndex >= (int)s_templateDB.templates.size())
         return;
 
@@ -506,7 +510,9 @@ void OutlinerPanel::CreateEntityFromTemplate(int templateIndex, DX12Engine::Scen
 
     // 1. 创建空实体
     auto *registry = sceneMgr->GetRegistry();
-    uint64_t handle = sceneMgr->CreateEntity();
+    // 2026-12-05 Step 4a：实体 CRUD 直接走 World（SceneManager 只提供缓存失效通知）
+    uint64_t handle = static_cast<uint64_t>(sceneMgr->GetWorld()->CreateEntity());
+    sceneMgr->NotifyWorldChanged();
     m_rowsDirty = true; // 实体创建 → 行缓存失效
     auto entity = static_cast<ECS::Entity>(handle);
 
@@ -632,11 +638,10 @@ void OutlinerPanel::CreateEntityFromTemplate(int templateIndex, DX12Engine::Scen
             }
 
         } else if (key == "opaque") {
+            // 标签已退役（桶路由 = RenderSlot.shaderType）；EntityDesc 无 opaque/transparent 字段，不再回写
             registry->AddComponent<ECS::OpaqueTag>(entity);
-            eDesc.opaque = true;
         } else if (key == "transparent") {
             registry->AddComponent<ECS::TransparentTag>(entity);
-            eDesc.transparent = true;
         }
         // mesh 暂不实现（需要从 AssetBrowser 选择具体网格/材质）
     }

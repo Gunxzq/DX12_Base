@@ -1,5 +1,5 @@
 #include "FileBrowser.h"
-#include "EditorStrings.h"
+#include "Config/EditorStrings.h"
 #include "Resource/Utils/PathUtils.h"
 #include "ThirdParty/imgui/imgui.h"
 #include <algorithm>
@@ -167,7 +167,7 @@ void EditorFileManager::Draw(float /*deltaTime*/) {
     if (!m_visible)
         return;
 
-    ImGui::Begin((std::string(EditorStrings::Get("content_browser", "Content Browser")) + DockWindowIdToStr(DockWindowId::ContentBrowser)).c_str(),
+    ImGui::Begin((std::string(EditorStrings::Get("content_browser", "Content Browser")) + EditorUI::DockWindowIdToStr(EditorUI::DockWindowId::ContentBrowser)).c_str(),
                  &m_visible);
 
     if (m_contentRoot.empty()) {

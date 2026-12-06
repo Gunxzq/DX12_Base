@@ -1,5 +1,5 @@
 #include "Boot/GameContext.h"
-#include "Core/EditorStrings.h"
+#include "Config/EditorStrings.h"
 #include "ECS/Core/Components/Render.h"
 #include "ECS/Core/Registry.h"
 #include "Properties/ComponentEditorRegistry.h"

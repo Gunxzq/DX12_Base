@@ -1,7 +1,9 @@
 #include "Viewports/TextViewport.h"
 
-#include "Core/EditorStrings.h"
+#include "Config/EditorStrings.h"
 #include "ThirdParty/imgui/imgui.h"
+
+namespace EditorUI {
 
 void TextViewport::Draw(const std::string &content, bool truncated) {
     if (truncated) {
@@ -19,3 +21,5 @@ void TextViewport::Draw(const std::string &content, bool truncated) {
     ImGui::PopStyleColor();
     ImGui::EndChild();
 }
+
+} // namespace EditorUI

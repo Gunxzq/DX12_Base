@@ -3,14 +3,19 @@
 #include "Common/d3dUtil.h"
 #include "DebugUI/DebugUIManager.h"
 #include "Framework/SystemRegistry.h"
-#include "Renderer/Environment/EnvironmentLayer.h" // 大气环境层（统一入口：雾 CB 地址）
-#include "Renderer/Environment/Fog/FogManager.h"   // 解析雾常量地址（天空 slot 4 / b3）
+#include "Renderer/World/Environment/Fog/FogManager.h"
+#include "Renderer/World/Environment/Weather/WeatherManager.h"
+#include "Renderer/World/Environment/Hdr/HdrManager.h"
+#include "Renderer/World/Scene/Water/WaterManager.h" // 大气环境层（统一入口：雾 CB 地址）
+#include "Renderer/World/Environment/Fog/FogManager.h"   // 解析雾常量地址（天空 slot 4 / b3）
 #include "Renderer/FrameResources/FrameResourceManager.h"
 #include "Renderer/Pipeline/SkyRenderer.h"
+#include "Renderer/Effects/Bloom/BloomManager.h" // 尺寸就绪时 Prepare（只建链不写入，PipelineWarmup.md §三）
+#include "Renderer/Effects/Taa/TaaManager.h"     // 尺寸就绪时 Prepare（只建历史不写入）
 #include "Renderer/RHI/D3D12DeviceContext.h"
-#include "Renderer/Scene/GridManager.h"
-#include "Renderer/Scene/GridRenderer.h"
-#include "Renderer/Scene/SkyboxManager.h"
+#include "Renderer/World/Scene/GridManager.h"
+#include "Renderer/Pipeline/GridRenderer.h"
+#include "Renderer/World/Environment/Sky/SkyboxManager.h"
 #include "Resource/Core/DescriptorHeapCollection.h"
 #include "Resource/Pool/RenderTargetPool.h"
 #include "Scheduler/FrameDriver.h"
@@ -190,6 +195,14 @@ bool Scene3DViewport::CreateLdrOutput(uint32_t width, uint32_t height) {
     device->CreateShaderResourceView(m_ldrColor.Get(), &srvDesc, srvCpu);
     m_ldrSrvHandle =
         heaps->GetPartitionGpuHandle(Resource::PartitionType::Texture, m_ldrSrvSlot, HeapTag::EditorViewport);
+
+    // ── A 类资源准备（PipelineWarmup.md §三，2026-12-06）──
+    //   尺寸已落定 → 立刻把"只依赖尺寸"的 A 类资源建好：**只建不写**，不跑任何着色器。
+    //   Bloom 链 / TAA 历史在此建（此前分别惰性建在 Execute 里 → 首帧才建 = 跳变）；
+    //   HZB 链与 SSR 反射链由各自的 Initialize/OnResize 承担（同在视口尺寸就绪时）。
+    //   注意：这里**不**清理内容 —— 切换场景时的"重置为无效值"是另一条路径（WorldController::SetWorld）。
+    DX12Engine::World::BloomManager::GetInstance().Prepare(width, height);
+    DX12Engine::Renderer::TaaManager::GetInstance().Prepare(width, height);
 
     m_context->Logging->Info("[Scene3DViewport] HDR LDR output created ({}x{}, fmt={})", width, height,
                              static_cast<int>(format));
@@ -387,7 +400,7 @@ void Scene3DViewport::RegisterRenderSystems() {
                      return;
 
                  // 先检查天空盒有效性，无效时提前返回，不创建命令列表
-                 auto &skyMgr = Renderer::SkyboxManager::GetInstance();
+                 auto &skyMgr = World::SkyboxManager::GetInstance();
                  if (!skyMgr.IsValid()) {
                      m_context->Logging->Warn(
                          "[EditorSkyboxRenderSystem] SkyboxManager not valid yet (async load pending)");
@@ -427,9 +440,7 @@ void Scene3DViewport::RegisterRenderSystems() {
                  m_skyRenderer->SetIntensity(skyMgr.GetIntensity());
                  // 解析雾（slot 4, b3）：天空只在地平线带融雾，与 lighting/water 共用同一套参数
                  m_skyRenderer->BeginFrame(cmdList, passCBAddr, skyMgr.GetCubeSRV(),
-                                           DX12Engine::Renderer::Environment::EnvironmentLayer::Get()
-                                               .Fog()
-                                               .GetCBAddress());
+                                           DX12Engine::World::FogManager::GetInstance().GetCBAddress());
                  m_skyRenderer->DrawSky(cmdList, skyMgr.GetGeometry(), skyMgr.GetObjectCBAddress());
                  m_skyRenderer->EndFrame();
 

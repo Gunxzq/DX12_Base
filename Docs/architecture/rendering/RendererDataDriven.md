@@ -7,7 +7,7 @@
 
 > 日期：2026-08-02
 > 状态：📋 设计定案（多轮讨论收敛，实施留待渲染架构重构立项时细化）
-> 关联：`Docs/architecture/rendering/SubMeshMaterialSlots.md`（材质槽）、`EngineOverview.md`（ECS-构建器-渲染器模式）、`FrameResourceManager.md`（帧资源）、`AssetLoaderImprovement.md`（资产加载注册表）
+> 关联：`Docs/architecture/rendering/SubMeshMaterialSlots.md`（材质槽）、`EngineOverview.md`（ECS-构建器-渲染器模式）、`FrameResourceManager.md`（帧资源）、`AssetPipeline.md`（资产加载注册表）
 > 结论先行：**渲染器差异 = PSO 集合（几何条件共享 + 着色器变体各一）；绑定 = 静态描述 + 动态列表分离；资源取值 = RenderContext 外观（get 方法透传管理器 + 占位兜底）；条件校验 = UI 源头过滤 + 构建器兜底；渲染项收集 = RenderSlotComponent + RenderSlotCache 分桶（事件驱动，§4.1b/c/d；材质组件模式已废弃）**。
 
 ---
@@ -971,5 +971,5 @@ RDG 对我们 = **L2 屏障优化 + 实体级条件入图 + CPU 并行录制**�
 - `Docs/architecture/scene/SceneStateMachine.md` — 全局状态机（场景级缓存生命周期管理者，§7.11）
 - `Docs/architecture/rendering/FrameResourceManager.md` — 帧资源（PassConstants 等 CB 布局）
 - `Docs/architecture/core/EngineOverview.md` — ECS-构建器-渲染器模式
-- `Docs/architecture/assets/AssetLoaderImprovement.md` — 资产加载器注册表
+- `Docs/architecture/assets/AssetPipeline.md` — 资产加载器注册表
 - `Docs/todos/archived/remaining_issues.md` — 全局待办清单

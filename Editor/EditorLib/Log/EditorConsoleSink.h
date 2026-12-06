@@ -6,7 +6,7 @@
 #include <vector>
 #include <spdlog/sinks/base_sink.h>
 
-namespace DX12Engine::Logger {
+namespace EditorUI {
 
 // ========================================================================
 // 控制台日志条目（供 Editor ImGui Console 面板使用）
@@ -43,4 +43,4 @@ private:
     size_t m_maxEntries = 2000;
 };
 
-} // namespace DX12Engine::Logger
+} // namespace EditorUI

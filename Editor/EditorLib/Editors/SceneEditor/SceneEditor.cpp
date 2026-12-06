@@ -1,12 +1,16 @@
 #include "SceneEditor.h"
-#include "Asset/IO/Loader/SceneDescription.h"
+#include "Asset/Definitions/SceneDescription.h"
+#include "Asset/IO/Loader/AnimLoader.h" // LoadAnimationFile：路径 → 剪辑值
 #include "Asset/IO/Loader/SceneLoader.h"
+#include "Asset/IO/Loader/SkeletonLoader.h" // LoadSkeletonFile：路径 → 骨架值
 #include "Boot/GameContext.h"
-#include "Core/EditorDocumentManager.h" // 文档模型（会话宿主：活跃会话 / 场景会话枚举）
-#include "Core/DocumentOpenService.h"   // 统一打开入口：RegisterHandler（.scene/.json）
+#include "Config/EditorStrings.h"
 #include "Core/SharedDataStore/SharedDataStore.h"
-#include "ECS/Core/Components/Animation.h" // SkinnedComponent（导出回写 skinned 块，2026-12-03）
-#include "ECS/Core/Components/Block.h"     // BlockComponent（Phase C 区块化：集群父子关系/包围盒/强制可见）
+#include "Core/Vfs.h"                       // Vfs::ResolveFromRoot（缓存根解析）
+#include "Document/DocumentOpenService.h"   // 统一打开入口：RegisterHandler（.scene/.json）
+#include "Document/EditorDocumentManager.h" // 文档模型（会话宿主：活跃会话 / 场景会话枚举）
+#include "ECS/Core/Components/Animation.h"  // SkinnedComponent（导出回写 skinned 块，2026-12-03）
+#include "ECS/Core/Components/Block.h"      // BlockComponent（Phase C 区块化：集群父子关系/包围盒/强制可见）
 #include "ECS/Core/Components/Camera.h"
 #include "ECS/Core/Components/Light.h"
 #include "ECS/Core/Components/Misc.h" // StaticComponent（静态实体烘焙）
@@ -19,46 +23,49 @@
 #include "ECS/Core/Components/Transform.h"
 #include "ECS/Core/Components/Water.h"
 #include "ECS/Core/Registry.h"
-#include "EditorStrings.h"
 #include "Editors/EditorContentRouter.h" // [T3] 切换发起权归视口层：EditorUI::ActivateSession
 #include "Event/EventTypes.h"
 #include "Event/MessageDispatcher.h"
 #include "Framework/SystemRegistry.h"
-#include "Scene/CharacterTaskOrchestrator.h"    // GENERATOR_TYPE_CHARACTER_CONSTRUCTOR（C2 角色）
+#include "Renderer/World/Construct/Assembler/AssemblerCommon.h" // CORE 装配器公共件（资产派生组件唯一实现）
+#include "Renderer/World/Construct/TaskOrchestrator/CharacterTaskOrchestrator.h" // GENERATOR_TYPE_CHARACTER_CONSTRUCTOR（C2 角色）
 // 2026-08-10 清理：InstanceCullingBuffer.h/OctreeSystem.h 旧系统已删除（MarkDirty 联动改走门面）
 #include "Renderer/Core/LODSystem.h"
-#include "Renderer/Core/VisibleRaycaster.h" // 切换场景时重指缓存的 Registry*
-#include "Renderer/CullingLayer/CullingLayer.h" // 剔除层门面（SpatialIndex().MarkDirty()——L1-b 实体 CRUD/场景切换 → 空间索引重建）
 #include "Renderer/Effects/AutoExposure/AutoExposureManager.h" // 快照补全：切换 Tab 时灌自动曝光参数
 #include "Renderer/Effects/Bloom/BloomManager.h"               // 快照补全：切换 Tab 时灌泛光参数
-#include "Renderer/Environment/EnvironmentLayer.h"             // 大气环境层（统一入口：Fog/Weather/Water）
-#include "Renderer/Environment/Fog/FogManager.h"               // 雾：完整类型（GetParams 回写用）
-#include "Renderer/Environment/Water/WaterManager.h"
-#include "Renderer/Environment/Weather/WeatherManager.h" // 导出场景时回写天气/雨参数（sceneEnvironment.weather）
-#include "Renderer/Material/MaterialManager.h"
 #include "Renderer/PipelineLayer/RenderSlotCache.h"
 #include "Renderer/RHI/D3D12DeviceContext.h"
-#include "Renderer/Scene/CameraManager.h"
-#include "Renderer/Scene/LightManager/LightManager.h"
-#include "Renderer/Scene/SkyboxManager.h"
+#include "Renderer/World/Construct/TaskOrchestrator/SceneTaskOrchestrator.h"
+#include "Renderer/World/Environment/Fog/FogManager.h"
+#include "Renderer/World/Environment/Fog/FogManager.h" // 雾：完整类型（GetParams 回写用）
+#include "Renderer/World/Environment/Hdr/HdrManager.h"
+#include "Renderer/World/Environment/Sky/SkyboxManager.h"
+#include "Renderer/World/Environment/Weather/WeatherManager.h"
+#include "Renderer/World/Environment/Weather/WeatherManager.h" // 导出场景时回写天气/雨参数（sceneEnvironment.weather）
+#include "Renderer/World/Runtime/CullingLayer/CullingLayer.h" // 剔除层门面（SpatialIndex().MarkDirty()——L1-b 实体 CRUD/场景切换 → 空间索引重建）
+#include "Renderer/World/Runtime/Query/VisibleRaycaster.h" // 切换场景时重指缓存的 Registry*
+#include "Renderer/World/Scene/CameraManager.h"
+#include "Renderer/World/Scene/LightManager/LightManager.h"
+#include "Renderer/World/Scene/Water/WaterManager.h" // 大气环境层（统一入口：Fog/Weather/Water）
+#include "Renderer/World/Scene/Water/WaterManager.h"
 #include "Resource/Manager/GeometryResourceManager.h"
+#include "Resource/Material/MaterialManager.h"
 #include "Resource/Texture/TextureManager.h"
 #include "Resource/Utils/HashUtils.h"
-#include "Scene/SceneTaskOrchestrator.h"
 // ── 装配实现（原 `Scene/SceneAssembler.cpp`，2026-12-05 并入本编辑器）所需 include ──
-#include "Asset/IO/Loader/CharacterLoader.h"     // ParseCharacterFile / CharacterParseResult（.character 展开）
-#include "Common/d3dUtil.h"                      // DirectXMath 辅助
-#include "Logger/Logger.h"                       // log->Debug/Warn/Info
-#include "Math/BoundingVolume.h"                 // BoundingAABB / BoundingSphere（collider.fit、公告牌尺寸推导）
-#include "Renderer/Material/MaterialResource.h"  // MaterialData（材质 name → shader 路由）
-#include "Renderer/PipelineLayer/ShaderRoute.h"  // ShaderType / ParseShaderType
-#include "Renderer/Utils/GeometryGenerator.h"    // 几何工具（宁多勿缺）
-#include "Resource/AssetManager/AssetManager.h"  // AssetManager::Load / AssetResult（复合资产内部加载）
-#include "Resource/Geometry/GeometryBase.h"      // SubMeshInfo
-#include "Resource/Manager/AnimationManager.h"   // 剪辑加载（LoadFromJSON）
-#include "Resource/Manager/SkeletonManager.h"    // 骨架加载（LoadFromJSON / GetSkeleton）
-#include "Resource/Struct/GeometryHandle.h"      // GeometryHandle 完整定义（IsValid / index）
-#include "ECS/World.h"                           // 会话 World（装配期按场景 World 取 Registry）
+#include "Asset/IO/Loader/CharacterLoader.h"    // ParseCharacterFile / CharacterParseResult（.character 展开）
+#include "Common/d3dUtil.h"                     // DirectXMath 辅助
+#include "ECS/World.h"                          // 会话 World（装配期按场景 World 取 Registry）
+#include "Logger/Logger.h"                      // log->Debug/Warn/Info
+#include "Math/BoundingVolume.h"                // BoundingAABB / BoundingSphere（collider.fit、公告牌尺寸推导）
+#include "Renderer/PipelineLayer/ShaderRoute.h" // ShaderType / ParseShaderType
+#include "Renderer/Utils/GeometryGenerator.h"   // 几何工具（宁多勿缺）
+#include "Resource/AssetManager/AssetManager.h" // AssetManager::Load / AssetResult（复合资产内部加载）
+#include "Resource/Geometry/GeometryBase.h"     // SubMeshInfo
+#include "Resource/Manager/AnimationManager.h"  // 剪辑注册（RegisterClip）
+#include "Resource/Manager/SkeletonManager.h"   // 骨架注册（RegisterSkeleton / GetSkeleton）
+#include "Resource/Material/MaterialResource.h" // MaterialData（材质 name → shader 路由）
+#include "Resource/Struct/GeometryHandle.h"     // GeometryHandle 完整定义（IsValid / index）
 #include "ThirdParty/imgui/imgui.h"
 #include <algorithm>
 #include <cmath> // std::exp2（HDR 回写时从 GetHdrExposure 反推基础曝光）
@@ -74,178 +81,27 @@ using namespace DX12Engine::Event;
 using namespace DX12Engine::Scheduler;
 
 // ========================================================================
-// 场景级环境参数快照 ↔ 运行时管理器（2026-12-03 B1 快照补全）
+// 场景级环境参数（2026-12-05 Step 1 定案）
 //
-//   背景：FogManager / WeatherManager / DeviceContext(HDR) 都是**全局单例**，
-//   代表"当前活跃 Tab"的现场；SceneSnapshot 补 fog/weather/hdr 后：
-//     · 切换 Tab 前 → CaptureSceneEnv：把现场存回**旧 Tab**（否则 A 的雾/天气/HDR 会串到 B）
-//     · 切换 Tab 后 → ApplySceneEnv：把**新 Tab** 的值灌回现场
-//   这样"现场 = 活跃 Tab"这条不变式成立，导出（读现场）也就不会再写错场景。
+//   环境落地与捕获不再由编辑器手写，统一走 Scene 层的唯一入口：
+//     · `Scene::ApplySceneEnvironment`（数据 → 服务；加载 / 切换 / 面板编辑后调用，幂等）
+//     · `Scene::CaptureSceneEnvironmentFromServices`（服务 → 数据；切走 / 导出前捕获现场）
+//   `SceneEnvironment`（会话持有的数据）是唯一真相，Fog / Weather / HDR 管理器只是缓存。
+//   实现见 Engine/Scene/SceneManager.cpp。
 // ========================================================================
-namespace {
 
-using DX12Engine::Resource::FogDesc;
-using DX12Engine::Resource::HdrDesc;
-using DX12Engine::Resource::WeatherDesc;
-
-uint32_t TonemapOpFromString(const std::string &name) {
-    if (name == "Reinhard")
-        return 1;
-    if (name == "Clamp")
-        return 2;
-    return 0; // ACES
-}
-
-std::string TonemapStringFromOp(uint32_t op) { return op == 1 ? "Reinhard" : (op == 2 ? "Clamp" : "ACES"); }
-
-void ApplySceneEnv(DX12Engine::Renderer::D3D12DeviceContext *dc, const FogDesc &fd, const WeatherDesc &wd,
-                   const HdrDesc &hd) {
-    // ── 雾 ──
-    auto &fogMgr = DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Fog();
-    DX12Engine::Renderer::FogManager::Params fp = fogMgr.GetParams();
-    if (fd.color.size() >= 3)
-        fp.color = {fd.color[0], fd.color[1], fd.color[2]};
-    fp.enabled = fd.enabled;
-    fp.density = fd.density;
-    fp.startDistance = fd.startDistance;
-    fp.endDistance = fd.endDistance;
-    fp.heightBase = fd.heightBase;
-    fp.heightFalloff = fd.heightFalloff;
-    fp.heightDensityScale = fd.heightDensityScale;
-    fp.sunScatter = fd.sunScatter;
-    fp.anisotropy = fd.anisotropy;
-    fp.maxViewDistance = fd.maxViewDistance;
-    fogMgr.SetParams(fp);
-
-    // ── 天气（雨 + 湿润度）──
-    auto &weather = DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Weather();
-    DX12Engine::Renderer::WeatherManager::RainParams rp = weather.GetRainParams();
-    rp.enabled = wd.rain.enabled;
-    rp.intensity = wd.rain.intensity;
-    rp.fallSpeed = wd.rain.fallSpeed;
-    rp.boxHeight = wd.rain.boxHeight;
-    rp.boxHalfWidth = wd.rain.boxHalfWidth;
-    rp.windAngle = wd.rain.windAngle;
-    rp.streakLength = wd.rain.streakLength;
-    rp.streakWidth = wd.rain.streakWidth;
-    rp.opacity = wd.rain.opacity;
-    rp.fadeNDC = wd.rain.fadeNDC;
-    weather.SetRainParams(rp);
-    weather.SetWetness(wd.wetness);
-
-    // ── HDR / 曝光 / 泛光 ──
-    if (!dc)
-        return;
-    dc->SetHdrExposure(hd.exposure);
-    dc->SetHdrEv(hd.ev);
-    dc->SetHdrSaturation(hd.saturation);
-    dc->SetHdrContrast(hd.contrast);
-    dc->SetHdrSrgbEncode(hd.srgbEncode);
-    dc->SetHdrDebugOverRange(hd.debugOverRange);
-    dc->SetHdrTonemapOperator(TonemapOpFromString(hd.tonemap));
-
-    dc->SetHdrAutoExposureEnabled(hd.autoExposure.enabled);
-    dc->SetHdrAutoKey(hd.autoExposure.key);
-    dc->SetHdrAutoMinScale(hd.autoExposure.minScale);
-    dc->SetHdrAutoMaxScale(hd.autoExposure.maxScale);
-    dc->SetHdrAutoSpeedBrighten(hd.autoExposure.speedBrighten);
-    dc->SetHdrAutoSpeedDarken(hd.autoExposure.speedDarken);
-    dc->SetHdrAutoDeadbandEV(hd.autoExposure.deadbandEV);
-    dc->SetHdrAutoMaxStepEV(hd.autoExposure.maxStepEV);
-    {
-        DX12Engine::Renderer::AutoExposureManager::Params ae;
-        ae.key = hd.autoExposure.key;
-        ae.minScale = hd.autoExposure.minScale;
-        ae.maxScale = hd.autoExposure.maxScale;
-        ae.speedBrighten = hd.autoExposure.speedBrighten;
-        ae.speedDarken = hd.autoExposure.speedDarken;
-        ae.deadbandEV = hd.autoExposure.deadbandEV;
-        ae.maxStepEV = hd.autoExposure.maxStepEV;
-        DX12Engine::Renderer::AutoExposureManager::GetInstance().SetParams(ae);
-    }
-
-    dc->SetHdrBloomEnabled(hd.bloom.enabled);
-    dc->SetHdrBloomThreshold(hd.bloom.threshold);
-    dc->SetHdrBloomSoftKnee(hd.bloom.softKnee);
-    dc->SetHdrBloomIntensity(hd.bloom.intensity);
-    dc->SetHdrBloomUpsampleWeight(hd.bloom.upsampleWeight);
-    {
-        DX12Engine::Renderer::BloomManager::Params bp;
-        bp.threshold = hd.bloom.threshold;
-        bp.softKnee = hd.bloom.softKnee;
-        bp.intensity = hd.bloom.intensity;
-        bp.upsampleWeight = hd.bloom.upsampleWeight;
-        DX12Engine::Renderer::BloomManager::GetInstance().SetParams(bp);
-    }
-}
-
-void CaptureSceneEnv(DX12Engine::Renderer::D3D12DeviceContext *dc, FogDesc &fd, WeatherDesc &wd, HdrDesc &hd) {
-    // ── 雾 ──
-    const auto &fp = DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Fog().GetParams();
-    fd.color = {fp.color.x, fp.color.y, fp.color.z};
-    fd.enabled = fp.enabled;
-    fd.density = fp.density;
-    fd.startDistance = fp.startDistance;
-    fd.endDistance = fp.endDistance;
-    fd.heightBase = fp.heightBase;
-    fd.heightFalloff = fp.heightFalloff;
-    fd.heightDensityScale = fp.heightDensityScale;
-    fd.sunScatter = fp.sunScatter;
-    fd.anisotropy = fp.anisotropy;
-    fd.maxViewDistance = fp.maxViewDistance;
-
-    // ── 天气 ──
-    const auto &weather = DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Weather();
-    const auto &rp = weather.GetRainParams();
-    wd.rain.enabled = rp.enabled;
-    wd.rain.intensity = rp.intensity;
-    wd.rain.fallSpeed = rp.fallSpeed;
-    wd.rain.boxHeight = rp.boxHeight;
-    wd.rain.boxHalfWidth = rp.boxHalfWidth;
-    wd.rain.windAngle = rp.windAngle;
-    wd.rain.streakLength = rp.streakLength;
-    wd.rain.streakWidth = rp.streakWidth;
-    wd.rain.opacity = rp.opacity;
-    wd.rain.fadeNDC = rp.fadeNDC;
-    wd.wetness = weather.GetWetness();
-
-    // ── HDR ──
-    if (!dc)
-        return;
-    const float ev = dc->GetHdrEv();
-    hd.exposure = dc->GetHdrExposure() / std::exp2(ev); // GetHdrExposure 已乘 EV
-    hd.ev = ev;
-    hd.tonemap = TonemapStringFromOp(dc->GetHdrTonemapOperator());
-    hd.saturation = dc->GetHdrSaturation();
-    hd.contrast = dc->GetHdrContrast();
-    hd.srgbEncode = dc->IsHdrSrgbEncode();
-    hd.debugOverRange = dc->IsHdrDebugOverRange();
-    hd.autoExposure.enabled = dc->IsHdrAutoExposureEnabled();
-    hd.autoExposure.key = dc->GetHdrAutoKey();
-    hd.autoExposure.minScale = dc->GetHdrAutoMinScale();
-    hd.autoExposure.maxScale = dc->GetHdrAutoMaxScale();
-    hd.autoExposure.speedBrighten = dc->GetHdrAutoSpeedBrighten();
-    hd.autoExposure.speedDarken = dc->GetHdrAutoSpeedDarken();
-    hd.autoExposure.deadbandEV = dc->GetHdrAutoDeadbandEV();
-    hd.autoExposure.maxStepEV = dc->GetHdrAutoMaxStepEV();
-    hd.bloom.enabled = dc->IsHdrBloomEnabled();
-    hd.bloom.threshold = dc->GetHdrBloomThreshold();
-    hd.bloom.softKnee = dc->GetHdrBloomSoftKnee();
-    hd.bloom.intensity = dc->GetHdrBloomIntensity();
-    hd.bloom.upsampleWeight = dc->GetHdrBloomUpsampleWeight();
-}
-
-} // namespace
+// ========================================================================
 
 // ========================================================================
 // 初始化/销毁
 // ========================================================================
 
-void SceneEditor::Initialize(DX12Engine::Scene::SceneManager *sceneMgr, DX12Engine::Boot::GameContext *context) {
+void SceneEditor::Initialize(DX12Engine::World::WorldController *sceneMgr, DX12Engine::Boot::GameContext *context) {
     if (m_initialized)
         return;
 
-    m_sceneMgr = sceneMgr;
+    // 2026-12-06：控制器是 CORE 单例；"换会话"= 把该会话的 World+环境压给单例（不再换实例）
+    m_sceneMgr = sceneMgr ? sceneMgr : &DX12Engine::World::WorldController::GetInstance();
     m_context = context;
 
     // 初始化缓存根目录
@@ -279,10 +135,11 @@ void SceneEditor::Shutdown() {
 //   否则切换后会取到上一个世界的陈旧行/句柄（2026-12-03 那次回归的直接来源之一）。
 // ========================================================================
 
-void SceneEditor::SetSceneManager(DX12Engine::Scene::SceneManager *sceneMgr) {
+void SceneEditor::SetSceneManager(DX12Engine::World::WorldController *sceneMgr) {
     if (m_sceneMgr == sceneMgr)
         return;
-    m_sceneMgr = sceneMgr;
+    // 2026-12-06：控制器是 CORE 单例；"换会话"= 把该会话的 World+环境压给单例（不再换实例）
+    m_sceneMgr = sceneMgr ? sceneMgr : &DX12Engine::World::WorldController::GetInstance();
     ResetEcsDerivedCaches();
     if (m_context && m_context->RenderSlotCache)
         m_context->RenderSlotCache->MarkDirty();
@@ -315,29 +172,62 @@ void SceneEditor::OnConstructEvent(const MessageContext &ctx) {
     // 本系统只处理**场景构建**（genType=0）—— 其它负载由各自的消费方处理：
     //   genType=1 角色     → `EditorCharacterConstructSystem`（CharacterEditor 自己注册）
     //   genType=2 资产预览 → 链路已整体拆除（2026-12-05，待重新规划后再接入）
-    if (generatorType != DX12Engine::Scene::GENERATOR_TYPE_SCENE_CONSTRUCTOR)
+    if (generatorType != DX12Engine::Construct::GENERATOR_TYPE_SCENE_CONSTRUCTOR)
         return;
 
     // key 由统一编码生成（C1；genType=0 时与历史格式逐字节一致）
-    std::string storeKey = DX12Engine::Scene::MakeConstructKey(generatorType, sceneId);
+    std::string storeKey = DX12Engine::Construct::MakeConstructKey(generatorType, sceneId);
     m_context->Logging->Info("[EditorSceneConstructSystem] Triggered (id={}, key={})", sceneId, storeKey);
 
     auto &store = Core::SharedDataStore::GetInstance();
-    auto sceneData = store.GetTypedData<DX12Engine::Scene::SceneConstructData>(storeKey);
+    auto sceneData = store.GetTypedData<DX12Engine::Construct::SceneConstructData>(storeKey);
     if (!sceneData) {
         m_context->Logging->Error("[EditorSceneConstructSystem] Scene data not found: {}", storeKey);
         return;
     }
 
     // 自校验（C1）：产物自带 genType，防止 key 撞车时静默取到别类生成器的数据
-    if (sceneData->genType != generatorType) {
+    if (sceneData->id.genType != generatorType) {
         m_context->Logging->Error("[EditorSceneConstructSystem] 产物类型不匹配（key={} 期望 genType={} 实际={}）→ 丢弃",
-                                  storeKey, generatorType, sceneData->genType);
+                                  storeKey, generatorType, sceneData->id.genType);
         return;
     }
 
     m_context->Logging->Info("[EditorSceneConstructSystem] Found data: entities={}, geoMap={}, matMap={}",
                              sceneData->entities.size(), sceneData->geoMap.size(), sceneData->matMap.size());
+
+    // ================================================================
+    // 环境产物 → 归属会话（2026-12-06，补齐"描述 → 会话 → 管理器"的中间一环）
+    //   编排器 Step 4b 以同一票号入库 `WorldEnvironmentData`（含天空盒纹理/几何句柄）；
+    //   这里只把它写进**归属会话的数据块**（环境真相在会话），不下发——
+    //   下发由随后 `OnSceneConstructReady → ApplyTabState → WorldController::SetEnvironment`
+    //   幂等完成（天空盒 / 雾 / 天气 / HDR / 曝光 / 泛光）。
+    //   取不到产物 = 该 genType 没有交付环境（如角色线）→ 保留会话默认值，不覆盖。
+    // ================================================================
+    {
+        const std::string envKey = DX12Engine::Construct::MakeEnvironmentKey(generatorType, sceneId);
+        auto envData = store.GetTypedData<DX12Engine::World::WorldEnvironmentData>(envKey);
+        if (envData) {
+            if (auto *ownerSession =
+                    m_docMgr ? m_docMgr->FindMutable(static_cast<uint64_t>(sceneData->id.ownerSessionId)) : nullptr) {
+                ownerSession->environment = *envData;
+                m_context->Logging->Info(
+                    "[EditorSceneConstructSystem] 环境已灌入会话: session={} skybox={} ambient=({:.2f},{:.2f},{:.2f}) "
+                    "fog={} weather={}",
+                    sceneData->id.ownerSessionId, envData->skyboxProvided ? 1 : 0,
+                    envData->ambientLight.size() > 0 ? envData->ambientLight[0] : 0.0f,
+                    envData->ambientLight.size() > 1 ? envData->ambientLight[1] : 0.0f,
+                    envData->ambientLight.size() > 2 ? envData->ambientLight[2] : 0.0f, envData->HasFog() ? 1 : 0,
+                    envData->HasWeather() ? 1 : 0);
+            } else {
+                m_context->Logging->Warn("[EditorSceneConstructSystem] 环境产物无归属会话（session={}）→ 丢弃",
+                                         sceneData->id.ownerSessionId);
+            }
+            store.RemoveTypedData(envKey);
+        } else {
+            m_context->Logging->Warn("[EditorSceneConstructSystem] 环境产物缺失: {}（沿用会话默认环境）", envKey);
+        }
+    }
 
     // 场景构建 = ReplaceWorld（genType=0 由场景编排器固定写成 ReplaceWorld；
     //   原先此处还有 InjectIntoSession → sink 的分支，随预览链路拆除一并删除）。
@@ -357,97 +247,6 @@ void SceneEditor::OnConstructEvent(const MessageContext &ctx) {
 // 场景生命周期管理
 // ========================================================================
 
-bool SceneEditor::SwitchScene(const std::string &newSceneName, const std::filesystem::path &sceneFilePath) {
-    if (!m_initialized || !m_sceneMgr)
-        return false;
-
-    // 递增场景切换序列号（用于检测过期异步回调）
-    m_sceneSwitchId++;
-
-    // 场景切换 → 实体集合变化 → 空间索引重建标记（L1-b：脏才重建）
-    // 2026-08-10 迁移：OctreeSystem → 门面 SpatialIndex()（旧系统文件已删除）
-    if (m_context)
-        CullingLayer::CullingLayer::GetInstance().SpatialIndex().MarkDirty();
-
-    // 1. 保存当前场景的编辑器状态到快照
-    SaveCurrentSnapshotToDisk();
-
-    // 2. 更新 Tab 追踪
-    if (sceneFilePath.empty()) {
-        // 空路径 → 默认场景加载，不创建 Tab（兼容分支：无场景文件时的兜底）
-        m_context->Logging->Warn("[SwitchScene] Empty path, clearing active scene session");
-        m_activeSessionId = 0;
-    } else {
-        // 检查是否已在 Tab 列表中（T2：Tab 列表 = 会话表派生）
-        const auto existingScenes = SceneSessions();
-        size_t existingIdx = SIZE_MAX;
-        for (size_t i = 0; i < existingScenes.size(); i++) {
-            if (std::filesystem::path(existingScenes[i]->path) == sceneFilePath) {
-                existingIdx = i;
-                break;
-            }
-        }
-
-        if (existingIdx != SIZE_MAX) {
-            // 已存在 → 不重复加载，不切换 Tab（由用户点击 Tab 触发切换）
-            m_context->Logging->Info("[SwitchScene] EXISTS tab='{}' (idx={}, sceneId={}), skip (user click to switch)",
-                                     existingScenes[existingIdx]->displayName, existingIdx,
-                                     existingScenes[existingIdx]->sceneId);
-            return false; // 返回 false，调用方应跳过加载
-        }
-
-        // 不存在 → 新建 Tab（仅累加，不自动切换，由用户点击 Tab 触发）
-        // P2a（2026-12-04）：为新 Tab 建**会话**（自带 World + SceneManager）。
-        //   场景本身也是会话；此处只建会话与它的世界，**不改变当前活跃绑定**（绑定见 P2b）。
-        //   T2（2026-12-04）：会话即 Tab —— 不再另存 `SceneTab` 条目与快照。
-        const uint64_t newSceneId = m_nextSceneId++;
-        // T3：记下新会话 id —— 首个 Tab 自动激活时按 id 记账（不再记下标）
-        uint64_t newSessionId = 0;
-        if (m_docMgr)
-            newSessionId = m_docMgr->CreateSceneSession(sceneFilePath.string(), newSceneId);
-
-        // 标记异步加载中
-        m_isLoading = true;
-
-        // [T4 统一语义] 打开文件 = 会话出现 = **自动激活**（与资产会话的 `OpenImmediate → Activate(id)` 一致）。
-        //   此前这里是"只有首个 Tab 自动激活，后续仅累加、由用户点击切换"——
-        //   于是"打开第二个场景不会切 Tab"，而角色会话却会自动切，行为按资产类型分叉。
-        //   [2026-12-05 状态注记] 本条曾被"延迟激活（LIFO + 就绪自动切）"取代，但**该尝试当日即回退**
-        //     （实测 Tab 切换不可用/不稳定）。现行口径 = **打开不激活**：会话/Tab 只出现，
-        //     切换完全由用户点击触发（Tab 栏 → ActivateSession → 本类 ActivateSceneSession）。
-        //     失败路径保留 2026-12-05 的改良：弹窗提示（`Editor::DrawOpenFailedPopup`）
-        //     + `EraseSession` 销毁失败会话（Tab 一并消失，视口留在原会话）。
-        //     回退原因与代价见 Docs/architecture/editor/FileOpenAndSessionRouting.md 的同日注记。
-        const auto scenes = SceneSessions();
-        size_t newIdx = scenes.empty() ? 0 : scenes.size() - 1; // 新会话 sceneId 最大 → 排最后
-        SceneSnapshot &snap = SceneSnapshotAt(newIdx);
-        // [状态注记] 2026-12-05 的"延迟激活 + 完成自动切 Tab"已**回退** —— 现行口径 = **打开不激活**：
-        //   新 Tab 只出现，切换由用户点击触发（Tab 栏 → ActivateSession → ActivateSceneSession）。
-        //   因此这里既不 Activate，也不写 `m_activeSessionId`（它代表场景侧记账的活跃 Tab）。
-        m_context->Logging->Info("[SwitchScene] Tab '{}' created (not activated; click to switch) (idx={}, sessionId={})",
-                                 newSceneName, newIdx, newSessionId);
-
-        // 尝试从磁盘缓存加载快照，若无则使用默认空快照
-        std::string cachePath = (std::filesystem::path(m_cacheRoot) /
-                                 std::filesystem::path(sceneFilePath).filename().replace_extension(".snapshot.json"))
-                                    .string();
-        if (!snap.LoadFrom(cachePath)) {
-            snap = SceneSnapshot{};
-            m_context->Logging->Info("[SwitchScene] No cache for '{}', using default empty snapshot", newSceneName);
-        } else {
-            m_context->Logging->Info("[SwitchScene] Loaded cache for '{}': camera({:.1f},{:.1f},{:.1f})", newSceneName,
-                                     snap.cameraPosition.x, snap.cameraPosition.y, snap.cameraPosition.z);
-        }
-
-        m_context->Logging->Info("[SwitchScene] NEW tab='{}' (idx={}, sceneId={})", newSceneName, newIdx, newSceneId);
-    }
-
-    // 3. 更新活跃场景追踪
-    // [T2b] 路径与脏标记随会话而来（CreateSceneSession 已写入 session.path，dirty 默认 false），
-    //   不再写 `m_activeScenePath` / `m_sceneFilePath` / `m_dirty` 三份副本。
-    return true; // 返回 true，调用方应继续加载场景
-}
-
 // ========================================================================
 // 场景文件管理
 // ========================================================================
@@ -462,9 +261,11 @@ void SceneEditor::NewScene(const std::string &name) {
     // [T2b] 路径由活跃场景会话决定（无会话即为空），无需清副本。
     m_entityDescs.clear();
 
-    // 清除所有现有实体
-    if (m_sceneMgr)
-        m_sceneMgr->RemoveAllEntities();
+    // 清除所有现有实体（2026-12-05 Step 4a：直接走 World）
+    if (m_sceneMgr && m_sceneMgr->GetWorld()) {
+        m_sceneMgr->GetWorld()->RemoveAllEntities();
+        m_sceneMgr->NotifyWorldChanged();
+    }
 
     // 重置相机到默认位置（新场景无缓存）
     ResetCameraToDefault();
@@ -616,7 +417,7 @@ void SceneEditor::SetPendingSceneDescription(const DX12Engine::Resource::SceneDe
 
 Resource::SceneDescription SceneEditor::ExportToDescription() const {
     Resource::SceneDescription desc;
-    desc.version = 1;
+    desc.metadata.version = 1;
     desc.metadata.name = GetSceneFilePath().stem().string();
     if (desc.metadata.name.empty())
         desc.metadata.name = "Untitled";
@@ -628,15 +429,15 @@ Resource::SceneDescription SceneEditor::ExportToDescription() const {
         snap = &SceneSnapshotAt(activeIndex);
 
     // 还原 baseURL（优先从快照，回退到默认）
-    desc.baseURL = snap ? snap->baseURL : "Content";
+    desc.metadata.baseURL = snap ? snap->baseURL : "Content";
 
-    // 还原块划分配置（快照缓存——加载时推导/JSON 显式配置；保存固化，下次加载零重算）
-    if (snap && snap->blockConfig)
-        desc.blockConfig = snap->blockConfig;
+    // 还原块划分配置（来自产物 `data`——加载时推导/JSON 显式配置；保存固化，下次加载零重算）
+    if (snap && snap->data.blockConfig)
+        desc.blockConfig = snap->data.blockConfig;
 
-    // 还原空间索引世界范围（快照缓存——加载时推导/JSON 显式配置；保存固化，下次加载零重算）
-    if (snap && snap->worldConfig)
-        desc.worldConfig = snap->worldConfig;
+    // 还原空间索引世界范围（来自产物 `data`）
+    if (snap && snap->data.worldConfig)
+        desc.worldConfig = snap->data.worldConfig;
 
     if (!m_sceneMgr)
         return desc;
@@ -645,112 +446,19 @@ Resource::SceneDescription SceneEditor::ExportToDescription() const {
     if (!registry)
         return desc;
 
-    // 1. 环境数据（从 SceneManager 实时读取，写入 sceneEnvironment 分组）
-    desc.sceneEnvironment.ambient = m_sceneMgr->GetEnvironment();
-    desc.sceneEnvironment.skybox = m_sceneMgr->GetSkybox();
-    if (desc.sceneEnvironment.skybox.has_value() && desc.sceneEnvironment.skybox->texture.empty())
-        desc.sceneEnvironment.skybox.reset();
+    // 1. 环境数据（2026-12-05 Step 1：数据为唯一真相）
+    //   · 以会话持有的 `SceneEnvironment` 为基准（ambient / skybox 直接来自数据）
+    //   · 导出前先 Capture：把"面板直接改服务"的现场收进数据副本，保证不丢编辑
+    //   · 因此下面不再各自从 FogManager / WeatherManager / DeviceContext 回写（已由 Capture 统一覆盖）
+    // 2026-12-06：捕获"服务现场 → 内存模型"，再转成资产描述层导出
+    DX12Engine::World::CaptureEnvironmentFromServices(m_sceneMgr->GetMutableEnvironment());
+    Resource::SceneEnvironment envData = DX12Engine::World::ToSceneEnvironment(m_sceneMgr->GetEnvironment());
+    if (envData.skybox.has_value() && envData.skybox->texture.empty())
+        envData.skybox.reset();
+    desc.sceneEnvironment = std::move(envData);
 
-    // 雾（2026-12-03）：从 FogManager（雾参数的唯一来源）回写场景文件，
-    //   保证"场景里调参 → 保存 → 再加载"闭环；保存后可直接在 JSON 里改 density/maxViewDistance 等。
-    {
-        const auto &fp = DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Fog().GetParams();
-        auto &fd = desc.sceneEnvironment.fog;
-        fd.enabled = fp.enabled;
-        fd.color = {fp.color.x, fp.color.y, fp.color.z};
-        fd.density = fp.density;
-        fd.startDistance = fp.startDistance;
-        fd.endDistance = fp.endDistance;
-        fd.heightBase = fp.heightBase;
-        fd.heightFalloff = fp.heightFalloff;
-        fd.heightDensityScale = fp.heightDensityScale;
-        fd.sunScatter = fp.sunScatter;
-        fd.anisotropy = fp.anisotropy;
-        fd.maxViewDistance = fp.maxViewDistance;
-        // 贴地水雾 / 第二层高度雾（2026-12-03 P2-1）
-        fd.mistEnabled = fp.mistEnabled;
-        fd.mistHeight = fp.mistHeight;
-        fd.mistDensity = fp.mistDensity;
-        fd.mistNoiseScale = fp.mistNoiseScale;
-        fd.mistLayerEnabled = fp.mistLayerEnabled;
-        fd.mistLayerDensity = fp.mistLayerDensity;
-        fd.mistLayerFalloff = fp.mistLayerFalloff;
-        fd.mistLayerColorMix = fp.mistLayerColorMix;
-    }
-
-    // 天气（2026-12-03）：从 WeatherManager（雨参数的唯一来源）回写 sceneEnvironment.weather.rain，
-    //   保证"场景里调雨 → 保存 → 再加载"闭环。
-    {
-        const auto &rp = DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Weather().GetRainParams();
-        auto &rd = desc.sceneEnvironment.weather.rain;
-        rd.enabled = rp.enabled;
-        rd.intensity = rp.intensity;
-        rd.fallSpeed = rp.fallSpeed;
-        rd.boxHeight = rp.boxHeight;
-        rd.boxHalfWidth = rp.boxHalfWidth;
-        rd.windAngle = rp.windAngle;
-        rd.streakLength = rp.streakLength;
-        rd.streakWidth = rp.streakWidth;
-        rd.opacity = rp.opacity;
-        rd.fadeNDC = rp.fadeNDC;
-        // 地表湿润度（与雨独立）
-        desc.sceneEnvironment.weather.wetness =
-            DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Weather().GetWetness();
-
-        // 进阶天气参数（2026-12-03 P2-1）：闪电 / 镜头雨效 / 积水阈值 —— 与加载端一一对应
-        auto &weather = DX12Engine::Renderer::Environment::EnvironmentLayer::Get().Weather();
-        const auto &lp = weather.GetLightningParams();
-        auto &ld = desc.sceneEnvironment.weather.lightning;
-        ld.enabled = lp.enabled;
-        ld.minInterval = lp.minInterval;
-        ld.maxInterval = lp.maxInterval;
-        ld.flashDuration = lp.flashDuration;
-        ld.intensityMul = lp.intensityMul;
-        ld.coolTint = lp.coolTint;
-
-        const auto &lens = weather.GetLensParams();
-        auto &lensD = desc.sceneEnvironment.weather.lens;
-        lensD.enabled = lens.enabled;
-        lensD.count = static_cast<int>(lens.count);
-        lensD.size = lens.size;
-        lensD.opacity = lens.opacity;
-        lensD.vignette = lens.vignette;
-
-        desc.sceneEnvironment.weather.puddleThreshold = weather.GetPuddleThreshold();
-    }
-
-    // HDR / 曝光 / 泛光（2026-12-03）：从 DeviceContext 回写 `sceneEnvironment.hdr`，闭合"改 → 存 → 载"。
-    //   TAA/SSR 属引擎全局（renderer.json），这里不写。
-    if (m_context && m_context->DeviceContext) {
-        auto *dc = m_context->DeviceContext;
-        auto &h = desc.sceneEnvironment.hdr;
-
-        const float ev = dc->GetHdrEv();
-        // GetHdrExposure() 返回的是 mHdrExposure × 2^EV，回写必须除回去（与面板显示口径一致）
-        h.exposure = dc->GetHdrExposure() / std::exp2(ev);
-        h.ev = ev;
-        const uint32_t op = dc->GetHdrTonemapOperator();
-        h.tonemap = (op == 1) ? "Reinhard" : (op == 2 ? "Clamp" : "ACES");
-        h.saturation = dc->GetHdrSaturation();
-        h.contrast = dc->GetHdrContrast();
-        h.srgbEncode = dc->IsHdrSrgbEncode();
-        h.debugOverRange = dc->IsHdrDebugOverRange();
-
-        h.autoExposure.enabled = dc->IsHdrAutoExposureEnabled();
-        h.autoExposure.key = dc->GetHdrAutoKey();
-        h.autoExposure.minScale = dc->GetHdrAutoMinScale();
-        h.autoExposure.maxScale = dc->GetHdrAutoMaxScale();
-        h.autoExposure.speedBrighten = dc->GetHdrAutoSpeedBrighten();
-        h.autoExposure.speedDarken = dc->GetHdrAutoSpeedDarken();
-        h.autoExposure.deadbandEV = dc->GetHdrAutoDeadbandEV();
-        h.autoExposure.maxStepEV = dc->GetHdrAutoMaxStepEV();
-
-        h.bloom.enabled = dc->IsHdrBloomEnabled();
-        h.bloom.threshold = dc->GetHdrBloomThreshold();
-        h.bloom.softKnee = dc->GetHdrBloomSoftKnee();
-        h.bloom.intensity = dc->GetHdrBloomIntensity();
-        h.bloom.upsampleWeight = dc->GetHdrBloomUpsampleWeight();
-    }
+    // 雾 / 天气 / HDR 三项均已由上面的 CaptureEnvironmentFromServices 统一回写，
+    //   不再各自从 FogManager / WeatherManager / DeviceContext 重复回写（单一来源）。
 
     // 2. 还原原始依赖和材质定义（从活跃 Tab 快照中读取，保留 key → 相对路径映射）
     if (snap) {
@@ -789,6 +497,10 @@ Resource::SceneDescription SceneEditor::ExportToDescription() const {
             }
         }
     }
+
+    // 2026-12-05：`skinned` 块暂不导出（SkinnedComponent 不再携带源路径）。
+    //   每场景只提示一次，避免逐实体刷屏。
+    bool warnedSkinnedNotExported = false;
 
     std::function<Resource::EntityDesc(ECS::Entity)> exportEntity = [&](ECS::Entity entity) -> Resource::EntityDesc {
         Resource::EntityDesc eDesc;
@@ -896,14 +608,15 @@ Resource::SceneDescription SceneEditor::ExportToDescription() const {
             eDesc.collider = std::move(cDesc);
         }
 
-        // 蒙皮（2026-12-03 四端一致性）：ECS 有 SkinnedComponent 即回写 skinned 块
-        //   （路径来自组件的源路径留痕；.character 展开后的实体也按此往返，保持渲染等价）
-        auto *skinnedComp = registry->TryGetComponent<SkinnedComponent>(entity);
-        if (skinnedComp && !skinnedComp->skeletonPath.empty()) {
-            Resource::SkinnedDesc sDesc;
-            sDesc.skeleton = skinnedComp->skeletonPath;
-            sDesc.animationClip = skinnedComp->clipPath;
-            eDesc.skinned = std::move(sDesc);
+        // 蒙皮（2026-12-05 撤回导出端）：SkinnedComponent 只持句柄，不再留源路径留痕，
+        //   因此这里**无法**还原 `skinned` 块（skeleton / animationClip 路径）→ 保存后该块丢失。
+        //   已知欠账：等动画编辑器落地后，按 AssetRef（URI/GUID + 运行期句柄）方案重新实现往返。
+        //   注意：`.character` 文件本身不被改写，其内嵌的引用不受影响。
+        if (registry->TryGetComponent<SkinnedComponent>(entity) && !warnedSkinnedNotExported) {
+            warnedSkinnedNotExported = true;
+            if (m_context && m_context->Logging)
+                m_context->Logging->Warn("[SceneEditor][Export] 本场景含蒙皮实体，但 `skinned` 块暂不导出"
+                                         "（序列化待动画编辑器落地）→ 保存后该块丢失，重新打开将不再播放动画");
         }
 
         // BillboardComponent（路径和参数从缓存取）
@@ -944,9 +657,8 @@ Resource::SceneDescription SceneEditor::ExportToDescription() const {
             eDesc.camera = std::move(cDesc);
         }
 
-        // 标签组件
-        eDesc.opaque = registry->HasComponent<OpaqueTag>(entity);
-        eDesc.transparent = registry->HasComponent<TransparentTag>(entity);
+        // 标签组件：`OpaqueTag` / `TransparentTag` 已退役（桶路由 = RenderSlot.shaderType），
+        //   `EntityDesc` 也不再携带 `opaque` / `transparent` 字段 —— 导出时不再回写
 
         // Relationships（导出关系数据）
         auto *relComp = registry->TryGetComponent<RelationshipComponent>(entity);
@@ -1073,20 +785,9 @@ Resource::SceneDescription SceneEditor::ExportToDescription() const {
         }
         if (!pre.instances.empty()) {
             pre.nonUniformScale = anyNonUniform;
-            desc.sceneEnvironment.precomputed = std::move(pre);
+            desc.precomputed = std::move(pre);
         }
     }
-
-    return desc;
-}
-
-Resource::SceneDescription SceneEditor::GetDefaultSceneDescription() {
-    Resource::SceneDescription desc;
-    desc.version = 1;
-    desc.metadata.name = "EditorDefault";
-    desc.metadata.description = "Editor default scene (无背景数据；背景由编辑器采样填默认值)";
-    desc.baseURL = "Content";
-    desc.sceneEnvironment.ambient.ambientLight = {0.25f, 0.25f, 0.35f, 1.0f};
 
     return desc;
 }
@@ -1136,7 +837,7 @@ void SceneEditor::ResetCameraToDefault() {
 // 场景构造完成处理
 // ========================================================================
 
-void SceneEditor::OnSceneConstructReady(const Scene::SceneConstructData &sceneData) {
+void SceneEditor::OnSceneConstructReady(const Construct::SceneConstructData &sceneData) {
     if (!m_sceneMgr)
         return;
 
@@ -1156,21 +857,23 @@ void SceneEditor::OnSceneConstructReady(const Scene::SceneConstructData &sceneDa
     // 捕获当前场景切换序列号，用于检测过期回调
     uint64_t captureSwitchId = m_sceneSwitchId;
 
-    // 按文件路径匹配 Tab（而非活跃下标或 sceneName，避免过期回调写入错误 Tab）
+    // 按**归属会话 id** 匹配 Tab（过期回调不再靠路径猜测；产物身份字段是权威来源）
     //   T2（2026-12-04）：Tab 列表 = 会话表派生（sceneId 升序）
     const auto scenes = SceneSessions();
     size_t tabIndex = SIZE_MAX;
-    for (size_t i = 0; i < scenes.size(); i++) {
-        if (!sceneData.sceneFilePath.empty() && std::filesystem::path(scenes[i]->path).lexically_normal() ==
-                                                    std::filesystem::path(sceneData.sceneFilePath).lexically_normal()) {
-            tabIndex = i;
-            break;
+    if (sceneData.id.ownerSessionId != 0) {
+        for (size_t i = 0; i < scenes.size(); i++) {
+            if (scenes[i]->id == sceneData.id.ownerSessionId) {
+                tabIndex = i;
+                break;
+            }
         }
     }
 
     if (tabIndex == SIZE_MAX) {
-        m_context->Logging->Warn("[SceneConstruct] No matching tab for scene='{}' (path='{}'), discarding {} entities",
-                                 sceneData.sceneName, sceneData.sceneFilePath, sceneData.entities.size());
+        m_context->Logging->Warn("[SceneConstruct] No matching tab for scene='{}' (ownerSession={}), discarding {} "
+                                 "entities",
+                                 sceneData.id.name, sceneData.id.ownerSessionId, sceneData.entities.size());
         return;
     }
 
@@ -1181,17 +884,27 @@ void SceneEditor::OnSceneConstructReady(const Scene::SceneConstructData &sceneDa
     //   场景 Tab 从 P2a 起各有自己的 World；异步加载期间用户切 Tab 时不能再用"当前绑定的那个"，
     //   否则实体会建进别人的 World。解析不到（旧数据 / 无会话）时回退"当前绑定"。
     auto *registry = m_sceneMgr->GetRegistry();
-    if (sceneData.ownerSessionId != 0 && m_docMgr) {
-        if (const auto *targetSession = m_docMgr->Find(sceneData.ownerSessionId)) {
-            if (targetSession->sceneMgr && targetSession->sceneMgr->GetRegistry())
-                registry = targetSession->sceneMgr->GetRegistry();
+    // 目标场景管理器（2026-12-05 Step 0）：环境数据块要落到**目标会话**的管理器上，
+    //   而不是"当前绑定的那个"（异步加载期间用户切 Tab 的经典错位）。
+    DX12Engine::World::WorldController *targetSceneMgr = m_sceneMgr;
+    if (sceneData.id.ownerSessionId != 0 && m_docMgr) {
+        if (const auto *targetSession = m_docMgr->Find(sceneData.id.ownerSessionId)) {
+            if (targetSession->world) {
+                registry = targetSession->world->GetRegistry();
+                // 目标会话：把单例临时绑到它的 World+环境（异步跨会话也不写错世界）
+                targetSceneMgr = &DX12Engine::World::WorldController::GetInstance();
+                targetSceneMgr->SetWorld(targetSession->world.get(), targetSession->environment);
+            }
         }
     }
     if (!registry) {
         m_context->Logging->Error("[SceneConstruct] Active registry is null for scene='{}', discarding",
-                                  sceneData.sceneName);
+                                  sceneData.id.name);
         return;
     }
+
+    // 2026-12-06：场景产物的环境由编排器经 SharedDataStore 交付（`SceneConstructData` 不含环境字段），
+    //   这里不再写会话环境；Tab 切换路径（ApplyTabState）负责把会话环境注入单例。
 
     // 2026-08-17：桶分层回调触发点已删除（SetOnSceneConstructReadyCallback 随桶分层移除——
     // 构建器 SetBucketBaseOffset 已清理，renderers 材质数组不再用于 base offset 计算）
@@ -1202,66 +915,27 @@ void SceneEditor::OnSceneConstructReady(const Scene::SceneConstructData &sceneDa
     //
     // 注意：光源必须在此 ApplyTabState（含 LightManager::Clear）之前捕获，
     //       否则 LightManager 被清空后 snap.lightDescs 将捕获到空列表
-    {
-        // 预先捕获当前 LightManager 中的光源到快照
-        auto &lm = DX12Engine::Renderer::LightManager::GetInstance();
-        auto &snap_pre = SceneSnapshotAt(tabIndex);
-        snap_pre.lightDescs.clear();
-        auto captureLights = [&](DX12Engine::Renderer::LightType type) {
-            uint32_t count = lm.GetLightCount(type);
-            for (uint32_t i = 0; i < count; ++i) {
-                auto *light = lm.GetLight(type, i);
-                if (!light)
-                    continue;
-                DX12Engine::Resource::LightDesc ld;
-                switch (type) {
-                case DX12Engine::Renderer::LightType::Directional:
-                    ld.type = "directional";
-                    break;
-                case DX12Engine::Renderer::LightType::Point:
-                    ld.type = "point";
-                    break;
-                case DX12Engine::Renderer::LightType::Spot:
-                    ld.type = "spot";
-                    break;
-                }
-                ld.color = {light->Strength.x, light->Strength.y, light->Strength.z};
-                ld.intensity = light->Strength.w;
-                ld.range = light->Range;
-                ld.falloffStart = light->FalloffStart;
-                ld.falloffEnd = light->FalloffEnd;
-                ld.spotPower = light->SpotPower;
-                ld.castsShadow = light->CastShadow;
-                ld.shadowBias = light->ShadowBias;
-                snap_pre.lightDescs.push_back(std::move(ld));
-            }
-        };
-        captureLights(DX12Engine::Renderer::LightType::Directional);
-        captureLights(DX12Engine::Renderer::LightType::Point);
-        captureLights(DX12Engine::Renderer::LightType::Spot);
-    }
+    // 光源不再单独缓存：`ApplyTabState` 直接从产物 `data.entities[].components.light` 重建
+    //   （2026-12-06 清理旧快照：`snap.lightDescs` 已删除）
     ApplyTabState(ActiveSceneIndex());
 
     SceneSnapshot &snap = SceneSnapshotAt(tabIndex);
 
     // 缓存场景环境数据（天空盒、环境光）
-    if (sceneData.skybox.has_value())
-        snap.skybox = *sceneData.skybox;
-    if (sceneData.environment.has_value())
-        snap.environment = *sceneData.environment;
+    // 2026-12-06：产物不再携带环境/天空盒副本 —— 环境真相在**会话**（`EditorSession::environment`）
+    const auto *ownerSession =
+        (m_docMgr && sceneData.id.ownerSessionId != 0) ? m_docMgr->Find(sceneData.id.ownerSessionId) : nullptr;
+    const DX12Engine::World::WorldEnvironmentData sessionEnv =
+        ownerSession ? ownerSession->environment : DX12Engine::World::MakeDefaultEnvironment();
 
-    // 场景级环境参数（2026-12-03 B1 快照补全）：加载时缓存，切换 Tab 时用于恢复
-    snap.fog = sceneData.sceneEnvironment.fog;
-    snap.weather = sceneData.sceneEnvironment.weather;
-    snap.hdr = sceneData.sceneEnvironment.hdr;
+    // 环境（含天空盒）真相在会话 `environment`；这里只留"有没有"的判定位
+    //   （2026-12-06 清理旧快照：skybox / environment / fog / weather / hdr 与两个天空盒句柄字段已删除）
+    snap.hasEnvironment = sessionEnv.HasAmbient();
+    snap.hasSkybox = sessionEnv.HasSkybox();
 
-    // 缓存天空盒 GPU 句柄（Tab 切换时重建天空盒用）
-    if (sceneData.skyboxTextureHandle.IsValid())
-        snap.skyboxTextureHandle = sceneData.skyboxTextureHandle;
-    if (sceneData.skyboxGeometryHandle.IsValid())
-        snap.skyboxGeometryHandle = sceneData.skyboxGeometryHandle;
-
-    // 缓存 GPU 资源映射
+    // 产物 = 文档数据真相（entities / blockConfig / worldConfig 都在 data 里）
+    snap.data = sceneData;
+    // 运行时句柄镜像（仅内存；跨会话失效）
     snap.geoMap = sceneData.geoMap;
     snap.matMap = sceneData.matMap;
 
@@ -1270,47 +944,47 @@ void SceneEditor::OnSceneConstructReady(const Scene::SceneConstructData &sceneDa
     if (m_pendingSceneDesc) {
         snap.dependencies = m_pendingSceneDesc->dependencies;
         snap.materials = m_pendingSceneDesc->materials;
-        snap.baseURL = m_pendingSceneDesc->baseURL;
+        snap.baseURL = m_pendingSceneDesc->metadata.baseURL;
         m_pendingSceneDesc.reset(); // 已被消费
     }
-    // 缓存块划分配置（加载时推导/JSON 显式配置；ExportToDescription 保存时固化，下次加载零重算）
-    snap.blockConfig = sceneData.blockConfig;
-    // 缓存空间索引世界范围（加载时推导/JSON 显式配置；ExportToDescription 保存时固化，
-    // Octree 初始化消费——见 S1_SpatialCulling.md §7.5）
-    snap.worldConfig = sceneData.worldConfig;
+    // 块划分 / 世界范围配置：随产物 `data` 一起保存（2026-12-06 不再在会话状态里另存副本）
 
     // 日志：快照填充前状态
     m_context->Logging->Info("[SceneConstruct] Populating snapshot for tab='{}' (idx={}, sceneId={}): "
                              "skybox={}, env={}, geoMap={}, matMap={}",
-                             scenes[tabIndex]->displayName, tabIndex, scenes[tabIndex]->sceneId,
-                             sceneData.skybox.has_value(), sceneData.environment.has_value(), sceneData.geoMap.size(),
+                             sceneData.id.name, scenes[tabIndex]->displayName, tabIndex, scenes[tabIndex]->sceneId,
+                             sessionEnv.skyboxProvided, sessionEnv.HasAmbient(), sceneData.geoMap.size(),
                              sceneData.matMap.size());
 
     // 创建实体
+    // 实体句柄列表每次重建（描述随产物 `data.entities` 一并持有，2026-12-06 不再另存 entityDescs）
     snap.entities.clear();
-    snap.entityDescs.clear();
     uint32_t constructed = 0;
 
     for (const auto &eDesc : sceneData.entities) {
-        // Step 1: 创建空实体
+        // Step 1: 创建实体（CORE 装配器：名称 + 持久化 ID）
         //   **必须建在目标场景自己的 Registry 上**（2026-12-03 修复 ECS invalid entry 弹窗）：
-        //   此前用 m_sceneMgr->CreateEntity() 建在"当前活跃"World，随后却往 registry（目标 World）
-        //   上加组件 —— 已开一个场景再加载第二个场景时两者不是同一个 Registry，
-        //   底层 ECS 直接判定实体不属于该表 → 弹窗。
-        const ECS::Entity newEntity = registry->CreateEntity();
+        //   已开一个场景再加载第二个场景时两者不是同一个 Registry → 底层 ECS 判定实体不属于该表。
+        const std::string entityName = eDesc.name.empty() ? "Entity" : eDesc.name;
+        const ECS::Entity newEntity =
+            DX12Engine::Construct::CreateEntityWithName(*registry, entityName, eDesc.persistentId);
         const uint64_t handle = static_cast<uint64_t>(newEntity);
         auto entity = newEntity;
 
-        // Step 2: 生成器创建组件（装配实现定义在本编辑器内）
-        ConstructEntity(entity, eDesc, sceneData.geoMap, sceneData.matMap, sceneData.sceneEnvironment, registry,
-                        m_context);
+        // Step 2: 资产派生组件（CORE 装配器唯一实现：变换 / 网格+渲染槽 / 关系）
+        DX12Engine::Construct::WriteTransform(*registry, entity, eDesc.transform ? &*eDesc.transform : nullptr);
+        DX12Engine::Construct::WriteEntityAsset(*registry, entity, eDesc, sceneData.geoMap, sceneData.matMap, m_context,
+                                                entityName);
+        DX12Engine::Construct::WriteRelationships(*registry, entity, eDesc.relationships);
+
+        // Step 3: 编辑器特化（静态/剔除、蒙皮路径解析、灯/相机/探针/物理/水/公告牌、标签）
+        ConstructEntityExtras(entity, eDesc, sceneData.geoMap, sceneData.matMap, sceneData, registry, m_context);
 
         // 缓存 EntityDesc（用于编辑器导出）
         m_entityDescs[handle] = eDesc;
 
-        // 记录到当前 Tab 的快照
+        // 记录到当前 Tab 的快照（实体句柄列表；描述已在 `data.entities`）
         snap.entities.push_back(handle);
-        snap.entityDescs.push_back(eDesc);
 
         constructed++;
     }
@@ -1458,14 +1132,14 @@ void SceneEditor::OnSceneConstructReady(const Scene::SceneConstructData &sceneDa
     // FrameSync 扁平化（SetFlatInstances → "Instance" 段）驱动，L2b 资源改为首次 SetFlatInstances
     // 实例数就绪后惰性创建（Editor.cpp FrameSync 回调内）。
 
-    m_context->Logging->Info("[SceneConstruct] Scene '{}' constructed: {} entities (switchId={})", sceneData.sceneName,
+    m_context->Logging->Info("[SceneConstruct] Scene '{}' constructed: {} entities (switchId={})", sceneData.id.name,
                              constructed, captureSwitchId);
 
     // 检测是否为过期回调（用户已切换到另一个场景）
     if (m_sceneSwitchId != captureSwitchId) {
         m_context->Logging->Warn(
             "[SceneEditor] Stale scene construct detected for '{}' (switchId {} != {}), discarding {} entities",
-            sceneData.sceneName, captureSwitchId, m_sceneSwitchId, constructed);
+            sceneData.id.name, captureSwitchId, m_sceneSwitchId, constructed);
         // 释放本次刚创建的实体，避免污染目标场景。
         //   **只动目标 Registry**：绝不能用 m_sceneMgr->RemoveAllEntities()——
         //   每场景独立 World 之后，活跃场景与目标场景不是同一张实体表，那样会把用户正在看的场景清空。
@@ -1491,6 +1165,15 @@ void SceneEditor::OnSceneConstructReady(const Scene::SceneConstructData &sceneDa
     if (m_context)
         CullingLayer::CullingLayer::GetInstance().SpatialIndex().MarkDirty();
 
+    // [2026-12-06 修复] **桶缓存置脏**：装配已改用 CORE 装配器（`AssemblerCommon` 直接写 ECS），
+    //   不再经旧 `SceneManager::CreateEntity` 转发 —— 而那个转发里原本带 `MarkDirty()`。
+    //   少了这一步的后果：`IsDirty()` 恒 false → `Rebuild` 不跑 → `m_slotTable` / `m_blockExpanded`
+    //   恒空（唯一一次置脏发生在**激活**时，早于实体构建，Rebuild 拿到的是空 registry）
+    //   → `Dispatch` 对块实体展开为空 → 桶恒空 → opaque/阴影零命令，实体不可见。
+    //   与上面空间索引的 MarkDirty 同点位：实体与块都已建完（数据源就绪）。
+    if (m_context && m_context->RenderSlotCache)
+        m_context->RenderSlotCache->MarkDirty();
+
     // [状态注记] 2026-12-05 的"延迟激活"已**回退**：加载完成**不激活、不切 Tab**，
     //   因此这里恢复的是**当前活跃 Tab** 的状态（不是刚加载完的那个；用户点它时才切换过去）。
     // 应用当前 Tab 的完整状态到全局管理器（天空盒、环境光等）
@@ -1503,16 +1186,16 @@ void SceneEditor::OnSceneConstructReady(const Scene::SceneConstructData &sceneDa
     m_isLoading = false;
 
     // 打开状态（S2）：场景构建完成 → 会话落 Ready（陈旧产物已在上方 return，不会误置）
-    if (auto *s = m_docMgr ? m_docMgr->FindMutable(sceneData.ownerSessionId) : nullptr) {
+    if (auto *s = m_docMgr ? m_docMgr->FindMutable(sceneData.id.ownerSessionId) : nullptr) {
         s->loading = false;
         s->openState = EditorDocs::EditorSession::OpenState::Ready;
     }
 
     // 日志：场景构造完成后的最终状态
-    auto &cam = DX12Engine::Renderer::CameraManager::GetInstance().GetMainCamera();
+    auto &cam = DX12Engine::World::CameraManager::GetInstance().GetMainCamera();
     m_context->Logging->Info("[SceneConstruct] Completed scene='{}': {} entities, "
                              "camera({:.1f},{:.1f},{:.1f}), openTabs={}",
-                             sceneData.sceneName, constructed, cam.Position.x, cam.Position.y, cam.Position.z,
+                             sceneData.id.name, constructed, cam.Position.x, cam.Position.y, cam.Position.z,
                              scenes.size());
 }
 
@@ -1550,14 +1233,20 @@ void SceneEditor::DestroySceneWorld(uint64_t sceneId) {
     //   nullptr 会立刻变成空指针访问。只有在已无其它场景时才置空。
     if (m_sceneMgr && m_sceneMgr->GetWorld() == it->second.get()) {
         DX12Engine::ECS::World *fallback = nullptr;
+        DX12Engine::World::WorldEnvironmentData fallbackEnv = DX12Engine::World::MakeDefaultEnvironment();
         const auto scenes = SceneSessions();
         const size_t activeIndex = ActiveSceneIndex();
         if (activeIndex < scenes.size()) {
             const uint64_t activeSceneId = scenes[activeIndex]->sceneId;
-            if (activeSceneId != sceneId)
+            if (activeSceneId != sceneId) {
                 fallback = EnsureWorldForScene(activeSceneId);
+                if (m_docMgr) {
+                    if (const auto *fallbackSession = m_docMgr->Find(scenes[activeIndex]->id))
+                        fallbackEnv = fallbackSession->environment;
+                }
+            }
         }
-        m_sceneMgr->SetWorld(fallback);
+        m_sceneMgr->SetWorld(fallback, fallbackEnv);
     }
     it->second->Shutdown();
     m_sceneWorlds.erase(it);
@@ -1589,19 +1278,17 @@ void SceneEditor::ApplyTabState(size_t index) {
     // ── P2b（2026-12-04）：场景 Tab 激活 = 绑定**本 Tab 会话自己的** SceneManager ──
     //   每个场景 Tab 从 P2a 起拥有独立 World；切 Tab 就是把编辑器与全局指针换到那个会话的实例。
     //   找不到会话（旧 Tab / 尚未建）时回退默认实例，保证不会绑空（全局指针被 33 处每帧读取）。
-    DX12Engine::Scene::SceneManager *tabMgr = nullptr;
+    DX12Engine::World::WorldController *tabMgr = &DX12Engine::World::WorldController::GetInstance();
     const auto sessions = SceneSessions();
     if (m_docMgr && index < sessions.size()) {
-        if (const auto *session = m_docMgr->Find(sessions[index]->id))
-            tabMgr = session->sceneMgr.get();
+        if (const auto *session = m_docMgr->Find(sessions[index]->id)) {
+            if (session->world)
+                tabMgr->SetWorld(session->world.get(), session->environment); // 数据驱动：环境跟着会话
+        }
     }
-    if (!tabMgr)
-        tabMgr = m_defaultSceneManager;
-    if (tabMgr) {
-        if (m_context)
-            m_context->SceneMgr = tabMgr;
-        SetSceneManager(tabMgr);
-    }
+    if (m_context)
+        m_context->SceneMgr = tabMgr;
+    SetSceneManager(tabMgr);
 
     if (!m_sceneMgr)
         return;
@@ -1610,52 +1297,45 @@ void SceneEditor::ApplyTabState(size_t index) {
 
     const SceneSnapshot &snap = SceneSnapshotAt(index);
 
-    // 0. 写回旧 Tab 的场景级环境参数（2026-12-03 B1）：
-    //    全局雾/天气/HDR 管理器始终代表**当前活跃 Tab** 的现场，切换前必须把现场存回旧 Tab 快照，
-    //    否则"A 的雾/天气/HDR 会串到 B"，且保存 B 时会把 A 的值写进 B 的文件（静默写坏存档）。
+    // 0. 切走前：把**当前服务现场**捕获回旧 Tab 会话的数据块
+    //    服务只是缓存，`SceneEnvironment`（会话数据）才是真相 → 捕获后旧 Tab 的家底不会丢
     const size_t activeIndex = ActiveSceneIndex();
-    if (activeIndex < sessions.size() && activeIndex != index && m_context) {
-        auto &prevSnap = SceneSnapshotAt(activeIndex);
-        CaptureSceneEnv(m_context->DeviceContext, prevSnap.fog, prevSnap.weather, prevSnap.hdr);
-    }
-
-    // 0b/0c 回退（2026-12-03）：每场景独立 World 的"重绑 World + 清空 ECS 派生缓存"已撤下——
-    //   单 World 模式下实体跨 Tab 常驻、靠 sceneId 过滤，缓存无需在切换时整体失效。
-    //   保留 B1 的场景级环境参数写回/恢复（上一段 CaptureSceneEnv / 下方 ApplySceneEnv）。
-
-    // 1. Clear 全局管理器状态
-    Renderer::SkyboxManager::GetInstance().ClearSkybox();
-    Renderer::LightManager::GetInstance().Clear();
-    m_sceneMgr->SetSkybox({});
-    m_sceneMgr->SetEnvironment({});
-    Renderer::Environment::EnvironmentLayer::Get().Water().SetEnvironmentMap({});
-
-    // 2. Rebuild 全局管理器状态
-    m_sceneMgr->SetSkybox(snap.skybox);
-    m_sceneMgr->SetEnvironment(snap.environment);
-
-    // 2b. 场景级环境参数（2026-12-03 B1）：雾 / 天气 / HDR 与光源同款 Clear→Rebuild
-    if (m_context)
-        ApplySceneEnv(m_context->DeviceContext, snap.fog, snap.weather, snap.hdr);
-
-    if (snap.skyboxTextureHandle.IsValid() && snap.skyboxGeometryHandle.IsValid()) {
-        Renderer::SkyboxManager::GetInstance().SetSkybox(snap.skyboxTextureHandle, snap.skyboxGeometryHandle);
-
-        // 将环境贴图注入 WaterManager
-        auto cubeSRV = Renderer::SkyboxManager::GetInstance().GetCubeSRV();
-        if (cubeSRV.ptr != 0) {
-            Renderer::Environment::EnvironmentLayer::Get().Water().SetEnvironmentMap(cubeSRV);
+    if (activeIndex < sessions.size() && activeIndex != index && m_context && m_docMgr) {
+        if (auto *prevSession = m_docMgr->FindMutable(sessions[activeIndex]->id)) {
+            // 服务是缓存、会话数据是真相 → 切走前把现场捕获回旧会话的环境块
+            DX12Engine::World::CaptureEnvironmentFromServices(prevSession->environment);
         }
     }
 
-    // 3. Rebuild 光源（从快照 lightDescs 重建，供首帧使用；后续由 Editor 的 Immediate
+    // 1. 环境真相在会话：目标 Tab 的环境块就是它的会话数据
+    //    （2026-12-06 清理旧快照：snap.environment / snap.skybox / 两个天空盒句柄字段已删除）
+    DX12Engine::World::WorldEnvironmentData targetEnv = DX12Engine::World::MakeDefaultEnvironment();
+    if (m_docMgr && index < sessions.size()) {
+        if (const auto *targetSession = m_docMgr->Find(sessions[index]->id))
+            targetEnv = targetSession->environment;
+    }
+    if (m_docMgr && index < sessions.size()) {
+        if (auto *targetSession = m_docMgr->FindMutable(sessions[index]->id))
+            targetSession->environment = targetEnv; // 会话数据 = 真相
+    }
+    m_sceneMgr->SetEnvironment(targetEnv); // 数据 → 服务（参数 + 天空盒一次下发）
+
+    // 2. 光源是「每 World 收集」的运行态缓存 → 换 Tab 必须清（这不是环境参数重置）
+    DX12Engine::World::LightManager::GetInstance().Clear();
+
+    // 3. 应用数据 → 服务（2026-12-05 Step 1 唯一入口）
+    //    取代旧的「ClearSkybox + SetSkybox({}) + SetEnvironment({}) + Water 清贴图 + ApplySceneEnv」序列：
+    //    数据里是什么，服务就被覆盖成什么（幂等），因此不需要"先清空再重建"。
+    // 3. 应用数据 → 服务已由上面的 `SetEnvironment` 完成（幂等，无需先清空再重建）
+
+    // 4. Rebuild 光源（从快照 lightDescs 重建，供首帧使用；后续由 Editor 的 Immediate
     //    回调通过 ECS view + LightManager API 每帧同步更新）
     // 2026-08-13 用户定案（参考 UE/Unity）：光源方向 = Transform.rotation 单一方向源——
     // 快照重建从场景光源实体（entityDescs）的 transform.rotation 计算方向
     // （XMVector3Rotate(forward=(0,0,1), quat)，对齐 Editor.cpp:621-627 主路径），
     // 不另立 direction 字段（避免光源旋转与投射方向两码事）
     std::vector<DirectX::XMFLOAT4> entityLightDirs;
-    for (const auto &eDesc : snap.entityDescs) {
+    for (const auto &eDesc : snap.data.entities) {
         if (!eDesc.light.has_value())
             continue;
         DirectX::XMFLOAT4 dir(0.0f, -1.0f, 0.0f, 0.0f);
@@ -1668,8 +1348,13 @@ void SceneEditor::ApplyTabState(size_t index) {
         entityLightDirs.push_back(dir);
     }
     uint32_t dirIdx = 0;
-    for (const auto &ld : snap.lightDescs) {
-        DX12Engine::Renderer::Light light = {};
+    size_t lightCount = 0;
+    for (const auto &eDesc : snap.data.entities) {
+        if (!eDesc.light.has_value())
+            continue;
+        const auto &ld = *eDesc.light;
+        ++lightCount;
+        DX12Engine::World::Light light = {};
         light.Strength = {ld.color.size() >= 3 ? ld.color[0] : 1.0f, ld.color.size() >= 3 ? ld.color[1] : 1.0f,
                           ld.color.size() >= 3 ? ld.color[2] : 1.0f, ld.intensity};
         light.Range = ld.range.value_or(light.Range);
@@ -1684,35 +1369,36 @@ void SceneEditor::ApplyTabState(size_t index) {
             light.Direction = (dirIdx < entityLightDirs.size()) ? entityLightDirs[dirIdx]
                                                                 : DirectX::XMFLOAT4(0.0f, -1.0f, 0.0f, 0.0f);
             ++dirIdx;
-            DX12Engine::Renderer::LightManager::GetInstance().SetDirectionalLight(light, 0);
+            DX12Engine::World::LightManager::GetInstance().SetDirectionalLight(light, 0);
         } else if (ld.type == "point") {
             light.Type = 1.0f;
-            DX12Engine::Renderer::LightManager::GetInstance().AddPointLight(light);
+            DX12Engine::World::LightManager::GetInstance().AddPointLight(light);
         } else if (ld.type == "spot") {
             light.Type = 2.0f;
             light.Direction = (dirIdx < entityLightDirs.size()) ? entityLightDirs[dirIdx]
                                                                 : DirectX::XMFLOAT4(0.0f, -1.0f, 0.0f, 0.0f);
             ++dirIdx;
-            DX12Engine::Renderer::LightManager::GetInstance().AddSpotLight(light);
+            DX12Engine::World::LightManager::GetInstance().AddSpotLight(light);
         }
     }
     // 环境光从场景环境恢复
     {
-        const auto &env = snap.environment;
+        const auto &env = targetEnv;
         if (!env.ambientLight.empty()) {
-            DX12Engine::Renderer::LightManager::GetInstance().SetAmbientLight(
+            DX12Engine::World::LightManager::GetInstance().SetAmbientLight(
                 {env.ambientLight[0], env.ambientLight[1], env.ambientLight[2], env.ambientLight[3]});
         }
     }
 
     m_context->Logging->Info("[ApplyTabState] Completed [{}]: skybox={}, env={}, entities={}, lights={}", index,
-                             snap.HasSkybox(), snap.HasEnvironment(), snap.entities.size(), snap.lightDescs.size());
+                             snap.HasSkybox(), snap.HasEnvironment(), snap.entities.size(), lightCount);
 }
 
 // ========================================================================
 // SceneSnapshot 序列化 —— [P1 已迁出 2026-12-04]
-//   实现已搬到 `Core/EditorSnapshot.cpp`：类型提为公共 `EditorSnapshot`，本类内用
-//   `using SceneSnapshot = EditorSnapshot;` 别名保持调用点不变；旧实现已删除
+//   2026-12-06：旧快照序列化（`.snapshot.json`）已整体退役 —— 会话状态改为分层 `SceneSessionData`，
+//   序列化只走资产层（`SceneLoader` / 产物 ↔ `SceneDescription` 双向）；本类内用
+//   `using SceneSnapshot = EditorDocs::SceneSessionData;` 别名保持调用点不变。
 //   （原写法带 `SceneEditor::SceneSnapshot::` 限定，与新版重复定义）。
 // ========================================================================
 
@@ -1720,31 +1406,20 @@ void SceneEditor::ApplyTabState(size_t index) {
 // 快照保存/恢复（替代旧 EditorStateFile 方法）
 // ========================================================================
 
-void SceneEditor::SaveCurrentSnapshotToDisk() {
-    const size_t activeIndex = ActiveSceneIndex();
-    if (m_cacheRoot.empty() || GetActiveScenePath().empty() || activeIndex >= SceneSessions().size())
+void SceneEditor::CaptureCurrentViewState() {
+    // 2026-12-06：快照磁盘缓存退役 —— 只在内存里捕获当前相机/选中（供本次会话内切 Tab 恢复）
+    if (!HasActiveSceneIndex())
         return;
+    SceneSnapshot &snap = SceneSnapshotAt(ActiveSceneIndex());
 
-    SceneSnapshot &snap = SceneSnapshotAt(activeIndex);
-
-    // 从 CameraManager 读取当前相机状态写入快照
-    auto &camera = DX12Engine::Renderer::CameraManager::GetInstance().GetMainCamera();
+    // 从 CameraManager 读取当前相机状态写入视图状态
+    auto &camera = DX12Engine::World::CameraManager::GetInstance().GetMainCamera();
     snap.cameraPosition = camera.Position;
     snap.cameraForward = camera.Forward;
 
-    // 从回调获取当前选中实体的 persistentId 写入快照
+    // 从回调获取当前选中实体的 persistentId
     if (m_getSelectionCallback)
         snap.selectedEntity = m_getSelectionCallback();
-
-    // 写入磁盘
-    std::string cachePath =
-        (std::filesystem::path(m_cacheRoot) / GetActiveScenePath().filename().replace_extension(".snapshot.json"))
-            .string();
-    if (snap.SaveTo(cachePath)) {
-        m_context->Logging->Info("[SaveSnapshot] Wrote to '{}'", cachePath);
-    } else {
-        m_context->Logging->Warn("[SaveSnapshot] FAILED to write '{}'", cachePath);
-    }
 }
 
 void SceneEditor::RestoreSnapshotCamera(size_t index) {
@@ -1765,7 +1440,7 @@ void SceneEditor::RestoreSnapshotCamera(size_t index) {
         return;
     }
 
-    auto &camera = DX12Engine::Renderer::CameraManager::GetInstance().GetMainCamera();
+    auto &camera = DX12Engine::World::CameraManager::GetInstance().GetMainCamera();
     camera.Position = snap.cameraPosition;
     camera.Forward = snap.cameraForward;
 
@@ -1783,7 +1458,7 @@ void SceneEditor::RestoreSnapshotCamera(size_t index) {
     U = XMVector3Normalize(U);
     XMStoreFloat3(&camera.Up, U);
 
-    DX12Engine::Renderer::CameraManager::GetInstance().UpdateMainCamera();
+    DX12Engine::World::CameraManager::GetInstance().UpdateMainCamera();
 }
 
 // ========================================================================
@@ -1813,23 +1488,23 @@ std::vector<EditorDocs::EditorSession *> SceneEditor::SceneSessions() const {
     return sessions;
 }
 
-EditorSnapshot &SceneEditor::SceneSnapshotAt(size_t index) {
-    // 越界容错：返回静态空快照（保持"越界不崩"的语义 —— 调用点大多已自行做 size 检查）。
+EditorDocs::SceneSessionData &SceneEditor::SceneSnapshotAt(size_t index) {
+    // 越界容错：返回静态空状态（保持"越界不崩"的语义 —— 调用点大多已自行做 size 检查）。
     //   ⚠️ 这是**可写引用**：越界写会污染进程级共享静态实例（多线程下还是数据竞争）。
     //   约定：**写路径必须自己判边界**，或直接 `ActiveSceneSession()` 取会话的 `scene`；
     //   本重载只服务于"读+可能写"的既有调用点，新增写点请勿依赖它的容错。
-    static EditorSnapshot s_emptySnapshot;
+    static EditorDocs::SceneSessionData s_emptySessionState;
     const auto sessions = SceneSessions();
     if (index >= sessions.size())
-        return s_emptySnapshot;
+        return s_emptySessionState;
     return sessions[index]->scene;
 }
 
-const EditorSnapshot &SceneEditor::SceneSnapshotAt(size_t index) const {
-    static const EditorSnapshot s_emptySnapshot{};
+const EditorDocs::SceneSessionData &SceneEditor::SceneSnapshotAt(size_t index) const {
+    static const EditorDocs::SceneSessionData s_emptySessionState{};
     const auto sessions = SceneSessions();
     if (index >= sessions.size())
-        return s_emptySnapshot;
+        return s_emptySessionState;
     return sessions[index]->scene;
 }
 
@@ -1963,8 +1638,8 @@ void SceneEditor::ActivateSceneSession(uint64_t sessionId) {
     //   若只看它，从角色会话切回上一次活跃的那个场景 Tab 会被误判成"已在该 Tab 上" →
     //   直接 return，既不调 `Activate` 也不换内容，表现为"点场景 Tab 切不回去"。
     const EditorDocs::EditorSession *globalActive = m_docMgr ? m_docMgr->GetActive() : nullptr;
-    const bool alreadyActive = (sessionId == m_activeSessionId) &&
-                               (globalActive == nullptr || globalActive->id == sessionId);
+    const bool alreadyActive =
+        (sessionId == m_activeSessionId) && (globalActive == nullptr || globalActive->id == sessionId);
     if (alreadyActive)
         return; // 编辑器与宿主都已在它上面
 
@@ -1977,7 +1652,7 @@ void SceneEditor::ActivateSceneSession(uint64_t sessionId) {
         m_docMgr->Activate(sessionId);
 
     // 保存当前场景的编辑器状态到快照（此刻活跃会话 id 仍是旧值 → 存回旧 Tab）
-    SaveCurrentSnapshotToDisk();
+    CaptureCurrentViewState();
 
     // 更新活跃会话（不清除实体：实体各自住在所属会话的 World 里）
     m_activeSessionId = sessionId;
@@ -1986,19 +1661,9 @@ void SceneEditor::ActivateSceneSession(uint64_t sessionId) {
     // 如果目标 Tab 无快照，尝试从缓存加载或创建默认空快照
     // [T2c] 非法下标会落到 `SceneSnapshotAt` 的**可写**静态容错实例上 —— 写它会污染进程级共享实例，
     //   所以这里显式判非法后跳过（正常流程刚设过 m_activeSessionId，必为合法）。
+    // 2026-12-06：快照磁盘缓存退役 → 目标 Tab 的会话状态在内存里（相机/选中由 `CaptureCurrentViewState` 维护）
     if (!HasActiveSceneIndex())
         return;
-    SceneSnapshot &snap = SceneSnapshotAt(ActiveSceneIndex());
-    if (snap.entities.empty() && !snap.HasSkybox()) {
-        // 快照为空（默认构造），尝试从磁盘缓存加载
-        if (!tab->path.empty()) {
-            std::string cachePath = (std::filesystem::path(m_cacheRoot) /
-                                     std::filesystem::path(tab->path).filename().replace_extension(".snapshot.json"))
-                                        .string();
-            if (snap.LoadFrom(cachePath)) {
-            }
-        }
-    }
 
     // 应用新 Tab 的完整状态到全局管理器（Clear + Rebuild 天空盒、环境光等）
     ApplyTabState(ActiveSceneIndex());
@@ -2015,6 +1680,23 @@ void SceneEditor::ActivateSceneSession(uint64_t sessionId) {
     // 广播 Tab 切换事件
     Event::MessageDispatcher::GetInstance()->PostEvent(Event::TabSwitchedEvent::StaticTypeHash, 0, tab->sceneId,
                                                        Event::EventPriority::P2_Normal);
+}
+
+// 宿主激活同步（2026-12-06）：只记 `m_activeSessionId`，**不再**调 `Activate`（否则递归）。
+//   触发面 = `DocumentOpenService` 的"无活跃会话 → 自动激活"以及其它宿主侧直接 Activate 的路径。
+void SceneEditor::SyncActiveSessionFromHost(uint64_t sessionId) {
+    if (sessionId == 0) {
+        m_activeSessionId = 0; // 宿主解绑（活跃会话被销毁）
+        return;
+    }
+    const auto sessions = SceneSessions();
+    for (const auto *session : sessions) {
+        if (session && session->id == sessionId) {
+            m_activeSessionId = sessionId;
+            return;
+        }
+    }
+    // 非场景会话（角色 / 文本等）：场景侧记账保持不变（切回场景时仍指向原 Tab）
 }
 
 void SceneEditor::CloseTab(uint64_t sessionId) {
@@ -2035,28 +1717,19 @@ void SceneEditor::CloseTab(uint64_t sessionId) {
 
     m_context->Logging->Info("[SceneEditor] Closing tab: '{}' (path: {})", tab->displayName, tab->path);
 
-    // 保存被关闭 Tab 的快照到磁盘缓存（确保相机等状态持久化）
-    if (!m_cacheRoot.empty() && !tab->path.empty()) {
-        auto &snap = SceneSnapshotAt(index);
-        std::string cachePath = (std::filesystem::path(m_cacheRoot) /
-                                 std::filesystem::path(tab->path).filename().replace_extension(".snapshot.json"))
-                                    .string();
-        if (snap.SaveTo(cachePath)) {
-            m_context->Logging->Info("[CloseTab] Saved snapshot for '{}' to '{}'", tab->displayName, cachePath);
-        }
-    }
+    // 2026-12-06：关闭 Tab 不再写 `.snapshot.json`（快照缓存退役；视图状态随会话内存一并释放）
 
     // 如果关闭的是当前活跃 Tab，切换到上一个 Tab（实体已在 Registry 中，不清除）
     // [同源修复] "是否活跃"要按**全局活跃会话**判定：`m_activeSessionId` 只是场景侧记账，
     //   角色/预览会话活跃时它仍是旧场景 → 若只看它，关掉一个**后台**场景 Tab 会误触发"切到邻居"，
     //   把正在看的角色预览顶掉。
     const EditorDocs::EditorSession *closeGlobalActive = m_docMgr ? m_docMgr->GetActive() : nullptr;
-    const bool closingActiveTab = (sessionId == m_activeSessionId) &&
-                                  (closeGlobalActive == nullptr || closeGlobalActive->id == sessionId);
+    const bool closingActiveTab =
+        (sessionId == m_activeSessionId) && (closeGlobalActive == nullptr || closeGlobalActive->id == sessionId);
     if (closingActiveTab && scenes.size() > 1) {
         size_t newIndex = (index == 0) ? 1 : index - 1;
         // 保存当前场景的快照到磁盘
-        SaveCurrentSnapshotToDisk();
+        CaptureCurrentViewState();
         // 更新活跃 Tab（不清除实体：各 Tab 的实体住在自己的 World 里；标签过滤已退役）；T3：按会话 id 记账
         m_activeSessionId = scenes[newIndex]->id;
         // [T2b] 路径与脏标记由新活跃会话提供，不再写编辑器副本。
@@ -2069,7 +1742,7 @@ void SceneEditor::CloseTab(uint64_t sessionId) {
 
     // 从列表中移除 —— T2：Tab 即会话，关 Tab = 销毁会话。
     // P2a（2026-12-04）：每个 Tab 从 P2a 起拥有独立 World，关 Tab 必须释放，
-    //   否则 World/SceneManager 及其内部 RenderScene 会随 Tab 反复开合持续累积。
+    //   否则 World/SceneManager 会随 Tab 反复开合持续累积。
     //   若它正绑在全局指针上，DestroySession 会先回退默认再释放。
     const uint64_t closingSessionId = tab->id;
     if (closingSessionId != 0 && m_docMgr)
@@ -2086,22 +1759,33 @@ void SceneEditor::CloseTab(uint64_t sessionId) {
         //   被销毁会话的 World 已随会话释放，若仍绑着它，m_sceneMgr / 全局指针都会悬空
         //   （全局 `SceneMgr` 被 33 处消费者每帧读取）。
         m_activeSessionId = 0;
-        if (m_defaultSceneManager) {
+        {
+            auto &ctl = DX12Engine::World::WorldController::GetInstance();
             if (m_context)
-                m_context->SceneMgr = m_defaultSceneManager;
-            SetSceneManager(m_defaultSceneManager);
+                m_context->SceneMgr = &ctl;
+            SetSceneManager(&ctl);
+            ctl.SetWorld(nullptr, DX12Engine::World::MakeDefaultEnvironment());
         }
-        if (m_sceneMgr)
-            m_sceneMgr->RemoveAllEntities();
+        if (m_sceneMgr && m_sceneMgr->GetWorld()) {
+            m_sceneMgr->GetWorld()->RemoveAllEntities();
+            m_sceneMgr->NotifyWorldChanged();
+        }
         m_entityDescs.clear();
-        // 清除全局管理器状态
-        DX12Engine::Renderer::SkyboxManager::GetInstance().ClearSkybox();
-        m_sceneMgr->SetSkybox({});
-        m_sceneMgr->SetEnvironment({});
+        // 2026-12-05 Step 2：不再手工 Clear 全局管理器 —— 把数据块置为默认值后走统一入口，
+        //   服务被"应用空环境"覆盖（无天空盒数据 + 无效句柄 → 清天空盒 + 清水面环境贴图）。
+        m_sceneMgr->ResetEnvironmentToDefaults(); // 参数回到引擎默认（幂等下发）
+        {
+            // 天空盒必须显式清空：provided=true + 无效句柄 → 清天空盒 + 清水面环境贴图
+            DX12Engine::World::WorldEnvironmentData emptyEnv = DX12Engine::World::MakeDefaultEnvironment();
+            emptyEnv.skyboxProvided = true;
+            emptyEnv.skyboxTextureHandle = Resource::GpuResourceHandle::Invalid();
+            emptyEnv.skyboxGeometryHandle = Resource::GeometryHandle::Invalid();
+            DX12Engine::World::ApplyEnvironmentSkybox(emptyEnv);
+        }
         // [T2b] 无活跃会话时 GetActiveScenePath()/IsDirty() 自然返回空/未脏，无需清副本。
         m_context->Logging->Info("[SceneEditor] Last tab closed, back to empty state");
     }
-    // 如果关闭的是当前活跃 Tab 且已在 SwitchScene 中处理，无需额外操作
+    // 关闭活跃 Tab 的收尾（活跃绑定回退 + 邻居切换）已在上面的分支里完成，此处无需额外操作
 }
 
 // ========================================================================
@@ -2202,51 +1886,43 @@ std::optional<DX12Engine::Resource::WorldConfigDesc> SceneEditor::GetWorldConfig
     const size_t activeIndex = ActiveSceneIndex();
     if (activeIndex < SceneSessions().size()) {
         const auto &snap = SceneSnapshotAt(activeIndex);
-        if (snap.worldConfig && snap.worldConfig->IsConfigured())
-            return snap.worldConfig;
+        if (snap.data.worldConfig && snap.data.worldConfig->IsConfigured())
+            return snap.data.worldConfig;
     }
     return std::nullopt;
 }
 
 // ========================================================================
-// 装配实现（原 `Scene/SceneAssembler.cpp`，2026-12-05 并入本编辑器）
-//   装配是**消费者**的行为，实现直接定义在消费者处 —— 不再有独立的 xxxxAssembler。
+// 装配实现（2026-12-06 拆分：资产派生 → CORE `Renderer/World/Assembler`；本文件只保留编辑器特化）
+//   资产派生（名称/变换/网格+渲染槽/关系）由 `Construct::CreateEntityWithName` / `WriteTransform` /
+//   `WriteEntityAsset` / `WriteRelationships` 写入；本文件负责静态烘焙+剔除、蒙皮路径解析、
+//   灯/相机/探针/物理/水/公告牌、标签，以及 children 递归。
 //   注：函数体内仍有 `AssetManager::Load` 的同步加载（`.character` 复合资产展开），
 //       那是"迁就内部复合资产"的过渡形态；目前没有递归解析的需要，暂时保留调用。
 // ========================================================================
-void SceneEditor::ConstructEntity(DX12Engine::ECS::Entity entity, const DX12Engine::Resource::EntityDesc &eDesc,
-                                  const std::unordered_map<std::string, DX12Engine::Resource::GeometryHandle> &geoMap,
-                                  const std::unordered_map<std::string, DX12Engine::Resource::MaterialHandle> &matMap,
-                                  const DX12Engine::Resource::SceneEnvironment &sceneEnv,
-                                  DX12Engine::ECS::Registry *registry, DX12Engine::Boot::GameContext *context) {
+void SceneEditor::ConstructEntityExtras(
+    DX12Engine::ECS::Entity entity, const DX12Engine::Resource::EntityDesc &eDesc,
+    const std::unordered_map<std::string, DX12Engine::Resource::GeometryHandle> &geoMap,
+    const std::unordered_map<std::string, DX12Engine::Resource::MaterialHandle> &matMap,
+    const DX12Engine::Construct::SceneConstructData &sceneData, DX12Engine::ECS::Registry *registry,
+    DX12Engine::Boot::GameContext *context) {
     // 装配实现内大量使用 Resource / Renderer 的非限定名 —— 只在函数体内引入，避免污染整个文件。
     using namespace DX12Engine::Resource;
     using namespace DX12Engine::Renderer;
+    using namespace DX12Engine::World; // 环境/场景管理器已迁入 World
 
     // 2026-12-05 解析下沉：`EntityDesc` 里的引用已由 `SceneLoader` 归一化为**虚拟绝对路径**，
     //   装配层不做任何目录处理；同步 loader 在各自入口统一转物理。
     auto *log = context->Logging;
-    auto *geoMgr = context->GeometryResourceManager;
+    // 几何管理器不再由本函数使用（网格写入已下沉 CORE `WriteEntityAsset`）
 
-    // 0. NameComponent — 名称与持久化 ID
-    {
-        ECS::NameComponent nameComp;
-        // 优先从 JSON 恢复 persistentId（关系引用的 targetId 基于此匹配）
-        // 无 JSON ID 时（如编辑器新建实体），由 NextPersistentId 分配
-        if (!eDesc.persistentId.empty()) {
-            nameComp.persistentId = std::stoull(eDesc.persistentId, nullptr, 16);
-        } else {
-            nameComp.persistentId = ECS::NextPersistentId();
-        }
-        nameComp.name = eDesc.name.empty() ? "Entity" : eDesc.name;
-        registry->AddComponent<ECS::NameComponent>(entity, std::move(nameComp));
-    }
+    // 0. 名称/持久化 ID 由调用方经 CORE `CreateEntityWithName` 写入 —— 此处不再重复 emplace
 
     // 0a. StaticComponent — 静态实体持久化（v2 方案，见 StaticEntityPersistentBuffer.md）
     //     加载时按 persistentId 从 precomputed 取回烘焙矩阵（基准值，仅首次加载消费）；
     //     运行时依赖 worldDirty / 缓存矩阵 / 持久缓冲地址（Step3 填充）
     {
-        const auto &env = sceneEnv;
+        const auto &env = sceneData;
         const Resource::PrecomputedStaticData *pre = env.precomputed ? &*env.precomputed : nullptr;
         bool isStatic = false;
         ECS::StaticComponent sc;
@@ -2282,107 +1958,9 @@ void SceneEditor::ConstructEntity(DX12Engine::ECS::Entity entity, const DX12Engi
             registry->AddComponent<ECS::StaticComponent>(entity, std::move(sc));
     }
 
-    // 1. Transform
-    if (eDesc.transform) {
-        const auto &t = *eDesc.transform;
-        DirectX::XMFLOAT3 pos(t.position[0], t.position[1], t.position[2]);
-        DirectX::XMFLOAT4 rot(
-            t.rotation.size() >= 4 ? t.rotation[0] : 0.0f, t.rotation.size() >= 4 ? t.rotation[1] : 0.0f,
-            t.rotation.size() >= 4 ? t.rotation[2] : 0.0f, t.rotation.size() >= 4 ? t.rotation[3] : 1.0f);
-        DirectX::XMFLOAT3 scl(t.scale[0], t.scale[1], t.scale[2]);
-        // 剔除距离（MPD @CullFar，承载于变换组件；缩放联动见 TransformComponent::GetEffectiveCullDistance）
-        registry->AddComponent<ECS::TransformComponent>(entity, pos, rot, scl, t.cullDistance);
-    }
+    // 1. Transform 由 CORE `WriteTransform` 写入（含剔除距离）—— 此处不再重复 emplace
 
-    // 2. Mesh
-    if (eDesc.mesh) {
-        const auto &m = *eDesc.mesh;
-        auto it = geoMap.find(m.geometry);
-        if (it != geoMap.end() && it->second.IsValid()) {
-            GeometryHandle geoHandle = it->second;
-            geoMgr->Retain(geoHandle);
-
-            log->Debug("[SceneEditor][Assemble] Entity '{}' mesh geometry='{}' found in geoMap, handle(idx={})",
-                       eDesc.name, m.geometry, geoHandle.index);
-
-            ECS::MeshComponent meshComp;
-            LODMesh lodMesh;
-            lodMesh.lodChain = {geoHandle};
-            meshComp.lodMeshHandle = context->LODSystem->RegisterLODMesh(lodMesh);
-            meshComp.receivesShadow = m.receivesShadow;
-            meshComp.castsShadow = m.castsShadow; // 投射阴影（进入阴影剔除 → 阴影贴图渲染，2026-08-13）
-
-            if (auto *bounds = geoMgr->GetBounds(geoHandle)) {
-                meshComp.localBounds = *bounds;
-            }
-
-            // 渲染槽位：填充单个 RenderSlotComponent（§4.1b/c/d，Slot.shaderType = 渲染器标记）
-            // 取代已废弃的三材质组件分发挂载（§4.1a PBRMaterialComponent 等）
-            const std::vector<SubMeshInfo> *subMeshes = geoMgr->GetSubMeshInfo(geoHandle);
-            log->Debug("[SceneEditor][Assemble] Entity '{}' GetSubMeshInfo: {} subMeshes (ptr={})", eDesc.name,
-                       subMeshes ? subMeshes->size() : 0, (void *)subMeshes);
-            ECS::RenderSlotComponent slotComp;
-            // 按材质 key 聚合（定案 7.2a，2026-08-08）：同材质的多个子网格区间并入同一槽位，
-            // 取消"槽位 i ↔ 子网格 i 一对一"——子网格不应决定槽位/桶粒度（否则桶=子网格数，
-            // ExecuteIndirect 命令爆炸）。槽位粒度 = 材质（渲染器），subMeshRanges 聚合多段。
-            for (size_t i = 0; i < m.materials.size(); ++i) {
-                auto matIt = matMap.find(m.materials[i]);
-                if (matIt == matMap.end() || !matIt->second.IsValid()) {
-                    log->Warn("[SceneEditor][Assemble] Entity '{}' slot#{}: '{}' NOT FOUND in matMap", eDesc.name, i,
-                              m.materials[i]);
-                    continue;
-                }
-
-                // 路由键：MaterialData.name = .mat shader 字符串（MaterialLoadTask L78）
-                const MaterialData *md =
-                    context->MaterialMgr ? context->MaterialMgr->GetMaterial(matIt->second) : nullptr;
-                ShaderType st = md ? ParseShaderType(md->name) : ShaderType::Unknown;
-
-                // 查找同材质槽位（materials 数量小，线性查找；用索引避免 push_back 失效指针）
-                int slotIdx = -1;
-                for (size_t j = 0; j < slotComp.slots.size(); ++j) {
-                    if (slotComp.slots[j].material == matIt->second) {
-                        slotIdx = static_cast<int>(j);
-                        break;
-                    }
-                }
-                if (slotIdx < 0) {
-                    ECS::RenderSlot newSlot;
-                    newSlot.material = matIt->second;
-                    newSlot.shaderType = st;
-                    slotComp.slots.push_back(std::move(newSlot));
-                    slotIdx = static_cast<int>(slotComp.slots.size() - 1);
-                }
-
-                log->Debug("[SceneEditor][Assemble] Entity '{}' slot#{}: material='{}' handleIdx={} shaderType={}",
-                           eDesc.name, i, m.materials[i], matIt->second.index, static_cast<int>(st));
-
-                // 子网格区间并入该材质槽（同材质多子网格 → subMeshRanges 多段聚合）
-                if (subMeshes && i < subMeshes->size()) {
-                    slotComp.slots[slotIdx].subMeshRanges.push_back(
-                        {(*subMeshes)[i].startIndex, (*subMeshes)[i].indexCount});
-                    log->Debug("[SceneEditor][Assemble] Entity '{}' slot#{}: subMeshRange({},{}) from GetSubMeshInfo",
-                               eDesc.name, i, (*subMeshes)[i].startIndex, (*subMeshes)[i].indexCount);
-                } else if (subMeshes && !subMeshes->empty()) {
-                    slotComp.slots[slotIdx].subMeshRanges.push_back(
-                        {(*subMeshes)[0].startIndex, (*subMeshes)[0].indexCount});
-                } else {
-                    log->Warn("[SceneEditor][Assemble] Entity '{}' slot#{}: NO submesh info, skipping", eDesc.name,
-                              i);
-                }
-            }
-            if (slotComp.IsValid()) {
-                registry->AddComponent<ECS::RenderSlotComponent>(entity, std::move(slotComp));
-                // §4.1b/c/d：实体 CRUD → 缓存表 MarkDirty（下帧 Builder 检查后重建）
-                if (context && context->RenderSlotCache)
-                    context->RenderSlotCache->MarkDirty();
-            }
-
-            registry->AddComponent<ECS::MeshComponent>(entity, std::move(meshComp));
-        } else {
-            log->Warn("[SceneEditor][Assemble] Geometry '{}' not found for entity '{}'", m.geometry, eDesc.name);
-        }
-    }
+    // 2. 网格 + 渲染槽由 CORE `WriteEntityAsset` 写入（槽位 = 材质、子网格区间聚合）—— 此处不再重复 emplace
 
     // 2s. 蒙皮（2026-12-03 四端补齐）：`skinned` 描述 → SkinnedComponent + 槽位路由改 "skinned" 桶
     //   此前 Desc/from_json/SceneLoader 三端都有、编排器从未消费 → 角色实体只有静态网格、
@@ -2395,21 +1973,27 @@ void SceneEditor::ConstructEntity(DX12Engine::ECS::Entity entity, const DX12Engi
         const std::string clipAbs = sd.animationClip;
         ECS::SkinnedComponent skinnedComp;
         if (!sd.skeleton.empty() && context && context->SkeletonMgr) {
-            skinnedComp.skeletonHandle = context->SkeletonMgr->LoadFromJSON(skelAbs);
+            DX12Engine::Resource::SkeletonData skelData;
+            std::string skelError;
+            if (DX12Engine::Resource::LoadSkeletonFile(skelAbs, skelData, skelError))
+                skinnedComp.skeletonHandle = context->SkeletonMgr->RegisterSkeleton(skelData);
             if (!skinnedComp.skeletonHandle.IsValid())
-                log->Warn("[SceneEditor][Assemble] Entity '{}': skeleton load FAILED '{}'", eDesc.name, skelAbs);
+                log->Warn("[SceneEditor][Assemble] Entity '{}': skeleton load FAILED '{}' ({})", eDesc.name, skelAbs,
+                          skelError);
         }
         if (skinnedComp.skeletonHandle.IsValid() && !sd.animationClip.empty() && context && context->AnimationMgr) {
             if (const auto *skeleton = context->SkeletonMgr->GetSkeleton(skinnedComp.skeletonHandle)) {
-                skinnedComp.clip = context->AnimationMgr->LoadFromJSON(clipAbs, skeleton->BoneNames);
+                DX12Engine::Resource::AnimationClip clipData;
+                std::string clipError;
+                if (DX12Engine::Resource::LoadAnimationFile(clipAbs, skeleton->BoneNames, clipData, clipError))
+                    skinnedComp.clip = context->AnimationMgr->RegisterClip(clipData);
                 skinnedComp.currentClip = sd.animationClip;
                 if (!skinnedComp.clip.IsValid())
-                    log->Warn("[SceneEditor][Assemble] Entity '{}': clip load FAILED '{}'", eDesc.name, clipAbs);
+                    log->Warn("[SceneEditor][Assemble] Entity '{}': clip load FAILED '{}' ({})", eDesc.name, clipAbs,
+                              clipError);
             }
         }
         if (skinnedComp.IsValid()) {
-            skinnedComp.skeletonPath = sd.skeleton; // 导出端往返留痕
-            skinnedComp.clipPath = sd.animationClip;
             registry->AddComponent<ECS::SkinnedComponent>(entity, skinnedComp);
             // 槽位路由：蒙皮网格必须进 "skinned" 桶（SkinnedRenderItemBuilder 只消费该桶）
             if (auto *slotComp = registry->TryGetComponent<ECS::RenderSlotComponent>(entity)) {
@@ -2430,32 +2014,26 @@ void SceneEditor::ConstructEntity(DX12Engine::ECS::Entity entity, const DX12Engi
     if (eDesc.character && !eDesc.character->asset.empty() && context) {
         // 场景内引用已由解析器归一化；`.character` 内部引用也由 `ParseCharacterFile` 一并展开
         const std::string charPath = eDesc.character->asset;
-        Resource::CharacterParseResult charParsed;
-        if (!Resource::ParseCharacterFile(charPath, charParsed) || !charParsed.valid) {
+        Resource::CharacterDescription charParsed;
+        std::string charErr;
+        if (!Resource::ParseCharacterFile(charPath, charParsed, charErr)) {
             log->Warn("[SceneEditor][Assemble] Entity '{}': .character parse FAILED '{}' ({})", eDesc.name, charPath,
-                      charParsed.error);
+                      charErr);
         } else {
-            std::string meshPath, bonePath, clipPath;
+            // 依赖清单从 v4 平表派生（`CharacterDescription` 不再有 dependencies[]）
+            std::string meshPath = charParsed.meshes.empty() ? std::string{} : charParsed.meshes.front();
+            std::string bonePath;
+            if (charParsed.IsSkinned() && charParsed.skeletonIndex < charParsed.skeletons.size())
+                bonePath = charParsed.skeletons[charParsed.skeletonIndex];
+            std::string clipPath;
             std::vector<std::string> matPaths;
             std::vector<std::string> animPaths;
-            for (const auto &dep : charParsed.dependencies) {
-                switch (dep.type) {
-                case Resource::AssetType::Mesh:
-                    meshPath = dep.path;
-                    break;
-                case Resource::AssetType::Skeleton:
-                    bonePath = dep.path;
-                    break;
-                case Resource::AssetType::Material:
-                    matPaths.push_back(dep.path);
-                    break;
-                case Resource::AssetType::Animation:
-                    animPaths.push_back(dep.path); // 与 clipNames 同序
-                    break;
-                default:
-                    break;
-                }
+            for (const auto &mat : charParsed.materials) {
+                if (!mat.sourcePath.empty())
+                    matPaths.push_back(mat.sourcePath);
             }
+            for (const auto &clip : charParsed.clips)
+                animPaths.push_back(clip.sourcePath); // 与 clips[] 同序
 
             // 初始剪辑：startClip > defaultClip > 第一个
             if (!animPaths.empty()) {
@@ -2463,8 +2041,8 @@ void SceneEditor::ConstructEntity(DX12Engine::ECS::Entity entity, const DX12Engi
                 const std::string want =
                     !eDesc.character->startClip.empty() ? eDesc.character->startClip : charParsed.defaultClip;
                 if (!want.empty()) {
-                    for (size_t i = 0; i < charParsed.clipNames.size() && i < animPaths.size(); ++i) {
-                        if (charParsed.clipNames[i] == want) {
+                    for (size_t i = 0; i < charParsed.clips.size() && i < animPaths.size(); ++i) {
+                        if (charParsed.clips[i].name == want) {
                             clipIdx = i;
                             break;
                         }
@@ -2482,21 +2060,26 @@ void SceneEditor::ConstructEntity(DX12Engine::ECS::Entity entity, const DX12Engi
             for (const auto &mp : matPaths)
                 matAbsPaths.push_back(mp);
 
-            // 骨架 + 剪辑（同步）
+            // 骨架 + 剪辑（同步：资产层解析值 → Manager 只注册）
             ECS::SkinnedComponent skinnedComp;
-            if (!bonePath.empty() && context->SkeletonMgr)
-                skinnedComp.skeletonHandle = context->SkeletonMgr->LoadFromJSON(boneAbs);
+            if (!bonePath.empty() && context->SkeletonMgr) {
+                DX12Engine::Resource::SkeletonData skelData;
+                std::string skelError;
+                if (DX12Engine::Resource::LoadSkeletonFile(boneAbs, skelData, skelError))
+                    skinnedComp.skeletonHandle = context->SkeletonMgr->RegisterSkeleton(skelData);
+            }
             if (skinnedComp.skeletonHandle.IsValid() && !clipPath.empty() && context->AnimationMgr) {
                 if (const auto *skel = context->SkeletonMgr->GetSkeleton(skinnedComp.skeletonHandle)) {
-                    skinnedComp.clip = context->AnimationMgr->LoadFromJSON(clipAbs, skel->BoneNames);
+                    DX12Engine::Resource::AnimationClip clipData;
+                    std::string clipError;
+                    if (DX12Engine::Resource::LoadAnimationFile(clipAbs, skel->BoneNames, clipData, clipError))
+                        skinnedComp.clip = context->AnimationMgr->RegisterClip(clipData);
                     skinnedComp.currentClip = clipPath;
                 }
             }
             if (!skinnedComp.IsValid())
                 log->Warn("[SceneEditor][Assemble] Character '{}': skeleton invalid '{}'", eDesc.name, boneAbs);
             else {
-                skinnedComp.skeletonPath = bonePath; // 导出端往返留痕
-                skinnedComp.clipPath = clipPath;
                 registry->AddComponent<ECS::SkinnedComponent>(entity, skinnedComp);
             }
 
@@ -2594,15 +2177,14 @@ void SceneEditor::ConstructEntity(DX12Engine::ECS::Entity entity, const DX12Engi
             }
 
             if (!meshAbs.empty()) {
-                Resource::AssetManager::GetInstance().Load(
-                    meshAbs, [meshHandle, onOneDone, log, entName](const Resource::AssetResult &res) {
-                        if (res.success && res.geometryHandle.IsValid())
-                            *meshHandle = res.geometryHandle;
-                        else if (log)
-                            log->Warn("[SceneEditor][Assemble] Character '{}': mesh load FAILED '{}'", entName,
-                                      res.path);
-                        onOneDone();
-                    });
+                Resource::AssetManager::GetInstance().Load(meshAbs, [meshHandle, onOneDone, log,
+                                                                     entName](const Resource::AssetResult &res) {
+                    if (res.success && res.geometryHandle.IsValid())
+                        *meshHandle = res.geometryHandle;
+                    else if (log)
+                        log->Warn("[SceneEditor][Assemble] Character '{}': mesh load FAILED '{}'", entName, res.path);
+                    onOneDone();
+                });
             } else {
                 onOneDone(); // 无网格：把网格那一份计数就地减掉
             }
@@ -2671,27 +2253,7 @@ void SceneEditor::ConstructEntity(DX12Engine::ECS::Entity entity, const DX12Engi
                   eDesc.name, rd.range, rd.resolution, rd.updatePriority);
     }
 
-    // 4b. Relationships（实体关系）
-    for (const auto &rd : eDesc.relationships) {
-        ECS::RelationshipKind kind = ECS::RelationshipKind::Parent;
-        if (rd.kind == "socket")
-            kind = ECS::RelationshipKind::Socket;
-        else if (rd.kind == "group")
-            kind = ECS::RelationshipKind::Group;
-        else if (rd.kind == "follow")
-            kind = ECS::RelationshipKind::Follow;
-
-        ECS::RelationshipComponent relComp;
-        relComp.targetId = rd.targetId;
-        relComp.kind = kind;
-        registry->AddComponent<ECS::RelationshipComponent>(entity, std::move(relComp));
-
-        if (kind == ECS::RelationshipKind::Socket && !rd.socketName.empty()) {
-            ECS::SocketAttachmentComponent socketComp;
-            socketComp.socketName = rd.socketName;
-            registry->AddComponent<ECS::SocketAttachmentComponent>(entity, std::move(socketComp));
-        }
-    }
+    // 4b. 实体关系由 CORE `WriteRelationships` 写入（parent/socket/group/follow）—— 此处不再重复 emplace
 
     // 5p. 物理组件（2026-12-03 首段）：`physics`/`collider` 任一存在即挂组件，
     //     实际建体由 `PhysicsWorld::SyncFromECS` 在第一次看到该实体时完成（ECS 是唯一数据源）。
@@ -2906,22 +2468,23 @@ void SceneEditor::ConstructEntity(DX12Engine::ECS::Entity entity, const DX12Engi
                           eDesc.name, bd.mode, bd.width, bd.height, bd.material);
             }
         } else {
-            log->Warn(
-                "[SceneEditor][Assemble] Billboard '{}': 无有效材质 → 不建渲染槽（仅保留 BillboardComponent）",
-                eDesc.name);
+            log->Warn("[SceneEditor][Assemble] Billboard '{}': 无有效材质 → 不建渲染槽（仅保留 BillboardComponent）",
+                      eDesc.name);
         }
     }
 
-    // 6. 标签组件（天空盒已移至 OnDependenciesLoaded 通过 SkyboxManager 设置，不在实体中）
-    if (eDesc.opaque)
-        registry->AddComponent<ECS::OpaqueTag>(entity);
-    if (eDesc.transparent)
-        registry->AddComponent<ECS::TransparentTag>(entity);
+    // 6. 标签组件：`OpaqueTag` / `TransparentTag` 已退役（2026-12-05 桶路由改由
+    //    RenderSlot.shaderType 决定），EntityDesc 也不再携带 `opaque` / `transparent` 字段 —— 不再写标签
 
-    // 7. 递归 children
+    // 7. 递归 children（子实体同样先走 CORE 资产写入，再进本函数特化）
     for (const auto &childDesc : eDesc.children) {
-        ECS::Entity child = registry->CreateEntity();
-        ConstructEntity(child, childDesc, geoMap, matMap, sceneEnv, registry, context);
+        const std::string childName = childDesc.name.empty() ? "Entity" : childDesc.name;
+        const ECS::Entity child =
+            DX12Engine::Construct::CreateEntityWithName(*registry, childName, childDesc.persistentId);
+        DX12Engine::Construct::WriteTransform(*registry, child, childDesc.transform ? &*childDesc.transform : nullptr);
+        DX12Engine::Construct::WriteEntityAsset(*registry, child, childDesc, geoMap, matMap, context, childName);
+        DX12Engine::Construct::WriteRelationships(*registry, child, childDesc.relationships);
+        ConstructEntityExtras(child, childDesc, geoMap, matMap, sceneData, registry, context);
     }
 }
 
@@ -2936,8 +2499,7 @@ void SceneEditor::RegisterDocumentHandlers(EditorDocs::DocumentOpenService &serv
         [this](EditorDocs::EditorSession &s) { return ParseSceneDocument(s); },
         [this](EditorDocs::EditorSession &s) { return BuildSceneDocument(s); });
     service.RegisterHandler(
-        ".json", EditorDocs::SessionKind::Scene,
-        [this](EditorDocs::EditorSession &s) { return ParseSceneDocument(s); },
+        ".json", EditorDocs::SessionKind::Scene, [this](EditorDocs::EditorSession &s) { return ParseSceneDocument(s); },
         [this](EditorDocs::EditorSession &s) { return BuildSceneDocument(s); });
 }
 
@@ -2948,10 +2510,8 @@ bool SceneEditor::ParseSceneDocument(EditorDocs::EditorSession &session) {
 
     Resource::SceneDescription desc;
     try {
-        if (ext == ".scene")
-            desc = Resource::SceneLoader::LoadFromFileBinary(session.path);
-        else
-            desc = Resource::SceneLoader::LoadFromFile(session.path);
+        // 二进制 `.scene` 已退役（CORE 的 LoadFromFileBinary 已删除）→ 一律走 JSON 解析
+        desc = Resource::SceneLoader::LoadFromFile(session.path);
     } catch (const std::exception &e) {
         if (log)
             log->Error("[SceneEditor] 场景文件解析失败: {} ({})", session.path, e.what());
@@ -2973,22 +2533,14 @@ bool SceneEditor::BuildSceneDocument(EditorDocs::EditorSession &session) {
         return false;
     auto *log = m_context->Logging;
 
-    // 场景切换口径（原 `SwitchScene` 的职责）：序列号、空间索引脏标记、保存旧快照
+    // 场景切换口径（2026-12-06 起由本函数承担；旧 `SwitchScene` 已删除）：序列号、空间索引脏标记、保存旧快照
     m_sceneSwitchId++;
     CullingLayer::CullingLayer::GetInstance().SpatialIndex().MarkDirty();
-    SaveCurrentSnapshotToDisk();
+    CaptureCurrentViewState();
 
-    // 会话的 sceneId（快照与 SceneManager 绑定用）+ 从磁盘缓存载入快照
+    // 会话的 sceneId（快照与 SceneManager 绑定用）；2026-12-06 起不再从磁盘缓存载入快照
     session.sceneId = m_nextSceneId++;
-    const std::string cachePath =
-        (std::filesystem::path(m_cacheRoot) /
-         std::filesystem::path(session.path).filename().replace_extension(".snapshot.json"))
-            .string();
-    if (!session.scene.LoadFrom(cachePath)) {
-        session.scene = EditorSnapshot{};
-        if (log)
-            log->Info("[SceneEditor] 场景 '{}' 无快照缓存，使用默认空快照", session.displayName);
-    }
+    session.scene = SceneSnapshot{};
 
     // 加载中 + 在途（S2）：Queued/Opening 期间的重复双击会被入口忽略
     m_isLoading = true;
@@ -3002,7 +2554,7 @@ bool SceneEditor::BuildSceneDocument(EditorDocs::EditorSession &session) {
     const std::string sceneName = desc.metadata.name;
 
     // 编排器由本编辑器持有（消费方拥有）：失败回调只负责落 Failed，成功路径由 OnSceneConstructReady 落 Ready
-    m_sceneOrchestrator.LoadScene(
+    m_sceneOrchestrator.Load(
         desc, m_context, Resource::HeapTag::EditorViewport,
         [this, ownerSessionId, sceneName](bool success) {
             if (success)
@@ -3021,26 +2573,11 @@ bool SceneEditor::BuildSceneDocument(EditorDocs::EditorSession &session) {
             if (m_context && m_context->Logging)
                 m_context->Logging->Error("[SceneEditor] 场景加载失败: '{}' (session={})", sceneName, ownerSessionId);
         },
-        session.path, DX12Engine::Scene::GENERATOR_TYPE_SCENE_CONSTRUCTOR, ownerSessionId);
+        session.path, DX12Engine::Construct::GENERATOR_TYPE_SCENE_CONSTRUCTOR, ownerSessionId);
     return true;
 }
 
-/// 启动默认场景（无文件来源）：原 `EditorAssetManager::LoadSceneDescription` 的职责
-void SceneEditor::LoadDefaultSceneDescription(const DX12Engine::Resource::SceneDescription &desc) {
-    if (!m_context)
-        return;
-    m_context->Logging->Info("[SceneEditor] 加载默认场景描述: {}", desc.metadata.name);
-
-    // 与"打开场景文件"同一口径：先切到无文件来源（清活跃会话），再提交构建
-    SwitchScene(desc.metadata.name, std::filesystem::path{});
-    SetPendingSceneDescription(desc);
-
-    m_sceneOrchestrator.LoadScene(
-        desc, m_context, Resource::HeapTag::EditorViewport,
-        [this, desc](bool success) {
-            if (m_context && m_context->Logging)
-                m_context->Logging->Info("[SceneEditor] 默认场景 '{}' 加载{}", desc.metadata.name,
-                                         success ? "成功" : "失败");
-        },
-        "", DX12Engine::Scene::GENERATOR_TYPE_SCENE_CONSTRUCTOR, m_activeSessionId);
-}
+// [2026-12-06 删除] `LoadDefaultSceneDescription()`：启动默认场景入口（原职责来自
+//   `EditorAssetManager::LoadSceneDescription`）。定案 = **不需要默认场景**：
+//   启动后无会话 → 管线开关 false → 各渲染系统早退；打开文件即该文件内容。
+//   场景构建的唯一入口 = `.scene`/`.json` handler → `SceneEditor::BuildSceneDocument`。

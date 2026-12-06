@@ -10,7 +10,7 @@
 
 | 设施 | 现状 | 对雨/景深的意义 |
 |:--|:--|:--|
-| 粒子系统 | **零实现**。`AssetType::ParticleSystem` 仅预留（`.particle`）；`FrameResourceTypes.h` 的 `Particle`（48B：Position/Life/Velocity/Size/Color/Rotation）是**死代码** | 没有历史包袱，但也没有现成资产/构建器 |
+| 粒子系统 | **零实现**。`.particle` 资产类型仅预留（`AssetType` 已从 CORE 删除，类型语义按"loader 入口 + 字段 `IsValid()`"判定）；`FrameResourceTypes.h` 的 `Particle`（48B：Position/Life/Velocity/Size/Color/Rotation）是**死代码** | 没有历史包袱，但也没有现成资产/构建器 |
 | 公告牌 GPU 链路 | `BillboardRenderer::DrawBillboardIndirect` + `BillboardParams(Width,Height,Mode,TexIndex)` + VS 展开三角板、`CullMode=NONE`；模式 `AxisY/Full/Spherical/XCross`（**无速度拉伸**） | T1 可直接沿用"实例参数 + VS 展开"范式，只差拉伸模式 |
 | 半分辨率自建 RT | `SsrManager` 范式：`Initialize(device,heaps,w,h,heapTag,format)` + `Allocate(heapTag, PartitionType::Rtv/Texture)` + `Execute/Composite` | 景深的 CoC/模糊链照抄即可 |
 | 深度可用性 | 水 pass 绑 `gSceneDepth : t11` + `LinearDepthFromNDC` 助手（岸线渐隐） | 雨丝软相交（soft particle）与景深 CoC 都直接复用 |

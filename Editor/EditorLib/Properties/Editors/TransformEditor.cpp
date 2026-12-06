@@ -1,4 +1,4 @@
-#include "Core/EditorStrings.h"
+#include "Config/EditorStrings.h"
 #include "ECS/Core/Components/Misc.h" // StaticComponent（编辑器改 Transform 后置 dirty）
 #include "ECS/Core/Components/Transform.h"
 #include "ECS/Core/Registry.h"

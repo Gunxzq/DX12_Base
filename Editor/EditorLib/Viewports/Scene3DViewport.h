@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Boot/GameContext.h"
-#include "Renderer/WindowFrameResources.h"
+#include "Renderer/FrameResources/WindowFrameResources.h"
 #include <d3d12.h>
 #include <cstdint>
 #include <memory>

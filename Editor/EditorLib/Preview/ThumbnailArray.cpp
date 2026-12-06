@@ -345,4 +345,3 @@ void ThumbnailArray::CreateSliceSRV(uint32_t slice, D3D12_CPU_DESCRIPTOR_HANDLE 
     m_device->CreateShaderResourceView(m_textureArray.Get(), &srvDesc, cpuHandle);
 }
 
-

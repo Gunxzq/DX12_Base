@@ -9,9 +9,9 @@
 >
 > **重要设计决策**：
 > 1. 编辑器端采用标记组件方案（`SceneTagComponent`），所有场景实体共存于同一 ECS Registry，通过 `sceneId` 区分。切换 Tab 时不动 Registry，只更新活跃索引，Builder 按 `sceneId` 过滤。详见 `Docs/architecture/scene/SceneManager.md §10`。
-> 2. 属性卡采用 ECS 组件驱动注册制：`ComponentEditorRegistry::Register<T>(drawFn)`，每个组件类型独立注册编辑方法，控制逻辑分散到各组件。ImGuizmo 集成用于 3D 变换操作。详见 `Docs/architecture/editor/ComponentEditorSystem.md`。
+> 2. 属性卡采用 ECS 组件驱动注册制：`ComponentEditorRegistry::Register<T>(drawFn)`，每个组件类型独立注册编辑方法，控制逻辑分散到各组件。ImGuizmo 集成用于 3D 变换操作。详见 `Docs/architecture/editor/panels/ComponentEditorSystem.md`。
 > 3. 输入系统改为声明式推送模式：`InputSystem::BindCallback()` 注册回调，`InputSystem::Update()` 末尾自动触发。System 在注册时通过 `SystemInfo::inputDeclarations` 声明输入需求。详见 `Docs/architecture/core/InputSystem.md`。
-> 4. **SceneManager 不是所有 ECS 实体的源头，ECS Registry 才是。** SceneManager 只做场景实体的 CRUD（增删查不改），组件值修改由各 System 自行负责。选中实体独立为 SelectionService，不依赖 SceneManager。详见 `Docs/architecture/scene/SceneManager.md §11`、`Docs/architecture/editor/ViewportToolbar.md §十二`。
+> 4. **SceneManager 不是所有 ECS 实体的源头，ECS Registry 才是。** SceneManager 只做场景实体的 CRUD（增删查不改），组件值修改由各 System 自行负责。选中实体独立为 SelectionService，不依赖 SceneManager。详见 `Docs/architecture/scene/SceneManager.md §11`、`Docs/architecture/editor/viewports/ViewportToolbar.md §十二`。
 
 ---
 
@@ -516,7 +516,7 @@ Game/Game/
 ## 五、相关文档
 
 - `Docs/architecture/scene/SceneManager.md` — 完整架构设计（含 §10 多 Tab 架构 + 事件流）
-- `Docs/architecture/editor/ComponentEditorSystem.md` — 组件驱动属性卡与 ImGuizmo 集成设计
+- `Docs/architecture/editor/panels/ComponentEditorSystem.md` — 组件驱动属性卡与 ImGuizmo 集成设计
 - `Docs/architecture/core/InputSystem.md` — 输入系统架构（三层数据模型、TriggerBehavior 语义、数据流图）
 - `Docs/architecture/core/EngineOverview.md` — 引擎架构总览（含 Game 端最新文件结构）
 - `Engine/Scene/SceneManager.h` — 核心接口定义

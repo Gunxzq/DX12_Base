@@ -1,6 +1,6 @@
 #include "EditorConsoleSink.h"
 
-namespace DX12Engine::Logger {
+namespace EditorUI {
 
 void editor_console_sink_mt::sink_it_(const spdlog::details::log_msg &msg) {
     // 格式化消息
@@ -40,4 +40,4 @@ std::vector<ConsoleLogEntry> editor_console_sink_mt::ConsumeEntries() {
     return result;
 }
 
-} // namespace DX12Engine::Logger
+} // namespace EditorUI

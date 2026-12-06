@@ -1,13 +1,13 @@
 #pragma once
 
-#include "Core/EditorSnapshot.h" // P1：场景会话的 per-Tab 快照（原嵌套结构已提为公共类型）
+#include "Document/SceneSessionData.h" // 场景会话状态（分层：产物数据 + 资产上下文 + 视图状态）
 
 #include "ECS/World.h" // 每场景独立 World（2026-12-03）：unique_ptr 成员需要完整类型
-#include "Renderer/Material/MaterialHandle.h"
+#include "Renderer/World/Construct/TaskOrchestrator/SceneTaskOrchestrator.h" // 场景专用编排器（本编辑器持有：消费方拥有自己的编排器）
+#include "Renderer/World/WorldController.h"
 #include "Resource/Core/GpuHandlePool.h"
 #include "Resource/Struct/GeometryHandle.h"
-#include "Scene/SceneManager.h"
-#include "Scene/SceneTaskOrchestrator.h" // 场景专用编排器（本编辑器持有：消费方拥有自己的编排器）
+#include "Resource/Struct/MaterialHandle.h"
 #include "ThirdParty/imgui/imgui.h"
 #include <DirectXMath.h>
 #include <filesystem>
@@ -59,7 +59,7 @@ public:
     /// 初始化（绑定被包装的 SceneManager，注册 GPU 资源释放回调）
     /// @param sceneMgr 由 Bootstrap 创建的 SceneManager 实例
     /// @param context  GameContext 指针
-    void Initialize(DX12Engine::Scene::SceneManager *sceneMgr, DX12Engine::Boot::GameContext *context);
+    void Initialize(DX12Engine::World::WorldController *sceneMgr, DX12Engine::Boot::GameContext *context);
 
     /// 销毁，清理所有实体和子场景
     void Shutdown();
@@ -69,10 +69,17 @@ public:
     // ====================================================================
 
     /// 获取被包装的 SceneManager 指针（供 OutlinerPanel/EditorViewportInput 等使用）
-    DX12Engine::Scene::SceneManager *GetSceneManager() const { return m_sceneMgr; }
+    DX12Engine::World::WorldController *GetSceneManager() const { return m_sceneMgr; }
 
-    /// 创建空实体
-    uint64_t CreateEntity() { return m_sceneMgr ? m_sceneMgr->CreateEntity() : UINT64_MAX; }
+    /// 创建空实体（2026-12-05 Step 4a：实体 CRUD 直接走 World，SceneManager 只提供缓存失效通知）
+    uint64_t CreateEntity() {
+        auto *world = m_sceneMgr ? m_sceneMgr->GetWorld() : nullptr;
+        if (!world)
+            return UINT64_MAX;
+        const uint64_t handle = static_cast<uint64_t>(world->CreateEntity());
+        m_sceneMgr->NotifyWorldChanged();
+        return handle;
+    }
 
     /// 获取内部 Registry 指针（供 Builder 系统获取 ECS 上下文）
     DX12Engine::ECS::Registry *GetRegistry() const { return m_sceneMgr ? m_sceneMgr->GetRegistry() : nullptr; }
@@ -88,12 +95,6 @@ public:
     // 场景生命周期管理
     // ====================================================================
 
-    /// 切换场景：释放旧场景资源 → 更新状态 → 加载新场景
-    /// @param newSceneName 新场景名称
-    /// @param sceneFilePath 场景文件路径（用于追踪活跃场景）
-    /// @return true 表示需要继续加载场景，false 表示场景已存在 Tab 中，无需重复加载
-    bool SwitchScene(const std::string &newSceneName, const std::filesystem::path &sceneFilePath);
-
     /// 获取当前活跃场景文件路径（T2b：直接读活跃场景会话，不再有本地副本）
     std::filesystem::path GetActiveScenePath() const;
 
@@ -101,7 +102,7 @@ public:
     bool HasActiveScene() const { return !GetActiveScenePath().empty(); }
 
     /// 保存当前活跃场景的快照到磁盘
-    void SaveCurrentSnapshotToDisk();
+    void CaptureCurrentViewState();
 
     // ====================================================================
     // 场景文件管理（编辑器特有）
@@ -139,10 +140,10 @@ public:
     ///
     /// 设计原则：
     ///   - 可序列化字段可写入磁盘缓存，跨会话恢复
-    /// P1（2026-12-04）：`SceneSnapshot` 已提为公共类型 `EditorSnapshot`（Core/EditorSnapshot.h）。
+    /// 2026-12-06：`SceneSnapshot` = `EditorDocs::SceneSessionData`（Core/SceneSessionData.h，分层会话状态）。
     ///   场景本身也是会话，会话内容需要持有它；这里保留别名 → 本类内所有调用点零改动。
-    ///   磁盘格式与旧实现逐字节一致（序列化实现已搬到 EditorSnapshot.cpp）。
-    using SceneSnapshot = EditorSnapshot;
+    ///   旧 `.snapshot.json` 磁盘缓存已退役（序列化只走资产层 SceneLoader）。
+    using SceneSnapshot = EditorDocs::SceneSessionData;
 
     /// [T2c 2026-12-04] `GetOpenTabs()` 已删除 —— Tab 就是会话，不再投影第二套结构。
     ///   容器侧只需要两个查询：有没有场景 Tab / 活跃场景名（路径走 `GetActiveScenePath()`）。
@@ -161,8 +162,8 @@ public:
     std::vector<EditorDocs::EditorSession *> SceneSessions() const;
 
     /// 第 index 个场景会话的快照；越界时返回一个静态空快照（保持现有"越界不崩"的容错语义）
-    EditorSnapshot &SceneSnapshotAt(size_t index);
-    const EditorSnapshot &SceneSnapshotAt(size_t index) const;
+    EditorDocs::SceneSessionData &SceneSnapshotAt(size_t index);
+    const EditorDocs::SceneSessionData &SceneSnapshotAt(size_t index) const;
 
     /// 获取当前活跃 Tab 索引（T3：由活跃会话 id 派生；签名保留，供 `Editor.cpp` 只读使用）
     size_t GetActiveTabIndex() const { return ActiveSceneIndex(); }
@@ -178,7 +179,7 @@ public:
     uint64_t GetActiveTabSessionId() const;
 
     /// P2c：按**场景文件路径**查会话 id（0 = 无）。
-    ///   为什么不用"活跃 Tab"：`SwitchScene` 新建 Tab 时**不自动激活**（仅首个 Tab 激活），
+    ///   为什么不用"活跃 Tab"：打开文件时只建会话、不自动激活（`DocumentOpenService` 现行口径），
     ///   按活跃取会把新场景的实体建进上一个 Tab 的 World。
     uint64_t GetTabSessionIdByPath(const std::string &scenePath) const;
 
@@ -214,6 +215,14 @@ public:
     ///   记活跃 id → 载入/建快照 → ApplyTabState → 恢复相机与选中 → 广播 TabSwitchedEvent。
     void ActivateSceneSession(uint64_t sessionId);
 
+    /// 宿主激活了某会话（`SessionRegistry::Activate` 回调）→ 同步场景侧记账（2026-12-06）。
+    ///   为什么需要：`ActiveSceneIndex()` 的唯一来源是 `m_activeSessionId`；宿主直接 `Activate`
+    ///   （如"当前无活跃会话 → 自动激活"）不经过 `ActivateSceneSession`，不同步就会让
+    ///   `ApplyTabState(ActiveSceneIndex())` 直接早退 → 会话环境/天空盒不下发。
+    ///   只同步**场景会话**：角色 / 文本会话激活时场景侧记账保持不变。
+    ///   传 0 = 宿主解绑（活跃会话被销毁）→ 场景侧记账清零。
+    void SyncActiveSessionFromHost(uint64_t sessionId);
+
     // [2026-12-05 统一入口] `SetOnLoadSceneCallback` 已删除：场景装载由本类自己的
     //   `.scene`/`.json` handler（`ParseSceneDocument` / `BuildSceneDocument`）承担，
     //   不再需要外部注入"Tab 切换时重载场景"的回调（原接线从未被调用）。
@@ -226,11 +235,11 @@ public:
     ///   用户方案："切换场景 = 换 `SceneManager` 引用"，会话激活/关闭时调用本方法即可。
     ///   内部同步：重置所有"以 entity 为键"的全局派生缓存（entity handle 跨 Registry 会重复）
     ///   + 置脏渲染槽位缓存，避免切换后取到上一个世界的陈旧数据。
-    void SetSceneManager(DX12Engine::Scene::SceneManager *sceneMgr);
+    void SetSceneManager(DX12Engine::World::WorldController *sceneMgr);
 
     /// W1：默认场景管理器（Bootstrap 实例）。切回场景 Tab 时恢复到它 ——
     ///   "活跃会话"与"活跃场景 Tab"互斥，会话期间全局指针被换到会话的 World。
-    void SetDefaultSceneManager(DX12Engine::Scene::SceneManager *mgr) { m_defaultSceneManager = mgr; }
+    /// 2026-12-06：控制器为 CORE 单例，不再有"默认实例"回退
 
     // [S2c/W1 清理] SetOnDocumentEntitiesBuilt 已移除：
     //   会话级构建回报改由 `CharacterEditor::SetOnEntitiesBuilt` 承接（场景编辑器不再管会话实体）。
@@ -271,14 +280,8 @@ public:
     ///   `SceneTaskOrchestrator`（ownerSessionId = 会话 id，实体落到该会话自己的 World）。
     void RegisterDocumentHandlers(EditorDocs::DocumentOpenService &service);
 
-    /// 启动默认场景（无文件来源）：原 `EditorAssetManager::LoadSceneDescription` 的职责迁到本编辑器。
-    void LoadDefaultSceneDescription(const DX12Engine::Resource::SceneDescription &desc);
-
     /// 导出当前场景为 SceneDescription（用于序列化）
     DX12Engine::Resource::SceneDescription ExportToDescription() const;
-
-    /// 获取默认场景描述（标准天空盒 + 空世界）
-    static DX12Engine::Resource::SceneDescription GetDefaultSceneDescription();
 
     /// 初始化相机配置（裁剪面、远平面等），不设相机位置
     /// 场景无缓存相机状态时，配合 ResetCameraToDefault 使用
@@ -304,22 +307,24 @@ private:
     void OnConstructEvent(const DX12Engine::Scheduler::MessageContext &ctx);
 
     /// 场景构造完成后的处理（从 SceneConstructData 创建实体）
-    void OnSceneConstructReady(const DX12Engine::Scene::SceneConstructData &sceneData);
+    void OnSceneConstructReady(const DX12Engine::Construct::SceneConstructData &sceneData);
 
     /// 阶段 1：解析场景文件（`.scene` 二进制 / `.json`）→ 暂存 desc（纯 CPU，不建 GPU 资源、不提交构建）
     bool ParseSceneDocument(EditorDocs::EditorSession &session);
     /// 阶段 2：提交场景构建（`SceneTaskOrchestrator::LoadScene`，ownerSessionId = 会话 id）
     bool BuildSceneDocument(EditorDocs::EditorSession &session);
 
-    /// 装配单个实体（`EntityDesc` + geoMap/matMap + 场景环境 → ECS 组件展开）
-    ///   —— 装配是**消费者**的行为，实现直接定义在本编辑器内（原 `Scene/SceneAssembler.cpp`，
-    ///      2026-12-05 并入；内部仍有 `AssetManager::Load` 同步加载，属复合资产递归解析的过渡形态，暂保留）。
-    static void ConstructEntity(DX12Engine::ECS::Entity entity,
-                                const DX12Engine::Resource::EntityDesc &eDesc,
-                                const std::unordered_map<std::string, DX12Engine::Resource::GeometryHandle> &geoMap,
-                                const std::unordered_map<std::string, DX12Engine::Resource::MaterialHandle> &matMap,
-                                const DX12Engine::Resource::SceneEnvironment &sceneEnv,
-                                DX12Engine::ECS::Registry *registry, DX12Engine::Boot::GameContext *context);
+    /// 装配**编辑器特化部分**（2026-12-06：资产派生组件已下沉 CORE）
+    ///   资产派生（名称/变换/网格+渲染槽/关系）由 `Construct::CreateEntityWithName` /
+    ///   `WriteTransform` / `WriteEntityAsset` / `WriteRelationships` 写入；
+    ///   本函数只补编辑器/引擎策略侧组件：静态烘焙+剔除、蒙皮路径解析、灯/相机/探针/物理/水/公告牌、标签，
+    ///   以及 children 递归（递归同样先走 CORE 资产写入）。
+    static void
+    ConstructEntityExtras(DX12Engine::ECS::Entity entity, const DX12Engine::Resource::EntityDesc &eDesc,
+                          const std::unordered_map<std::string, DX12Engine::Resource::GeometryHandle> &geoMap,
+                          const std::unordered_map<std::string, DX12Engine::Resource::MaterialHandle> &matMap,
+                          const DX12Engine::Construct::SceneConstructData &sceneData,
+                          DX12Engine::ECS::Registry *registry, DX12Engine::Boot::GameContext *context);
 
     /// 应用指定 Tab 的完整状态到全局管理器（Clear + Rebuild）
     void ApplyTabState(size_t index);
@@ -340,7 +345,7 @@ private:
     std::optional<DX12Engine::Resource::SceneDescription> m_pendingSceneDesc;
 
 private:
-    DX12Engine::Scene::SceneManager *m_sceneMgr = nullptr;
+    DX12Engine::World::WorldController *m_sceneMgr = nullptr;
     DX12Engine::Boot::GameContext *m_context = nullptr;
 
     // 缓存根目录（Content/Cache/Editor/）
@@ -356,7 +361,7 @@ private:
     // 可编辑的 EntityDesc 列表（与 ECS 实体双向映射）
     std::unordered_map<uint64_t, DX12Engine::Resource::EntityDesc> m_entityDescs;
 
-    // 场景切换序列号（每次 SwitchScene 递增，用于检测过期异步回调）
+    // 场景切换序列号（每次新场景构建递增，用于检测过期异步回调）
     uint64_t m_sceneSwitchId = 0;
 
     // 获取当前选中实体 persistentId 的回调（由 Editor 注册，连接 OutlinerPanel）
@@ -372,7 +377,7 @@ private:
     // [S2c/W1 清理] m_onDocEntitiesBuilt 已移除（会话回报由 CharacterEditor 承接）
     // [2026-12-05 清理] m_nonSceneConstructSink 已移除（角色归自己的 system，预览链路拆除）
     /// W1：默认场景管理器（切回场景 Tab 时恢复；会话激活期间全局指针指向会话的实例）
-    DX12Engine::Scene::SceneManager *m_defaultSceneManager = nullptr;
+    // 2026-12-06：不再有默认控制器实例（CORE 单例 + 会话 World/Environment 数据驱动）
     /// T3（2026-12-04）：活跃场景 Tab 按**会话 id** 记账（0 = 无活跃会话）。
     ///   原先记的是"会话表派生序"里的下标 —— 会话增删后下标会漂移
     ///   （关闭前面的 Tab 就得手动前移修正）；id 由 `EditorDocumentManager` 单调分配、永不重用，天然稳定。
@@ -401,7 +406,7 @@ private:
 
     /// 场景专用编排器（2026-12-05：**由本编辑器持有**，原 `EditorAssetManager::m_sceneCtor` 迁入；
     ///   与角色编辑器持有 `CharacterTaskOrchestrator` 同构 —— 编排器归消费者）。
-    DX12Engine::Scene::SceneTaskOrchestrator m_sceneOrchestrator;
+    DX12Engine::Construct::SceneTaskOrchestrator m_sceneOrchestrator;
 
     /// 打开流程暂存的 desc（parse 写入、build 消费一次）
     std::optional<DX12Engine::Resource::SceneDescription> m_pendingOpenSceneDesc;

@@ -12,10 +12,10 @@
 
 #include "Asset/IO/Loader/CharacterLoader.h" // Resource::ParseCharacterFile / CharacterParseResult
 #include "Boot/GameContext.h"
-#include "Core/DocumentOpenService.h"   // RegisterDocumentHandlers / SessionHandler / SessionKind
-#include "Core/EditorDocumentManager.h" // 会话查询（FindMutable）/ 剪辑切换
-#include "Core/EditorSession.h"
-#include "Core/EditorStrings.h"
+#include "Document/DocumentOpenService.h"   // RegisterDocumentHandlers / SessionHandler / SessionKind
+#include "Document/EditorDocumentManager.h" // 会话查询（FindMutable）/ 剪辑切换
+#include "Document/EditorSession.h"
+#include "Config/EditorStrings.h"
 #include "Core/SharedDataStore/SharedDataStore.h" // 产物取用
 #include "ECS/Core/Components/Light.h"          // 默认方向光（"该 World 的策略"）
 #include "ECS/Core/Components/Name.h"           // NameComponent + NextPersistentId
@@ -32,20 +32,23 @@
 #include "ECS/Core/Components/Render.h"               // MeshComponent / RenderSlotComponent
 #include "Renderer/Core/LODSystem.h"                  // LODMesh / RegisterLODMesh
 #include "Logger/Logger.h"                            // log->Debug/Warn/Info（装配实现直接用）
-#include "Renderer/Material/MaterialManager.h"        // GetMaterial（shader 名 → ShaderType）
-#include "Renderer/Material/MaterialResource.h"       // MaterialData（完整类型）
+#include "Resource/Material/MaterialManager.h"        // GetMaterial（shader 名 → ShaderType）
+#include "Resource/Material/MaterialResource.h"       // MaterialData（完整类型）
 #include "Renderer/PipelineLayer/ShaderRoute.h"       // ShaderType / ParseShaderType
 #include "Resource/Geometry/GeometryBase.h"           // SubMeshInfo
 #include "Resource/Manager/GeometryResourceManager.h" // Retain / GetBounds / GetSubMeshInfo
+#include "Asset/IO/Loader/AnimLoader.h"      // LoadAnimationFile：路径 → 剪辑值
+#include "Asset/IO/Loader/SkeletonLoader.h"  // LoadSkeletonFile：路径 → 骨架值
 #include "Resource/Struct/GeometryHandle.h"           // GeometryHandle（IsValid / index）
 #include <string>
 #include <utility>
 #include <vector>
-#include "Scene/CharacterConstructData.h"
-#include "Scene/CharacterTaskOrchestrator.h" // CharacterComposeOptions / Build / GENERATOR_TYPE_*
-#include "Scene/SceneManager.h"              // 会话自己的 SceneManager → GetRegistry
+#include "Renderer/World/Construct/ConstructData.h"
+#include "Renderer/World/Construct/Assembler/CharacterAssembler.h" // CORE 装配器（产物 → ECS）
+#include "Renderer/World/Construct/TaskOrchestrator/CharacterTaskOrchestrator.h" // CharacterComposeOptions / Build / GENERATOR_TYPE_*
+#include "Renderer/World/WorldController.h"              // 会话自己的 SceneManager → GetRegistry
 #include "ThirdParty/imgui/imgui.h"
-#include "UI/PropertyGrid.h" // 资产卡的 ECS 组件卡（角色编辑器可编辑全部组件）
+#include "Widgets/PropertyGrid.h" // 资产卡的 ECS 组件卡（角色编辑器可编辑全部组件）
 #include <DirectXMath.h>
 #include <fstream>
 
@@ -71,74 +74,72 @@ bool CharacterEditor::ParseCharacterSession(EditorDocs::EditorSession &session) 
     if (!m_context)
         return false;
 
-    DX12Engine::Resource::CharacterParseResult parsed;
-    if (!DX12Engine::Resource::ParseCharacterFile(session.path, parsed) || !parsed.valid) {
+    DX12Engine::Resource::CharacterDescription parsed;
+    std::string parseError;
+    if (!DX12Engine::Resource::ParseCharacterFile(session.path, parsed, parseError)) {
         if (m_context->Logging)
-            m_context->Logging->Warn("[CharacterEditor] .character 解析失败: {} ({})", session.path, parsed.error);
+            m_context->Logging->Warn("[CharacterEditor] .character 解析失败: {} ({})", session.path, parseError);
         return false;
     }
 
     session.kind = EditorDocs::SessionKind::CharacterPreview;
     session.asset.defaultClipName = parsed.defaultClip;
 
-    std::string meshPath;
-    std::vector<std::string> animPaths;
-    for (const auto &dep : parsed.dependencies) {
-        // 2026-12-05：`ParseCharacterFile` 已把依赖归一化为虚拟绝对路径，这里不再解析
-        const std::string &p = dep.path;
-        switch (dep.type) {
-        case DX12Engine::Resource::AssetType::Mesh:
-            meshPath = p;
-            break;
-        case DX12Engine::Resource::AssetType::Skeleton:
-            session.asset.skeletonPath = p;
-            break;
-        case DX12Engine::Resource::AssetType::Material:
-            // 内联材质（City 口径）没有 .mat 路径：键名走 inlineMaterial，不塞空串进 materialPaths
-            if (!dep.path.empty())
-                session.asset.materialPaths.push_back(p);
-            break;
-        case DX12Engine::Resource::AssetType::Animation:
-            animPaths.push_back(p); // 与 parsed.clipNames 同序
-            break;
-        default:
-            break;
-        }
+    // 依赖清单从描述派生（`CharacterDescription` 是 v4 平表：meshes / skeletons / materials / clips）
+    const std::string meshPath = parsed.meshes.empty() ? std::string{} : parsed.meshes.front();
+    if (parsed.IsSkinned() && parsed.skeletonIndex < parsed.skeletons.size())
+        session.asset.skeletonPath = parsed.skeletons[parsed.skeletonIndex];
+    for (const auto &mat : parsed.materials) {
+        if (!mat.sourcePath.empty())
+            session.asset.materialPaths.push_back(mat.sourcePath);
     }
-
-    // 初始剪辑：defaultClip > 第一个（同时留全表给资产卡的剪辑下拉）
-    for (size_t i = 0; i < animPaths.size() && i < parsed.clipNames.size(); ++i) {
-        session.asset.clipNames.push_back(parsed.clipNames[i]);
-        session.asset.clipPaths.push_back(animPaths[i]);
+    for (const auto &clip : parsed.clips) {
+        session.asset.clipNames.push_back(clip.name);
+        session.asset.clipPaths.push_back(clip.sourcePath);
     }
-    if (!animPaths.empty()) {
+    if (!session.asset.clipPaths.empty()) {
         size_t idx = 0;
         if (!parsed.defaultClip.empty()) {
-            for (size_t i = 0; i < parsed.clipNames.size() && i < animPaths.size(); ++i) {
-                if (parsed.clipNames[i] == parsed.defaultClip) {
+            for (size_t i = 0; i < session.asset.clipNames.size(); ++i) {
+                if (session.asset.clipNames[i] == parsed.defaultClip) {
                     idx = i;
                     break;
                 }
             }
         }
-        session.asset.clipPath = animPaths[idx];
+        session.asset.clipPath = session.asset.clipPaths[idx];
     }
 
-    // 骨架 + 剪辑（同步：LoadFromJSON 内部 ifstream，路径必须已是绝对）
-    if (!session.asset.skeletonPath.empty() && m_context->SkeletonMgr)
-        session.asset.skeleton = m_context->SkeletonMgr->LoadFromJSON(session.asset.skeletonPath);
+    // 骨架 + 剪辑（同步：资产层解析成**值** → Manager 只注册；2026-12-06 起 LoadFromJSON 退役）
+    if (!session.asset.skeletonPath.empty() && m_context->SkeletonMgr) {
+        DX12Engine::Resource::SkeletonData skelData;
+        std::string skelError;
+        if (DX12Engine::Resource::LoadSkeletonFile(session.asset.skeletonPath, skelData, skelError)) {
+            session.asset.skeleton = m_context->SkeletonMgr->RegisterSkeleton(skelData);
+        } else if (m_context->Logging) {
+            m_context->Logging->Warn("[CharacterEditor] 骨架解析失败 '{}': {}", session.asset.skeletonPath, skelError);
+        }
+    }
     if (session.asset.skeleton.IsValid() && !session.asset.clipPath.empty() && m_context->AnimationMgr) {
-        if (const auto *skel = m_context->SkeletonMgr->GetSkeleton(session.asset.skeleton))
-            session.asset.defaultClip = m_context->AnimationMgr->LoadFromJSON(session.asset.clipPath, skel->BoneNames);
+        if (const auto *skel = m_context->SkeletonMgr->GetSkeleton(session.asset.skeleton)) {
+            DX12Engine::Resource::AnimationClip clipData;
+            std::string clipError;
+            if (DX12Engine::Resource::LoadAnimationFile(session.asset.clipPath, skel->BoneNames, clipData, clipError)) {
+                session.asset.defaultClip = m_context->AnimationMgr->RegisterClip(clipData);
+            } else if (m_context->Logging) {
+                m_context->Logging->Warn("[CharacterEditor] 剪辑解析失败 '{}': {}", session.asset.clipPath, clipError);
+            }
+        }
     }
 
     // 解析产物落在会话上（C3 两段式）：build 阶段直接复用，**不再二次解析**
-    session.asset.parsed = std::make_shared<DX12Engine::Resource::CharacterParseResult>(parsed);
+    session.asset.parsed = std::make_shared<DX12Engine::Resource::CharacterDescription>(parsed);
 
     if (m_context->Logging) {
         m_context->Logging->Info("[CharacterEditor][Parse] ok: deps={} mesh='{}' skeleton='{}' clip='{}' clipCount={} "
                                  "materialCount={}",
-                                 parsed.dependencies.size(), meshPath, session.asset.skeletonPath,
+                                 parsed.meshes.size() + parsed.skeletons.size() + parsed.materials.size() +
+                                     parsed.clips.size(), meshPath, session.asset.skeletonPath,
                                  session.asset.clipPath, session.asset.clipNames.size(),
                                  session.asset.materialPaths.size());
     }
@@ -147,7 +148,7 @@ bool CharacterEditor::ParseCharacterSession(EditorDocs::EditorSession &session) 
 
 /// 阶段 2 —— 提交角色构建（per-request 编排器 + 登记表，FStreamableHandle 模式）
 bool CharacterEditor::BuildCharacterSession(EditorDocs::EditorSession &session) {
-    if (!m_context || !session.asset.parsed || !session.asset.parsed->valid)
+    if (!m_context || !session.asset.parsed)
         return false;
 
     const uint64_t sessionId = session.id;
@@ -155,17 +156,12 @@ bool CharacterEditor::BuildCharacterSession(EditorDocs::EditorSession &session) 
     session.asset.materialHandles.resize(session.asset.materialPaths.size());
 
     // 按请求创建任务对象：状态天然隔离，多个角色会话可并发构建
-    auto task = std::make_shared<DX12Engine::Scene::CharacterTaskOrchestrator>();
+    auto task = std::make_shared<DX12Engine::Construct::CharacterTaskOrchestrator>();
     m_pendingBuilds[sessionId] = PendingBuild{task, epoch};
 
-    DX12Engine::Scene::CharacterComposeOptions opt;
-    opt.name = session.displayName;
-    opt.startClip = session.asset.defaultClipName;
-
-    // 环境：角色只带环境光；缺省由 `Compose` 内 `EnsureDefaultAmbient` 兜底
-
-    const bool submitted = task->Build(*session.asset.parsed, opt, m_context,
-                                       DX12Engine::Resource::HeapTag::EditorViewport, sessionId,
+    // 编排器只吃「描述 + 归属会话」：名称/起始剪辑在解析阶段已并入描述
+    const bool submitted = task->Load(*session.asset.parsed, m_context,
+                                     DX12Engine::Resource::HeapTag::EditorViewport, sessionId,
                                        [this, sessionId, epoch](bool success) {
                                            if (success)
                                                return; // 产物会经事件到达（OnConstructComplete）
@@ -214,12 +210,12 @@ void CharacterEditor::RegisterConstructSystem() {
 bool CharacterEditor::OnConstructComplete(uint64_t payload) {
     const uint32_t genType = static_cast<uint32_t>((payload >> 32) & 0xFFFFFFFF);
     const uint32_t ticket = static_cast<uint32_t>(payload & 0xFFFFFFFF);
-    if (genType != DX12Engine::Scene::GENERATOR_TYPE_CHARACTER_CONSTRUCTOR)
+    if (genType != DX12Engine::Construct::GENERATOR_TYPE_CHARACTER_CONSTRUCTOR)
         return false; // 不是角色的负载 → 静默交给别的消费方
 
-    const std::string storeKey = DX12Engine::Scene::MakeConstructKey(genType, ticket);
+    const std::string storeKey = DX12Engine::Construct::MakeConstructKey(genType, ticket);
     auto &store = DX12Engine::Core::SharedDataStore::GetInstance();
-    auto data = store.GetTypedData<DX12Engine::Scene::CharacterConstructData>(storeKey);
+    auto data = store.GetTypedData<DX12Engine::Construct::CharacterConstructData>(storeKey);
     if (!data) {
         if (m_context && m_context->Logging)
             m_context->Logging->Error("[CharacterEditor] 角色产物未找到: key={}", storeKey);
@@ -227,30 +223,30 @@ bool CharacterEditor::OnConstructComplete(uint64_t payload) {
     }
 
     // 自校验（C1）：产物自带 genType，防止 key 撞车时静默取到别类生成器的数据
-    if (data->genType != genType) {
+    if (data->id.genType != genType) {
         if (m_context && m_context->Logging)
             m_context->Logging->Error("[CharacterEditor] 产物类型不匹配（key={} 期望={} 实际={}）→ 丢弃", storeKey,
-                                      genType, data->genType);
+                                      genType, data->id.genType);
         store.RemoveTypedData(storeKey);
         return false;
     }
 
     // 登记表 + epoch 校验：不是本类发起的、或会话已关闭/已被新构建取代 → 丢弃
-    auto it = m_pendingBuilds.find(data->ownerSessionId);
+    auto it = m_pendingBuilds.find(data->id.ownerSessionId);
     if (it == m_pendingBuilds.end()) {
         if (m_context && m_context->Logging)
             m_context->Logging->Warn("[CharacterEditor] 产物无对应登记（session={}）→ 丢弃（已取消或非本类发起）",
-                                     data->ownerSessionId);
-        if (auto *s = m_docMgr ? m_docMgr->FindMutable(data->ownerSessionId) : nullptr)
+                                     data->id.ownerSessionId);
+        if (auto *s = m_docMgr ? m_docMgr->FindMutable(data->id.ownerSessionId) : nullptr)
             s->openState = EditorDocs::EditorSession::OpenState::Failed;
         store.RemoveTypedData(storeKey);
         return false;
     }
-    EditorDocs::EditorSession *session = m_docMgr ? m_docMgr->FindMutable(data->ownerSessionId) : nullptr;
+    EditorDocs::EditorSession *session = m_docMgr ? m_docMgr->FindMutable(data->id.ownerSessionId) : nullptr;
     if (!session || session->buildEpoch != it->second.epoch) {
         if (m_context && m_context->Logging)
             m_context->Logging->Warn("[CharacterEditor] 会话已关闭或被新构建取代（session={}）→ 丢弃迟到产物",
-                                     data->ownerSessionId);
+                                     data->id.ownerSessionId);
         m_pendingBuilds.erase(it);
         store.RemoveTypedData(storeKey);
         return false;
@@ -282,23 +278,23 @@ bool CharacterEditor::OnConstructComplete(uint64_t payload) {
 // ③ 装配：本类的 Construct 实现 + 默认方向光 + 回报归属
 // ========================================================================
 
-bool CharacterEditor::OnConstructReady(const DX12Engine::Scene::CharacterConstructData &data) {
+bool CharacterEditor::OnConstructReady(const DX12Engine::Construct::CharacterConstructData &data) {
     if (!m_context)
         return false;
 
     // W1：必须落到**该会话自己的** SceneManager —— 构建是异步的，事件到达时用户可能已切走。
     //   解析失败即丢弃：**不回退全局**（全局指向"当前活跃会话"，回退就会把实体建进别人的 World）。
-    DX12Engine::Scene::SceneManager *mgr = m_resolveSceneMgr ? m_resolveSceneMgr(data.ownerSessionId) : nullptr;
+    DX12Engine::World::WorldController *mgr = m_resolveSceneMgr ? m_resolveSceneMgr(data.id.ownerSessionId) : nullptr;
     if (!mgr) {
         if (m_context->Logging)
             m_context->Logging->Error("[CharacterEditor] 解析不到会话的 SceneManager（session={}，角色='{}'）→ 丢弃",
-                                      data.ownerSessionId, data.name);
+                                      data.id.ownerSessionId, data.id.name);
         return false;
     }
     auto *registry = mgr->GetRegistry();
     if (!registry) {
         if (m_context->Logging)
-            m_context->Logging->Error("[CharacterEditor] 会话 registry 为空（session={}）→ 丢弃", data.ownerSessionId);
+            m_context->Logging->Error("[CharacterEditor] 会话 registry 为空（session={}）→ 丢弃", data.id.ownerSessionId);
         return false;
     }
 
@@ -306,16 +302,16 @@ bool CharacterEditor::OnConstructReady(const DX12Engine::Scene::CharacterConstru
     std::vector<DX12Engine::ECS::Entity> built = Construct(data, registry, m_context);
 
     // 默认方向光（灯是"该 World 的策略"，不是会话属性）—— 角色与预览共用同一助手
-    EnsureDefaultDirectionalLight(registry, data.ownerSessionId, built);
+    EnsureDefaultDirectionalLight(registry, data.id.ownerSessionId, built);
 
     if (m_context->RenderSlotCache)
         m_context->RenderSlotCache->MarkDirty();
     if (m_context->Logging)
         m_context->Logging->Info("[CharacterEditor] 角色装配完成: ownerSession={} entities={} genType={}",
-                                 data.ownerSessionId, built.size(), data.genType);
+                                 data.id.ownerSessionId, built.size(), data.id.genType);
 
     if (m_onEntitiesBuilt)
-        m_onEntitiesBuilt(data.ownerSessionId, built);
+        m_onEntitiesBuilt(data.id.ownerSessionId, built);
 
     return !built.empty();
 }
@@ -557,179 +553,31 @@ void CharacterEditor::FillProperties(PropertiesModel &model) {
 //   只装配角色需要的组件（与场景实体同构）：Name / Transform / Mesh / RenderSlot / Skinned；
 //   不碰静态烘焙、灯/相机/物理/关系/公告牌，也不写全局渲染状态（雾/天气/HDR 归场景）。
 // ========================================================================
-std::vector<DX12Engine::ECS::Entity> CharacterEditor::Construct(const DX12Engine::Scene::CharacterConstructData &data,
+// ========================================================================
+// 装配实现（2026-12-06：装配下沉到 CORE，本编辑器只保留自身特化）
+//   CORE `Construct::AssembleCharacter` 负责（无状态自由函数，产物 → ECS）：
+//     Name / Transform / Mesh / RenderSlot / Skinned / 父子与挂点关系
+//   编辑器保留：装配后的后处理（默认方向光、渲染槽位缓存失效、上层通知）。
+// ========================================================================
+std::vector<DX12Engine::ECS::Entity> CharacterEditor::Construct(const DX12Engine::Construct::CharacterConstructData &data,
                                                                DX12Engine::ECS::Registry *registry,
                                                                DX12Engine::Boot::GameContext *context) {
-    using namespace DX12Engine;
-    using namespace DX12Engine::ECS;
-    using namespace DX12Engine::Resource;
-    using namespace DX12Engine::Renderer;
-
-    std::vector<DX12Engine::ECS::Entity> built;
     if (!registry || !context) {
         if (context && context->Logging)
             context->Logging->Error("[CharacterEditor][Assemble] registry/context 为空，装配直接放弃（角色='{}'）",
-                                    data.name);
-        return built;
+                                    data.id.name);
+        return {};
     }
 
-    auto *log = context->Logging;
-    auto *geoMgr = context->GeometryResourceManager;
-
-    built.reserve(data.entities.size());
-
-    for (const auto &eDesc : data.entities) {
-        const DX12Engine::ECS::Entity entity = registry->CreateEntity();
-
-        // ── 0. 名称与持久化 ID ──
-        {
-            ECS::NameComponent nameComp;
-            nameComp.persistentId = DX12Engine::ECS::NextPersistentId();
-            nameComp.name = eDesc.name.empty() ? data.name : eDesc.name;
-            registry->AddComponent<ECS::NameComponent>(entity, std::move(nameComp));
-        }
-
-        // ── 1. 变换（含剔除距离） ──
-        if (eDesc.transform) {
-            const auto &t = *eDesc.transform;
-            const DirectX::XMFLOAT3 pos(t.position.size() >= 3 ? t.position[0] : 0.0f,
-                                        t.position.size() >= 3 ? t.position[1] : 0.0f,
-                                        t.position.size() >= 3 ? t.position[2] : 0.0f);
-            const DirectX::XMFLOAT4 rot(
-                t.rotation.size() >= 4 ? t.rotation[0] : 0.0f, t.rotation.size() >= 4 ? t.rotation[1] : 0.0f,
-                t.rotation.size() >= 4 ? t.rotation[2] : 0.0f, t.rotation.size() >= 4 ? t.rotation[3] : 1.0f);
-            const DirectX::XMFLOAT3 scl(t.scale.size() >= 3 ? t.scale[0] : 1.0f,
-                                        t.scale.size() >= 3 ? t.scale[1] : 1.0f,
-                                        t.scale.size() >= 3 ? t.scale[2] : 1.0f);
-            registry->AddComponent<ECS::TransformComponent>(entity, pos, rot, scl, t.cullDistance);
-        } else {
-            registry->AddComponent<ECS::TransformComponent>(entity, DirectX::XMFLOAT3(0.0f, 0.0f, 0.0f),
-                                                            DirectX::XMFLOAT4(0.0f, 0.0f, 0.0f, 1.0f),
-                                                            DirectX::XMFLOAT3(1.0f, 1.0f, 1.0f), 0.0f);
-        }
-
-        // ── 2. 网格 + 材质槽 ──
-        if (eDesc.mesh) {
-            const auto &m = *eDesc.mesh;
-            auto geoIt = data.geoMap.find(m.geometry);
-            if (geoIt != data.geoMap.end() && geoIt->second.IsValid()) {
-                const GeometryHandle geoHandle = geoIt->second;
-                if (geoMgr)
-                    geoMgr->Retain(geoHandle);
-
-                ECS::MeshComponent meshComp;
-                LODMesh lodMesh;
-                lodMesh.lodChain = {geoHandle};
-                if (context->LODSystem)
-                    meshComp.lodMeshHandle = context->LODSystem->RegisterLODMesh(lodMesh);
-                meshComp.receivesShadow = m.receivesShadow;
-                meshComp.castsShadow = m.castsShadow;
-                if (geoMgr) {
-                    if (auto *bounds = geoMgr->GetBounds(geoHandle))
-                        meshComp.localBounds = *bounds;
-                }
-
-                // 材质槽：**槽位粒度 = 材质**（同材质多子网格 → subMeshRanges 聚合多段）
-                ECS::RenderSlotComponent slotComp;
-                const std::vector<SubMeshInfo> *subMeshes = geoMgr ? geoMgr->GetSubMeshInfo(geoHandle) : nullptr;
-                for (size_t i = 0; i < m.materials.size(); ++i) {
-                    auto matIt = data.matMap.find(m.materials[i]);
-                    if (matIt == data.matMap.end() || !matIt->second.IsValid()) {
-                        if (log)
-                            log->Warn("[CharacterEditor][Assemble] 实体 '{}' 槽#{}: 材质 '{}' 不在 matMap（跳过该槽）",
-                                      eDesc.name, i, m.materials[i]);
-                        continue;
-                    }
-
-                    // 路由键：MaterialData.name = .mat / 内联材质的 shader 字符串
-                    const auto *md = context->MaterialMgr ? context->MaterialMgr->GetMaterial(matIt->second) : nullptr;
-                    const ShaderType st = md ? ParseShaderType(md->name) : ShaderType::Unknown;
-
-                    int slotIdx = -1;
-                    for (size_t j = 0; j < slotComp.slots.size(); ++j) {
-                        if (slotComp.slots[j].material == matIt->second) {
-                            slotIdx = static_cast<int>(j);
-                            break;
-                        }
-                    }
-                    if (slotIdx < 0) {
-                        ECS::RenderSlot newSlot;
-                        newSlot.material = matIt->second;
-                        newSlot.shaderType = st;
-                        slotComp.slots.push_back(std::move(newSlot));
-                        slotIdx = static_cast<int>(slotComp.slots.size() - 1);
-                    }
-
-                    if (subMeshes && i < subMeshes->size()) {
-                        slotComp.slots[slotIdx].subMeshRanges.push_back(
-                            {(*subMeshes)[i].startIndex, (*subMeshes)[i].indexCount});
-                    } else if (subMeshes && !subMeshes->empty()) {
-                        slotComp.slots[slotIdx].subMeshRanges.push_back(
-                            {(*subMeshes)[0].startIndex, (*subMeshes)[0].indexCount});
-                    } else if (log) {
-                        log->Warn("[CharacterEditor][Assemble] 实体 '{}' 槽#{}: 无子网格信息，跳过该槽", eDesc.name, i);
-                    }
-                }
-
-                if (slotComp.IsValid()) {
-                    registry->AddComponent<ECS::RenderSlotComponent>(entity, std::move(slotComp));
-                    if (context->RenderSlotCache)
-                        context->RenderSlotCache->MarkDirty();
-                }
-                registry->AddComponent<ECS::MeshComponent>(entity, std::move(meshComp));
-            } else if (log) {
-                log->Error("[CharacterEditor][Assemble] 实体 '{}' 的几何 '{}' 不在 geoMap（角色会画不出来）", eDesc.name,
-                           m.geometry);
-            }
-        }
-
-        // ── 3. 蒙皮：骨架/剪辑 → SkinnedComponent，槽位路由到 Skinned 桶 ──
-        if (eDesc.skinned) {
-            const auto &sd = *eDesc.skinned;
-            // 2026-12-05：`Compose` 产出的依赖已是虚拟绝对路径，装配层不再解析（loader 入口统一转物理）
-            const std::string skelAbs = sd.skeleton;
-            const std::string clipAbs = sd.animationClip;
-
-            ECS::SkinnedComponent skinnedComp;
-            if (!skelAbs.empty() && context->SkeletonMgr) {
-                skinnedComp.skeletonHandle = context->SkeletonMgr->LoadFromJSON(skelAbs);
-                if (!skinnedComp.skeletonHandle.IsValid() && log)
-                    log->Warn("[CharacterEditor][Assemble] 实体 '{}': 骨架加载失败 '{}'", eDesc.name, skelAbs);
-            }
-            if (skinnedComp.skeletonHandle.IsValid() && !clipAbs.empty() && context->AnimationMgr) {
-                if (const auto *skeleton = context->SkeletonMgr->GetSkeleton(skinnedComp.skeletonHandle)) {
-                    skinnedComp.clip = context->AnimationMgr->LoadFromJSON(clipAbs, skeleton->BoneNames);
-                    skinnedComp.currentClip = sd.animationClip;
-                    if (!skinnedComp.clip.IsValid() && log)
-                        log->Warn("[CharacterEditor][Assemble] 实体 '{}': 剪辑加载失败 '{}'", eDesc.name, clipAbs);
-                }
-            }
-            if (skinnedComp.IsValid()) {
-                skinnedComp.skeletonPath = sd.skeleton;
-                skinnedComp.clipPath = sd.animationClip;
-                registry->AddComponent<ECS::SkinnedComponent>(entity, skinnedComp);
-                // 蒙皮网格必须进 "skinned" 桶（SkinnedRenderItemBuilder 只消费该桶）
-                if (auto *slotComp = registry->TryGetComponent<ECS::RenderSlotComponent>(entity)) {
-                    for (auto &slot : slotComp->slots)
-                        slot.shaderType = ShaderType::Skinned;
-                }
-                if (context->RenderSlotCache)
-                    context->RenderSlotCache->MarkDirty();
-            } else if (log) {
-                log->Warn("[CharacterEditor][Assemble] 实体 '{}' 的 skinned 段无效（骨架/剪辑未就绪）", eDesc.name);
-            }
-        }
-
-        built.push_back(entity);
-    }
+    // PostPartFn 特化钩子：CORE 每写完一个部件回调一次。角色会话当前无需额外组件
+    //   （会话隔离靠"每会话一个 World"，不靠实体级标签），保留挂载点供后续加选中态/编辑器标签。
+    auto built = DX12Engine::Construct::AssembleCharacter(
+        *registry, data, context,
+        [](DX12Engine::ECS::Entity, const DX12Engine::Construct::CharacterPartConstructData &) {});
 
     if (context->RenderSlotCache)
-        context->RenderSlotCache->MarkDirty();
-
-    // 环境：角色只带环境光，而环境光是 `LightManager` 的**全局**状态 —— 按定案不由角色擅自改，
-    //   编辑器侧 `Editor::EnsureDefaultEnvironment` 统一兜底。这里只在缺失时留痕，便于定位"画面全黑"。
-    if (!data.environment.HasAmbient() && log)
-        log->Warn("[CharacterEditor][Assemble] 角色 '{}' 未携带环境光（环境由编辑器全局兜底）", data.name);
+        context->RenderSlotCache->MarkDirty(); // 新增实体 → 槽位缓存失效
 
     return built;
 }
+

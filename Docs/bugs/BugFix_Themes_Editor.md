@@ -16,5 +16,5 @@
 
 ---
 
-**延伸阅读**：`architecture/editor/EditorDocumentModel.md`（会话/文档模型）、
-`architecture/editor/EditorPanelSystem.md`（面板体系）、`architecture/core/CallbackTokenPattern.md`（回调生命周期）。
+**延伸阅读**：`architecture/editor/documents/EditorDocumentModel.md`（会话/文档模型）、
+`architecture/editor/panels/EditorPanelSystem.md`（面板体系）、`architecture/core/CallbackTokenPattern.md`（回调生命周期）。

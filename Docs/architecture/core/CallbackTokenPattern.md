@@ -2,7 +2,7 @@
 
 > 状态：设计定案（文档先行，代码后续处理）
 > 日期：2026-08-07
-> 关联：`EventSystemAndDataLayer.md`、`RenderSlotCache`（§4.1b/c/d）、`AssetPreviewSystem.md`
+> 关联：`EventSystemAndDataLayer.md`、`RenderSlotCache`（§4.1b/c/d）、`AssetPipeline.md`
 
 ## 1. 背景与问题本质
 

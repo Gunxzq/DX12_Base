@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Editors/IEditor.h"
-#include "Core/EditorTab.h" // T1：Tab 是视口的概念，数据源 = 会话表的只读投影
+#include "Document/EditorTab.h" // T1：Tab 是视口的概念，数据源 = 会话表的只读投影
 #include "ThirdParty/imgui/imgui.h" // ImTextureID / ImVec2（Tab 栏渲染签名）
 #include <functional>
 #include <vector>

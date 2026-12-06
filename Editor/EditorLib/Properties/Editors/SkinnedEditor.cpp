@@ -1,4 +1,4 @@
-#include "Core/EditorStrings.h"
+#include "Config/EditorStrings.h"
 #include "ECS/Core/Components/Animation.h"
 #include "ECS/Core/Registry.h"
 #include "Properties/ComponentEditorRegistry.h"
@@ -56,17 +56,8 @@ void RegisterSkinnedEditor() {
                 ImGui::TextUnformatted(sk->currentClip.c_str());
             }
 
-            // 源路径（往返用留痕）：诊断"加载的是不是我以为的那个文件"
-            if (!sk->skeletonPath.empty()) {
-                ImGui::Text("%s", EditorStrings::Get("component_skinned_skeleton_path", "Skeleton Path"));
-                ImGui::SameLine(140);
-                ImGui::TextDisabled("%s", sk->skeletonPath.c_str());
-            }
-            if (!sk->clipPath.empty()) {
-                ImGui::Text("%s", EditorStrings::Get("component_skinned_clip_path", "Clip Path"));
-                ImGui::SameLine(140);
-                ImGui::TextDisabled("%s", sk->clipPath.c_str());
-            }
+            // 2026-12-05：源路径显示已移除（组件不再携带路径留痕，句柄无法反查路径）。
+            //   需要核对"加载的是不是我以为的那个文件"时，看装配期日志里的 skeleton/clip 路径。
 
             ImGui::Separator();
 

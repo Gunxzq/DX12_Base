@@ -1,20 +1,27 @@
 #include "EnvironmentPanel.h"
 
-#include "EditorStrings.h"
+#include "Config/EditorStrings.h"
+#include "Boot/GameContext.h"       // 取当前活跃 SceneMgr（数据块同步）
+#include "Renderer/World/WorldController.h"     // SceneEnvironment 数据块 + 捕获入口
 #include "Renderer/Effects/AutoExposure/AutoExposureManager.h"
 #include "Renderer/Effects/Bloom/BloomManager.h"
 #include "Renderer/Effects/SSR/SsrManager.h"
 #include "Renderer/Effects/Taa/TaaManager.h"
-#include "Renderer/Environment/EnvironmentLayer.h"      // 大气环境层（雾/天气统一入口）
-#include "Renderer/Environment/Fog/FogManager.h"        // 雾参数（Params 完整类型）
-#include "Renderer/Environment/Weather/WeatherManager.h" // 天气参数（RainParams/LightningParams）
+#include "Renderer/World/Environment/Fog/FogManager.h"
+#include "Renderer/World/Environment/Weather/WeatherManager.h"
+#include "Renderer/World/Environment/Hdr/HdrManager.h"
+#include "Renderer/World/Scene/Water/WaterManager.h"      // 大气环境层（雾/天气统一入口）
+#include "Renderer/World/Environment/Hdr/HdrManager.h"         // HDR 参数（数据主权；设备上下文已不再持有）
+#include "Renderer/World/Environment/Fog/FogManager.h"        // 雾参数（数据主权 = Resource::FogDesc）
+#include "Renderer/World/Environment/Weather/WeatherManager.h" // 天气参数（数据主权 = RainDesc/LightningDesc/LensDesc）
 #include "Renderer/RHI/D3D12DeviceContext.h"
-#include "Renderer/Scene/LightManager/LightManager.h"    // 环境光（SetAmbientLight 会置脏）
+#include "Renderer/World/Scene/LightManager/LightManager.h"    // 环境光（SetAmbientLight 会置脏）
 #include "ThirdParty/imgui/imgui.h"
 #include <cmath>
 
+using namespace DX12Engine;
 using namespace DX12Engine::Renderer;
-using namespace DX12Engine::Renderer::Environment; // EnvironmentLayer 位于此层命名空间
+using namespace DX12Engine::World; // 环境管理器（Fog/Weather/Hdr/Skybox/AutoExposure/Bloom）在此命名空间
 
 namespace {
 
@@ -58,30 +65,8 @@ void EnvironmentPanel::SyncManagers() {
     if (!m_context)
         return;
 
-    // ── 自动曝光：Params 热更新（enabled 由 DeviceContext 侧读取，不进 Params）──
-    {
-        auto &ae = AutoExposureManager::GetInstance();
-        AutoExposureManager::Params p;
-        p.key = m_context->GetHdrAutoKey();
-        p.minScale = m_context->GetHdrAutoMinScale();
-        p.maxScale = m_context->GetHdrAutoMaxScale();
-        p.speedBrighten = m_context->GetHdrAutoSpeedBrighten();
-        p.speedDarken = m_context->GetHdrAutoSpeedDarken();
-        p.deadbandEV = m_context->GetHdrAutoDeadbandEV();
-        p.maxStepEV = m_context->GetHdrAutoMaxStepEV();
-        ae.SetParams(p);
-    }
-
-    // ── Bloom ──
-    {
-        auto &bloom = BloomManager::GetInstance();
-        BloomManager::Params p;
-        p.threshold = m_context->GetHdrBloomThreshold();
-        p.softKnee = m_context->GetHdrBloomSoftKnee();
-        p.intensity = m_context->GetHdrBloomIntensity();
-        p.upsampleWeight = m_context->GetHdrBloomUpsampleWeight();
-        bloom.SetParams(p);
-    }
+    // ── 自动曝光 / 泛光：参数主权已在各自管理器（Bootstrap 从 renderer.json 灌入），
+    //    2026-12-05 起不再从设备上下文搬运，此段删除 ──
 
     // ── TAA（保留管理器内既有 depthTol / SSR 反光阈值，只覆盖面板上的四项）──
     {
@@ -134,11 +119,17 @@ void EnvironmentPanel::Draw(float deltaTime) {
     // ── 0b. 雾（含第二层高度雾与贴地雾；数据归 FogManager，随场景保存）──
     SectionHeader("env_section_fog", "Fog");
     {
-        auto &fogMgr = EnvironmentLayer::Get().Fog();
-        FogManager::Params p = fogMgr.GetParams(); // 值拷贝：逐项编辑后一次性 SetParams
+        auto &fogMgr = DX12Engine::World::FogManager::GetInstance();
+        DX12Engine::Resource::FogDesc p = fogMgr.GetParams(); // 值拷贝：逐项编辑后一次性 SetParams
         bool changed = false;
 
-        float color[3] = {p.color.x, p.color.y, p.color.z};
+        // color 的数据侧是 vector<float>(3)（资源层 FogDesc）；缺失时用默认雾色兜底
+        float color[3] = {0.55f, 0.60f, 0.68f};
+        if (p.color.size() >= 3) {
+            color[0] = p.color[0];
+            color[1] = p.color[1];
+            color[2] = p.color[2];
+        }
         ImGui::TextUnformatted(S("env_fog_color", "Fog color"));
         if (ImGui::ColorEdit3("##env_fog_color", color, ImGuiColorEditFlags_NoLabel)) {
             p.color = {color[0], color[1], color[2]};
@@ -190,8 +181,8 @@ void EnvironmentPanel::Draw(float deltaTime) {
     // ── 0c. 天气（雨 / 地表湿度 / 闪电；数据归 WeatherManager，随场景保存）──
     SectionHeader("env_section_weather", "Weather");
     {
-        auto &weatherMgr = EnvironmentLayer::Get().Weather();
-        WeatherManager::RainParams rain = weatherMgr.GetRainParams();
+        auto &weatherMgr = DX12Engine::World::WeatherManager::GetInstance();
+        DX12Engine::Resource::RainDesc rain = weatherMgr.GetRainParams();
         bool rainChanged = false;
         rainChanged |= RowCheckbox("env_rain", "Rain", "##env_rain", &rain.enabled);
         rainChanged |= RowFloat("env_rain_intensity", "Rain intensity", "##env_rain_intensity", &rain.intensity, 0.01f,
@@ -245,104 +236,80 @@ void EnvironmentPanel::Draw(float deltaTime) {
     }
 
     // ── 1. 曝光与色调映射（HDR 已锁死，无开关）──
+    //   数据主权 = `Resource::HdrDesc`（HdrManager）；设备上下文不再持有（2026-12-05）
     SectionHeader("rs_section_exposure", "Exposure & Tonemap (HDR locked on)");
     {
-        float exposure = m_context->GetHdrExposure() / std::exp2(m_context->GetHdrEv());
-        if (RowFloat("rs_exposure", "Exposure", "##rs_exposure", &exposure, 0.01f, 0.02f, 8.0f))
-            m_context->SetHdrExposure(exposure < 0.01f ? 0.01f : exposure);
+        auto &hdrMgr = DX12Engine::World::HdrManager::GetInstance();
+        Resource::HdrDesc hdr = hdrMgr.GetParams();
+        bool changed = false;
 
-        float ev = m_context->GetHdrEv();
-        if (RowFloat("rs_ev", "EV compensation", "##rs_ev", &ev, 0.05f, -6.0f, 6.0f, "%.2f"))
-            m_context->SetHdrEv(ev);
+        // exposure 就是线性倍率本体：不再用"有效曝光 / 2^EV"反算
+        changed |= RowFloat("rs_exposure", "Exposure", "##rs_exposure", &hdr.exposure, 0.01f, 0.02f, 8.0f);
+        changed |= RowFloat("rs_ev", "EV compensation", "##rs_ev", &hdr.ev, 0.05f, -6.0f, 6.0f, "%.2f");
 
-        int op = static_cast<int>(m_context->GetHdrTonemapOperator());
+        int op = static_cast<int>(hdrMgr.GetTonemapOperator());
         const char *ops[] = {"ACES (fitted)", "Reinhard", "Clamp (debug)"};
-        if (RowCombo("rs_tonemap", "Tonemap operator", "##rs_tonemap", &op, ops, 3))
-            m_context->SetHdrTonemapOperator(static_cast<uint32_t>(op));
+        if (RowCombo("rs_tonemap", "Tonemap operator", "##rs_tonemap", &op, ops, 3)) {
+            hdr.tonemap = TonemapStringFromOp(static_cast<uint32_t>(op));
+            changed = true;
+        }
 
-        float sat = m_context->GetHdrSaturation();
-        if (RowFloat("rs_saturation", "Saturation", "##rs_saturation", &sat, 0.01f, 0.0f, 2.0f))
-            m_context->SetHdrSaturation(sat);
+        changed |= RowFloat("rs_saturation", "Saturation", "##rs_saturation", &hdr.saturation, 0.01f, 0.0f, 2.0f);
+        changed |= RowFloat("rs_contrast", "Contrast", "##rs_contrast", &hdr.contrast, 0.01f, 0.5f, 2.0f);
+        changed |= RowCheckbox("rs_srgb", "sRGB encode", "##rs_srgb", &hdr.srgbEncode);
+        changed |= RowCheckbox("rs_debug_over", "Over-range debug", "##rs_debug_over", &hdr.debugOverRange);
 
-        float con = m_context->GetHdrContrast();
-        if (RowFloat("rs_contrast", "Contrast", "##rs_contrast", &con, 0.01f, 0.5f, 2.0f))
-            m_context->SetHdrContrast(con);
-
-        bool srgb = m_context->IsHdrSrgbEncode();
-        if (RowCheckbox("rs_srgb", "sRGB encode", "##rs_srgb", &srgb))
-            m_context->SetHdrSrgbEncode(srgb);
-
-        bool over = m_context->IsHdrDebugOverRange();
-        if (RowCheckbox("rs_debug_over", "Over-range debug", "##rs_debug_over", &over))
-            m_context->SetHdrDebugOverRange(over);
+        if (changed)
+            hdrMgr.SetParams(hdr);
     }
 
-    // ── 2. 自动曝光 ──
+    // ── 2. 自动曝光（独立效果：自己的管理器 + 着色器，不属于 HDR 结构）──
     SectionHeader("rs_section_ae", "Auto Exposure");
     {
-        bool enabled = m_context->IsHdrAutoExposureEnabled();
-        if (RowCheckbox("rs_ae_enabled", "Enabled", "##rs_ae_enabled", &enabled))
-            m_context->SetHdrAutoExposureEnabled(enabled);
+        auto &ae = AutoExposureManager::GetInstance();
+        Resource::AutoExposureDesc desc = ae.GetParams();
+        bool changed = false;
 
-        ImGui::BeginDisabled(!enabled);
-
-        float key = m_context->GetHdrAutoKey();
-        if (RowFloat("rs_ae_key", "Target key (mid-grey)", "##rs_ae_key", &key, 0.005f, 0.02f, 1.0f))
-            m_context->SetHdrAutoKey(key);
-
-        float minS = m_context->GetHdrAutoMinScale();
-        if (RowFloat("rs_ae_min", "Min scale", "##rs_ae_min", &minS, 0.01f, 0.05f, 2.0f))
-            m_context->SetHdrAutoMinScale(minS);
-
-        float maxS = m_context->GetHdrAutoMaxScale();
-        if (RowFloat("rs_ae_max", "Max scale", "##rs_ae_max", &maxS, 0.01f, 1.0f, 8.0f))
-            m_context->SetHdrAutoMaxScale(maxS);
-
-        float up = m_context->GetHdrAutoSpeedBrighten();
-        if (RowFloat("rs_ae_speed_up", "Adapt speed (brighten)", "##rs_ae_speed_up", &up, 0.02f, 0.05f, 6.0f))
-            m_context->SetHdrAutoSpeedBrighten(up);
-
-        float down = m_context->GetHdrAutoSpeedDarken();
-        if (RowFloat("rs_ae_speed_down", "Adapt speed (darken)", "##rs_ae_speed_down", &down, 0.02f, 0.05f, 6.0f))
-            m_context->SetHdrAutoSpeedDarken(down);
-
-        float dead = m_context->GetHdrAutoDeadbandEV();
-        if (RowFloat("rs_ae_deadband", "Deadband (EV)", "##rs_ae_deadband", &dead, 0.005f, 0.0f, 0.5f, "%.2f"))
-            m_context->SetHdrAutoDeadbandEV(dead);
-
-        float step = m_context->GetHdrAutoMaxStepEV();
-        if (RowFloat("rs_ae_step", "Max step per frame (EV)", "##rs_ae_step", &step, 0.005f, 0.01f, 1.0f, "%.2f"))
-            m_context->SetHdrAutoMaxStepEV(step);
-
+        changed |= RowCheckbox("rs_ae_enabled", "Enabled", "##rs_ae_enabled", &desc.enabled);
+        ImGui::BeginDisabled(!desc.enabled);
+        changed |= RowFloat("rs_ae_key", "Target key (mid-grey)", "##rs_ae_key", &desc.key, 0.005f, 0.02f, 1.0f);
+        changed |= RowFloat("rs_ae_min", "Min scale", "##rs_ae_min", &desc.minScale, 0.01f, 0.05f, 2.0f);
+        changed |= RowFloat("rs_ae_max", "Max scale", "##rs_ae_max", &desc.maxScale, 0.01f, 1.0f, 8.0f);
+        changed |= RowFloat("rs_ae_speed_up", "Adapt speed (brighten)", "##rs_ae_speed_up", &desc.speedBrighten, 0.02f,
+                            0.05f, 6.0f);
+        changed |= RowFloat("rs_ae_speed_down", "Adapt speed (darken)", "##rs_ae_speed_down", &desc.speedDarken, 0.02f,
+                            0.05f, 6.0f);
+        changed |= RowFloat("rs_ae_deadband", "Deadband (EV)", "##rs_ae_deadband", &desc.deadbandEV, 0.005f, 0.0f, 0.5f,
+                            "%.2f");
+        changed |= RowFloat("rs_ae_step", "Max step per frame (EV)", "##rs_ae_step", &desc.maxStepEV, 0.005f, 0.01f, 1.0f,
+                            "%.2f");
         ImGui::EndDisabled();
+
+        if (changed)
+            ae.SetParams(desc);
     }
 
     // ── 3. Bloom ──
+    //   数据主权 = `Resource::BloomDesc`（BloomManager）；设备上下文不再持有（2026-12-05）
     SectionHeader("rs_section_bloom", "Bloom");
     {
-        bool enabled = m_context->IsHdrBloomEnabled();
-        if (RowCheckbox("rs_bloom_enabled", "Enabled", "##rs_bloom_enabled", &enabled))
-            m_context->SetHdrBloomEnabled(enabled);
+        auto &bloomMgr = DX12Engine::World::BloomManager::GetInstance();
+        Resource::BloomDesc bloom = bloomMgr.GetParams();
+        bool changed = false;
 
-        ImGui::BeginDisabled(!enabled);
-
-        float thr = m_context->GetHdrBloomThreshold();
-        if (RowFloat("rs_bloom_threshold", "Threshold", "##rs_bloom_threshold", &thr, 0.01f, 0.0f, 8.0f))
-            m_context->SetHdrBloomThreshold(thr);
-
-        float knee = m_context->GetHdrBloomSoftKnee();
-        if (RowFloat("rs_bloom_knee", "Soft knee", "##rs_bloom_knee", &knee, 0.01f, 0.0f, 2.0f))
-            m_context->SetHdrBloomSoftKnee(knee);
-
-        float inten = m_context->GetHdrBloomIntensity();
-        if (RowFloat("rs_bloom_intensity", "Intensity", "##rs_bloom_intensity", &inten, 0.01f, 0.0f, 2.0f))
-            m_context->SetHdrBloomIntensity(inten);
-
-        float upw = m_context->GetHdrBloomUpsampleWeight();
-        if (RowFloat("rs_bloom_upweight", "Upsample weight", "##rs_bloom_upweight", &upw, 0.01f, 0.0f, 1.0f))
-            m_context->SetHdrBloomUpsampleWeight(upw);
-
+        changed |= RowCheckbox("rs_bloom_enabled", "Enabled", "##rs_bloom_enabled", &bloom.enabled);
+        ImGui::BeginDisabled(!bloom.enabled);
+        changed |= RowFloat("rs_bloom_threshold", "Threshold", "##rs_bloom_threshold", &bloom.threshold, 0.01f, 0.0f,
+                            8.0f);
+        changed |= RowFloat("rs_bloom_knee", "Soft knee", "##rs_bloom_knee", &bloom.softKnee, 0.01f, 0.0f, 2.0f);
+        changed |= RowFloat("rs_bloom_intensity", "Intensity", "##rs_bloom_intensity", &bloom.intensity, 0.01f, 0.0f,
+                            2.0f);
+        changed |= RowFloat("rs_bloom_upweight", "Upsample weight", "##rs_bloom_upweight", &bloom.upsampleWeight, 0.01f,
+                            0.0f, 1.0f);
         ImGui::EndDisabled();
+
+        if (changed)
+            bloomMgr.SetParams(bloom);
     }
 
     // ── 4. TAA（引擎全局：只读展示，不随场景保存）──
@@ -384,4 +351,14 @@ void EnvironmentPanel::Draw(float deltaTime) {
 
     // 面板值 → 管理器（每帧推送，保证即时生效）
     SyncManagers();
+
+    // 2026-12-05 Step 1：管理器现场 → 会话数据块（数据是唯一真相，服务只是缓存）
+    //   控件直接写服务，这里每帧把现场收回 `SceneEnvironment`，
+    //   保证导出 / 切 Tab / 序列化读到的都是最新编辑值。每次现取 `SceneMgr`（切 Tab 会换绑）。
+    if (m_gameContext) {
+        if (auto *sceneMgr = m_gameContext->SceneMgr) {
+            // 就地更新（整块拷贝会连 `precomputed` 的逐实体烘焙数据一起复制，不能每帧做）
+            DX12Engine::World::CaptureEnvironmentFromServices(sceneMgr->GetMutableEnvironment());
+        }
+    }
 }

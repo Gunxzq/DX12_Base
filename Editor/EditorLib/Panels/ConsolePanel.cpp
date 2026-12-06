@@ -1,5 +1,5 @@
 #include "ConsolePanel.h"
-#include "EditorStrings.h"
+#include "Config/EditorStrings.h"
 #include "ThirdParty/imgui/imgui.h"
 #include "ThirdParty/imgui/imgui_internal.h"
 #include <algorithm>
@@ -9,7 +9,7 @@ bool ConsolePanel::Initialize() {
     if (m_sink)
         return true;
 
-    m_sink = std::make_shared<DX12Engine::Logger::editor_console_sink_mt>();
+    m_sink = std::make_shared<EditorUI::editor_console_sink_mt>();
     m_sink->set_level(spdlog::level::trace);
     if (auto logger = spdlog::default_logger()) {
         logger->sinks().push_back(m_sink);
@@ -31,7 +31,7 @@ void ConsolePanel::Shutdown() {
     m_entries.clear();
 }
 
-std::vector<DX12Engine::Logger::ConsoleLogEntry> ConsolePanel::ConsumeEntries() {
+std::vector<EditorUI::ConsoleLogEntry> ConsolePanel::ConsumeEntries() {
     if (m_sink) {
         return m_sink->ConsumeEntries();
     }

@@ -49,7 +49,7 @@
 
 ## 蒙皮骨骼动画
 
-参阅 `Docs/architecture/animation/SkinnedAnimation.md`
+参阅 `Docs/architecture/rendering/SkinnedAnimation.md`
 
 - `SkinnedComponent` 持有动画状态（timePos、currentClip、boneBufferIndex）
 - `AnimationAdvancer`（常驻 System）每帧推进时间 → 插值矩阵 → 写入 GPU

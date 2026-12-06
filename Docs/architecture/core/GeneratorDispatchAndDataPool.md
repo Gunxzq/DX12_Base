@@ -1,7 +1,7 @@
 # 生成器分发与共享数据池边界（设计记录）
 
 > 日期：2026-12-04　状态：**仅记录设计，未实施**
-> 优先级：**低于**当前编辑器加载/会话管线改造（见 `Docs/architecture/editor/EditorDocumentModel.md` §六、§七）
+> 优先级：**低于**当前编辑器加载/会话管线改造（见 `Docs/architecture/editor/documents/EditorDocumentModel.md` §六、§七）
 > 起因：准备新增第二个生成器（预制体 / 脚本 JSON）时，发现"事件侧纯整数索引"与"数据侧字符串 key"的**形态错配**，
 > 顺带厘清了共享数据池两套机制的边界。本文字面为"生成器分发"，实际是一份**通用的异步产物投递规范**，
 > 任何"后台产出 → 帧相位消费"的链路都适用，不只是生成器。
@@ -270,7 +270,7 @@ Engine/Core/RuntimeIdGenerator.h
 | 使用方 | 接入时机 | 说明 |
 |:--|:--|:--|
 | 生成器票号（payload 低 32 位） | 本文 §五 Step 1 | 替代 `s_sceneId` |
-| `EditorSession::id` | 编辑器会话迁移（见 `../../editor/EditorDocumentModel.md` §七） | 替代 `m_nextId` |
+| `EditorSession::id` | 编辑器会话迁移（见 `../../editor/documents/EditorDocumentModel.md` §七） | 替代 `m_nextId` |
 | `EditorSession::sceneId` | 同上 | 替代 `m_nextSceneId`，**独立取号** |
 | 中间结果 / 异步请求关联 | 用到时 | 不预留字段 |
 

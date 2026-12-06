@@ -13,7 +13,7 @@
 | `instanceData.md` | `architecture/rendering/InstanceDataMaterials.md` |
 | `performance.md` | `architecture/rendering/AdaptivePerformance.md` |
 | `texArray.md` | `architecture/rendering/TextureArrayVsMaterialArray.md` |
-| `picking.md` | `architecture/editor/Picking.md` |
+| `picking.md` | `architecture/editor/viewports/Picking.md` |
 
 **留在本目录（无对应架构主题）**：
 

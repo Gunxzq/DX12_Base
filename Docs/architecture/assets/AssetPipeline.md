@@ -2,7 +2,7 @@
 
 > 日期：2026-12-06　状态：📋 **现状口径**（以当前代码为准）　范围：CORE 资源管线（编辑器 / Game 共用）
 > 定位：本文只描述**管线的流程**（四个角色 + 交接契约 + 禁则）。资源的**定义与标准**见
-> `AssetDefinition.md`；路径解析细则见 `AssetPathResolution.md`；会话/打开服务见 `../editor/EditorDocumentModel.md`。
+> `AssetDefinition.md`；路径解析细则见 `AssetPathResolution.md`；会话/打开服务见 `../editor/documents/EditorDocumentModel.md`。
 
 ---
 

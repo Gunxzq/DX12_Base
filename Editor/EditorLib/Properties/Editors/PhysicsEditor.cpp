@@ -1,4 +1,4 @@
-#include "Core/EditorStrings.h"
+#include "Config/EditorStrings.h"
 #include "ECS/Core/Components/Physics.h"
 #include "ECS/Core/Registry.h"
 #include "Properties/ComponentEditorRegistry.h"
